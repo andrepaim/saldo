@@ -9,7 +9,7 @@ questions in JSON. A bundled skill teaches the agent the commands; agents that
 cannot run a shell get the same ledger through an MCP server.
 
 <!-- An upload of docs/demos/saldo-agent-demo.webm. After re-rendering the video, upload it again through GitHub's web interface and replace this URL. -->
-https://github.com/user-attachments/assets/ae3e64b2-d0d7-4840-a4de-221a4ca97ab0
+https://github.com/user-attachments/assets/0df55e2c-7ec1-43ef-9488-a5cd19423877
 
 A real Claude Code session on an invented ledger, replayed: four questions,
 the commands the agent ran, and its answers word for word.
