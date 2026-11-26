@@ -1,0 +1,4 @@
+interface:
+  display_name: "Saldo CLI"
+  short_description: "Inspect, analyze, and safely correct Saldo finances"
+  default_prompt: "Use $saldo-cli to safely inspect, analyze, or correct my local Saldo finances."

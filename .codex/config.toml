@@ -1,0 +1,5 @@
+[mcp_servers.pluggy]
+url = "https://docs.pluggy.ai/mcp"
+env_http_headers = { "X-API-KEY" = "PLUGGY_API_KEY" }
+enabled = true
+default_tools_approval_mode = "prompt"

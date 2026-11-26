@@ -1,0 +1,179 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api } from "./api";
+import { day } from "./format";
+import { FlexibleSpendingPage } from "./FlexibleSpendingPage";
+import { PlanPage } from "./PlanPage";
+import { ClassificationReviewPage } from "./ClassificationReviewPage";
+import { ActivityPage, type ActivityFilters, type ActivityPreset } from "./ActivityPage";
+import { CardsPage } from "./CardsPage";
+import type { Period } from "./types";
+
+type Page = "activity" | "cards" | "plan" | "flexible" | "review";
+
+function initialPeriod(): Period {
+  const to = new Date().toISOString().slice(0, 10);
+  const start = new Date(`${to}T12:00:00Z`);
+  start.setUTCMonth(start.getUTCMonth() - 6);
+  return { from: start.toISOString().slice(0, 10), to };
+}
+
+const icons: Record<Page, ReactNode> = {
+  activity: <><path d="M3 12h4l2.5-7 5 14 2.5-7h4" /></>,
+  cards: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 10h18" /><path d="M7 15h4" /></>,
+  plan: <><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></>,
+  flexible: <><path d="M4 7h16v12H4z"/><path d="M7 4h10v3M7 11h5M16 14h2"/></>,
+  review: <><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></>,
+};
+
+const ALL_PAGES: Page[] = ["activity", "cards", "plan", "flexible", "review"];
+const VISIBLE_PAGES: Page[] = ["plan", "flexible", "cards", "activity", "review"];
+const PAGE_LABELS: Record<Page, string> = {
+  activity: "Activity", cards: "Cards", plan: "Plan", flexible: "Flexible spending", review: "Review",
+};
+const PAGE_TITLES: Record<Page, string> = {
+  activity: "Activity", cards: "Cards", plan: "Plan vs actual", flexible: "Flexible spending", review: "Transaction review",
+};
+
+function pageFromHash(): Page {
+  const requested = location.hash.slice(1) as Page;
+  return ALL_PAGES.includes(requested) ? requested : "plan";
+}
+
+function periodForMonth(month: string): Period {
+  const [year, value] = month.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, value, 0)).getUTCDate();
+  return { from: `${month}-01`, to: `${month}-${String(lastDay).padStart(2, "0")}` };
+}
+
+function Icon({ page }: { page: Page }) { return <svg viewBox="0 0 24 24" aria-hidden="true">{icons[page]}</svg>; }
+
+function RailToggle({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  return <button className="rail-toggle" onClick={onToggle} aria-expanded={!collapsed} aria-label={label} title={label}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5" /></svg>
+    <span className="nav-label">Collapse</span>
+  </button>;
+}
+
+function ThemeToggle({ isDark, onToggle }: { isDark: boolean; onToggle: () => void }) {
+  return <button className="theme-toggle" onClick={onToggle} aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"} title={isDark ? "Light mode" : "Dark mode"}>
+    {isDark
+      ? <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+      : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.4A8 8 0 1 1 9.6 4 6.5 6.5 0 0 0 20 14.4Z" /></svg>}
+  </button>;
+}
+
+function App() {
+  const [page, setPage] = useState<Page>(pageFromHash);
+  const [period, setPeriod] = useState(initialPeriod);
+  const [planMonth, setPlanMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [reviewMonth, setReviewMonth] = useState<string | null>(null);
+  const [meta, setMeta] = useState<{ lastSyncedAt: string; itemCount: number } | null>(null);
+  const changePeriod = (value: Period) => setPeriod(value);
+  const [activityPreset, setActivityPreset] = useState<ActivityPreset | null>(null);
+  const openActivity = (filters: ActivityFilters, selectedMonth?: string) => {
+    if (selectedMonth) changePeriod(periodForMonth(selectedMonth));
+    setActivityPreset({ ...filters, nonce: Date.now() }); setPage("activity");
+  };
+  const [theme, setTheme] = useState<"light" | "dark" | "system">(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("saldo-theme") : null;
+    return saved === "light" || saved === "dark" ? saved : "system";
+  });
+  const [isDark, setIsDark] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(() => (typeof localStorage !== "undefined" ? localStorage.getItem("saldo-rail") : null) === "collapsed");
+
+  useEffect(() => {
+    const refreshMeta = () => api<NonNullable<typeof meta>>("/api/meta").then(setMeta).catch(() => undefined);
+    void refreshMeta();
+    const timer = window.setInterval(refreshMeta, 15_000);
+    window.addEventListener("focus", refreshMeta);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", refreshMeta); };
+  }, []);
+  useEffect(() => {
+    const followHash = () => setPage(pageFromHash());
+    window.addEventListener("hashchange", followHash);
+    return () => window.removeEventListener("hashchange", followHash);
+  }, []);
+  useEffect(() => { location.hash = page; }, [page]);
+  // A drill-down filter belongs to the visit it started. Leaving Activity by any route (rail, hash, back button) drops it,
+  // so returning later shows the unfiltered page; openActivity sets a new one when it navigates there.
+  const previousPage = useRef(page);
+  useEffect(() => { if (previousPage.current === "activity" && page !== "activity") setActivityPreset(null); previousPage.current = page; }, [page]);
+  useEffect(() => { localStorage.setItem("saldo-rail", railCollapsed ? "collapsed" : "expanded"); }, [railCollapsed]);
+  // Apply the chosen theme to <html> (system = follow the OS and stay unset). Persist an explicit choice only.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "system") { delete root.dataset.theme; localStorage.removeItem("saldo-theme"); }
+    else { root.dataset.theme = theme; localStorage.setItem("saldo-theme", theme); }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const compute = () => setIsDark(theme === "dark" || (theme === "system" && mq.matches));
+    compute();
+    mq.addEventListener("change", compute);
+    return () => mq.removeEventListener("change", compute);
+  }, [theme]);
+
+  const title = PAGE_TITLES[page];
+  return <div className={`shell${railCollapsed ? " rail-collapsed" : ""}`}>
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark">S</div><div className="nav-label"><strong>Saldo</strong><span>Personal finance</span></div></div>
+      <nav>
+        {VISIBLE_PAGES.map((item) => {
+          const label = PAGE_LABELS[item];
+          return <button key={item} className={page === item ? "active" : ""} onClick={() => { if (item === "review" && (page === "plan" || page === "flexible")) setReviewMonth(planMonth); setPage(item); }} title={label}><Icon page={item} /><span className="nav-label">{label}</span></button>;
+        })}
+      </nav>
+      <div className="sidebar-foot">
+        <div className="privacy-note"><span className="privacy-dot" />Local & private<div>Your database stays on this machine.</div></div>
+        <RailToggle collapsed={railCollapsed} onToggle={() => setRailCollapsed((value) => !value)} />
+      </div>
+    </aside>
+    <main className={page === "review" ? "review-main" : undefined}>
+      <header className="topbar">
+        <div><p className="eyebrow">MY FINANCES</p><h1>{title}</h1></div>
+        <div className="header-actions">
+          <div className="sync"><span />{meta?.lastSyncedAt ? `Synced ${day(meta.lastSyncedAt)}` : "Local data"}</div>
+          <ThemeToggle isDark={isDark} onToggle={() => setTheme(isDark ? "light" : "dark")} />
+          {(page === "activity" || page === "cards" || (page === "review" && !reviewMonth)) && <DateRange period={period} onChange={changePeriod} />}
+        </div>
+      </header>
+      <div className="content">
+        {page === "activity" && <ActivityPage period={period} dataVersion={meta?.lastSyncedAt} preset={activityPreset} />}
+        {page === "cards" && <CardsPage period={period} dataVersion={meta?.lastSyncedAt} onActivity={openActivity} />}
+        {page === "plan" && <PlanPage month={planMonth} onMonthChange={setPlanMonth} dataVersion={meta?.lastSyncedAt} onActivity={(filters) => openActivity(filters, planMonth)} />}
+        {page === "flexible" && <FlexibleSpendingPage month={planMonth} onMonthChange={setPlanMonth} dataVersion={meta?.lastSyncedAt} onActivity={(filters) => openActivity(filters, planMonth)} />}
+        {page === "review" && <ClassificationReviewPage period={period} planMonth={planMonth} month={reviewMonth} onMonthChange={setReviewMonth} />}
+      </div>
+    </main>
+  </div>;
+}
+
+function quickRanges(): Array<{ key: string; label: string; from: string; to: string }> {
+  const now = new Date();
+  const to = now.toISOString().slice(0, 10);
+  const y = now.getUTCFullYear(), m = now.getUTCMonth();
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const rolling = (months: number) => { const s = new Date(`${to}T12:00:00Z`); s.setUTCMonth(s.getUTCMonth() - months); return s.toISOString().slice(0, 10); };
+  return [
+    { key: "thisMonth", label: "This month", from: iso(new Date(Date.UTC(y, m, 1))), to },
+    { key: "lastMonth", label: "Last month", from: iso(new Date(Date.UTC(y, m - 1, 1))), to: iso(new Date(Date.UTC(y, m, 0))) },
+    { key: "3m", label: "3M", from: rolling(3), to },
+    { key: "6m", label: "6M", from: rolling(6), to },
+    { key: "ytd", label: "YTD", from: iso(new Date(Date.UTC(y, 0, 1))), to },
+  ];
+}
+
+function DateRange({ period, onChange }: { period: Period; onChange: (value: Period) => void }) {
+  const presets = quickRanges();
+  return <div className="daterange-wrap">
+    <div className="range-presets">
+      {presets.map((p) => <button key={p.key} className={period.from === p.from && period.to === p.to ? "active" : ""} onClick={() => onChange({ from: p.from, to: p.to })}>{p.label}</button>)}
+    </div>
+    <div className="date-range">
+      <input aria-label="From date" type="date" value={period.from} onChange={(e) => onChange({ ...period, from: e.target.value })} />
+      <span>to</span>
+      <input aria-label="To date" type="date" value={period.to} onChange={(e) => onChange({ ...period, to: e.target.value })} />
+    </div>
+  </div>;
+}
+
+export default App;

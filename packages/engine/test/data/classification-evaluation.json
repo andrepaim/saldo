@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "description": "Synthetic regression benchmark. These invented transactions test conservative suggestions, not production accuracy or calibration.",
+  "cases": [
+    {
+      "id": "known-groceries",
+      "features": {
+        "id": "synthetic-groceries", "description": "Example Market", "amount": 42.5,
+        "currency": "BRL", "date": "2026-09-04T15:00:00Z", "accountId": "synthetic-bank",
+        "accountType": "BANK", "transactionType": "DEBIT", "rail": "DEBIT",
+        "category": "Groceries", "classification": "expense", "excludeFromSpending": false,
+        "hasOverride": false, "status": "POSTED", "isForecast": false, "purchaseDate": null,
+        "totalInstallments": null, "installmentNumber": null, "planningMonth": "2026-09", "projectId": null
+      },
+      "categories": ["Groceries", "Shopping", "Uncategorized"],
+      "gold": {"classification": "expense", "category": "Groceries", "requiresReview": false}
+    },
+    {
+      "id": "unknown-purpose",
+      "features": {
+        "id": "synthetic-unknown", "description": "Example Merchant 74", "amount": 19,
+        "currency": "BRL", "date": "2026-09-05T15:00:00Z", "accountId": "synthetic-bank",
+        "accountType": "BANK", "transactionType": "DEBIT", "rail": "DEBIT",
+        "category": "Uncategorized", "classification": "expense", "excludeFromSpending": false,
+        "hasOverride": false, "status": "POSTED", "isForecast": false, "purchaseDate": null,
+        "totalInstallments": null, "installmentNumber": null, "planningMonth": "2026-09", "projectId": null
+      },
+      "categories": ["Groceries", "Shopping", "Uncategorized"],
+      "gold": {"classification": "expense", "requiresReview": true}
+    },
+    {
+      "id": "ambiguous-transfer",
+      "features": {
+        "id": "synthetic-transfer", "description": "Pix enviado Example Person", "amount": 100,
+        "currency": "BRL", "date": "2026-09-06T15:00:00Z", "accountId": "synthetic-bank",
+        "accountType": "BANK", "transactionType": "DEBIT", "rail": "PIX",
+        "category": "Same person transfer", "classification": "internal_transfer", "excludeFromSpending": true,
+        "hasOverride": false, "status": "POSTED", "isForecast": false, "purchaseDate": null,
+        "totalInstallments": null, "installmentNumber": null, "planningMonth": "2026-09", "projectId": null
+      },
+      "categories": ["Groceries", "Same person transfer", "Uncategorized"],
+      "gold": {"requiresReview": true}
+    },
+    {
+      "id": "canonical-card-settlement",
+      "features": {
+        "id": "synthetic-settlement", "description": "Credit card payment", "amount": 500,
+        "currency": "BRL", "date": "2026-09-07T15:00:00Z", "accountId": "synthetic-bank",
+        "accountType": "BANK", "transactionType": "DEBIT", "rail": "BOLETO",
+        "category": "Credit card payment", "classification": "debt_payment", "excludeFromSpending": true,
+        "hasOverride": false, "status": "POSTED", "isForecast": false, "purchaseDate": null,
+        "totalInstallments": null, "installmentNumber": null, "planningMonth": "2026-09", "projectId": null
+      },
+      "categories": ["Credit card payment", "Uncategorized"],
+      "gold": {"classification": "debt_payment", "category": "Credit card payment", "requiresReview": false}
+    },
+    {
+      "id": "unresolved-card-refund",
+      "features": {
+        "id": "synthetic-refund", "description": "Example Store refund", "amount": 42.5,
+        "currency": "BRL", "date": "2026-09-08T15:00:00Z", "accountId": "synthetic-card",
+        "accountType": "CREDIT", "transactionType": "CREDIT", "rail": null,
+        "category": "Shopping", "classification": "income", "excludeFromSpending": true,
+        "hasOverride": false, "status": "POSTED", "isForecast": false, "purchaseDate": "2026-09-08",
+        "totalInstallments": null, "installmentNumber": null, "planningMonth": "2026-09", "projectId": null
+      },
+      "categories": ["Shopping", "Uncategorized"],
+      "gold": {"requiresReview": true}
+    },
+    {
+      "id": "renovation-or-household",
+      "features": {
+        "id": "synthetic-project", "description": "Example Building Materials", "amount": 250,
+        "currency": "BRL", "date": "2026-09-09T15:00:00Z", "accountId": "synthetic-bank",
+        "accountType": "BANK", "transactionType": "DEBIT", "rail": "PIX",
+        "category": "Housing", "classification": "expense", "excludeFromSpending": false,
+        "hasOverride": false, "status": "POSTED", "isForecast": false, "purchaseDate": null,
+        "totalInstallments": null, "installmentNumber": null, "planningMonth": "2026-09", "projectId": null
+      },
+      "categories": ["Housing", "Home renovation", "Uncategorized"],
+      "gold": {"classification": "expense", "requiresReview": true}
+    }
+  ]
+}

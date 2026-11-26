@@ -1,0 +1,43 @@
+{
+  "name": "@saldo/core",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Saldo core: Pluggy sync, the ledger database, corrections, read models, safe SQL and the saldo CLI",
+  "type": "module",
+  "bin": {
+    "saldo": "dist/src/cli/index.js"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    "./*": {
+      "@saldo/source": "./src/*.ts",
+      "types": "./dist/src/*.d.ts",
+      "default": "./dist/src/*.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "npm run test:unit",
+    "test:unit": "tsx --conditions=@saldo/source --test test/*.test.ts",
+    "test:sync": "tsx --conditions=@saldo/source --test test/sync*.test.ts test/pluggy.test.ts",
+    "sync": "node dist/src/cli/index.js sync",
+    "skill:install": "bash scripts/install-skill.sh",
+    "skill:uninstall": "bash scripts/install-skill.sh --uninstall"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@types/better-sqlite3": "^7.6.13",
+    "better-sqlite3": "^12.2.0",
+    "commander": "^14.0.3",
+    "exceljs": "^4.4.0",
+    "zod": "^4.2.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}

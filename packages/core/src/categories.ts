@@ -1,0 +1,94 @@
+import type { SqliteDatabase } from "./database.js";
+import { SaldoError, validationError } from "./errors.js";
+
+export function normalizeCategoryName(value: string) {
+  const name = value.trim().replace(/\s+/g, " ");
+  if (!name) throw validationError("Category name cannot be empty.");
+  if (name.length > 80) throw validationError("Category name cannot exceed 80 characters.");
+  return name;
+}
+
+export function findCategory(db: SqliteDatabase, value: string) {
+  const name = normalizeCategoryName(value);
+  return db.prepare("SELECT name, source, created_at AS createdAt FROM categories WHERE name = ? COLLATE NOCASE")
+    .get(name) as { name: string; source: "imported" | "user"; createdAt: string } | undefined;
+}
+
+export function createCategory(db: SqliteDatabase, value: string, source: "imported" | "user" = "user") {
+  const name = normalizeCategoryName(value);
+  const existing = findCategory(db, name);
+  if (existing) return existing;
+  const createdAt = new Date().toISOString();
+  db.prepare("INSERT INTO categories (name, source, created_at) VALUES (?, ?, ?)").run(name, source, createdAt);
+  return { name, source, createdAt };
+}
+
+/** Make every category the ledger uses a canonical one: imported bank
+ * categories, and any category an override carries (a restored or legacy
+ * one). Sync runs this after writing; it once ran on every open. */
+export function seedCategories(db: SqliteDatabase) {
+  const imported = db.prepare("SELECT DISTINCT category_name AS name FROM transactions WHERE trim(COALESCE(category_name, '')) <> ''").all() as Array<{ name: string }>;
+  const user = db.prepare("SELECT DISTINCT category_name AS name FROM transaction_overrides WHERE trim(COALESCE(category_name, '')) <> ''").all() as Array<{ name: string }>;
+  for (const row of imported) createCategory(db, row.name, "imported");
+  for (const row of user) createCategory(db, row.name, "user");
+}
+
+export function deleteCategory(db: SqliteDatabase, value: string) {
+  const category = findCategory(db, value);
+  if (!category) throw new SaldoError("NOT_FOUND", `Category not found: ${normalizeCategoryName(value)}`);
+  if (category.source !== "user") throw validationError(`Imported category cannot be deleted: ${category.name}`);
+  const overrideCount = Number((db.prepare("SELECT COUNT(*) AS count FROM transaction_overrides WHERE category_name = ? COLLATE NOCASE").get(category.name) as { count: number }).count);
+  const importedCount = Number((db.prepare("SELECT COUNT(*) AS count FROM transactions WHERE category_name = ? COLLATE NOCASE").get(category.name) as { count: number }).count);
+  if (overrideCount || importedCount) throw validationError(`Category is still in use: ${category.name}`);
+  db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category.name);
+  return { name: category.name, deleted: true };
+}
+
+export function listCategories(db: SqliteDatabase) {
+  return db.prepare(`
+    SELECT c.name, c.source, c.created_at AS createdAt,
+      COUNT(ct.id) AS transactionCount,
+      ROUND(COALESCE(SUM(CASE WHEN ct.classification = 'expense' AND ct.excluded_from_spending=0 THEN ABS(ct.amount) END), 0), 2) AS spending,
+      ROUND(COALESCE(SUM(CASE WHEN ct.classification = 'expense' AND ct.excluded_from_spending=1 THEN ABS(ct.amount) END), 0), 2) AS excludedSpending
+    FROM categories c
+    LEFT JOIN classified_transactions ct ON ct.effective_category = c.name COLLATE NOCASE
+    GROUP BY c.name ORDER BY c.name COLLATE NOCASE
+  `).all();
+}
+
+export function getCategorySummary(db: SqliteDatabase, from: string, to: string) {
+  return db.prepare(`
+    SELECT effective_category AS category, classification, COUNT(*) AS count,
+      ROUND(SUM(ABS(amount)), 2) AS amount,
+      COUNT(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN 1 END) AS spendingCount,
+      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN ABS(amount) END), 0), 2) AS spendingAmount,
+      COUNT(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN 1 END) AS excludedCount,
+      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN ABS(amount) END), 0), 2) AS excludedAmount
+    FROM classified_transactions
+    WHERE date(transaction_date) BETWEEN date(?) AND date(?) AND is_forecast = 0
+    GROUP BY effective_category, classification
+    ORDER BY amount DESC, category COLLATE NOCASE
+  `).all(from, to);
+}
+
+export function getMerchantSummary(db: SqliteDatabase, input: {
+  from: string; to: string; category?: string; minCount?: number; limit?: number;
+}) {
+  const minCount = Math.max(1, input.minCount ?? 1);
+  const limit = Math.min(500, Math.max(1, input.limit ?? 100));
+  return db.prepare(`
+    SELECT lower(trim(effective_description)) AS merchant,
+      effective_category AS category, classification, COUNT(*) AS count,
+      ROUND(SUM(ABS(amount)), 2) AS amount, ROUND(AVG(ABS(amount)), 2) AS averageAmount,
+      COUNT(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN 1 END) AS spendingCount,
+      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN ABS(amount) END), 0), 2) AS spendingAmount,
+      COUNT(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN 1 END) AS excludedCount,
+      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN ABS(amount) END), 0), 2) AS excludedAmount
+    FROM classified_transactions
+    WHERE date(transaction_date) BETWEEN date(@from) AND date(@to) AND is_forecast = 0
+      AND (@category IS NULL OR effective_category = @category COLLATE NOCASE)
+    GROUP BY merchant, effective_category, classification
+    HAVING COUNT(*) >= @minCount
+    ORDER BY amount DESC, merchant LIMIT @limit
+  `).all({ ...input, category: input.category ?? null, minCount, limit });
+}

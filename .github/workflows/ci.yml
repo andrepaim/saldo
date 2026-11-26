@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A superseded run on the same branch has nothing left to prove.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: npm ci
+
+      - name: PII scan
+        run: npm run dev:pii-scan
+
+      # core <- engine <- web: fails on an upward or undeclared package import,
+      # or a relative import that crosses a package boundary; and fails when
+      # core's src, scripts or migrations name a table the engine owns.
+      - name: Package boundary check
+        run: npm run check:boundaries
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # Typecheck builds the three packages in order (tsc -b); pretest rebuilds.
+      - name: Unit and sync tests
+        run: npm test
+
+      # Chromium only: the suite pins one engine, and the config picks this up
+      # through Playwright's own browser path.
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: packages/web/frontend
+
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: packages/web/frontend/playwright-report
+          retention-days: 7
+          if-no-files-found: ignore

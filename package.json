@@ -1,0 +1,65 @@
+{
+  "name": "saldo",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "saldo": "dist/src/cli/index.js"
+  },
+  "workspaces": [
+    "packages/core",
+    "packages/engine",
+    "packages/web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"tsx watch --conditions=@saldo/source packages/web/src/server.ts\" \"npm run dev --workspace @saldo/web\"",
+    "build": "npm run build:server && npm run build:frontend --workspace @saldo/web",
+    "build:server": "tsc -b",
+    "start": "node dist/src/cli/index.js serve",
+    "sync": "node dist/src/cli/index.js sync",
+    "pretest": "npm run build:server",
+    "test": "npm run test:unit && npm run test:classification-benchmarks",
+    "test:unit": "npm run test:unit --workspaces && tsx --conditions=@saldo/source --test test/*.test.ts",
+    "test:sync": "npm run test:sync --workspace @saldo/core",
+    "test:classification-benchmarks": "npm run test:classification-benchmarks --workspace @saldo/engine",
+    "test:e2e": "npm run build && npm run test:e2e --workspace @saldo/web",
+    "typecheck": "tsc -b && npm run typecheck:frontend --workspace @saldo/web",
+    "check:boundaries": "node scripts/dev/check-boundaries.mjs --database-tables",
+    "classification:eval": "tsx --conditions=@saldo/source packages/engine/research/evaluate-classification.ts",
+    "classification:train": "tsx --conditions=@saldo/source packages/engine/research/train-classification.ts",
+    "classification:benchmark-reviewed": "tsx --conditions=@saldo/source packages/engine/research/benchmark-reviewed-classification.ts",
+    "classification:benchmark-laya": "python3 packages/engine/research/benchmark_laya_classifier.py",
+    "classification:benchmark-jev": "python3 packages/engine/research/benchmark_jev_classifier.py",
+    "classification:benchmark-ollama": "python3 packages/engine/research/benchmark_ollama_classifier.py",
+    "classification:fit-reviewed": "tsx --conditions=@saldo/source packages/engine/research/fit-reviewed-classification.ts",
+    "dev:sandbox": "tsx scripts/dev/make-sandbox.ts",
+    "dev:golden": "tsx --conditions=@saldo/source scripts/dev/golden.ts",
+    "dev:pii-scan": "bash scripts/dev/pii-scan.sh --generic-only",
+    "demo:seed": "tsx --conditions=@saldo/source scripts/demo/seed.ts",
+    "demo:video": "node scripts/demo/video/record.mjs --transcript scripts/demo/video/transcript.json --out docs/demos/saldo-agent-demo.webm --poster docs/demos/saldo-agent-demo.png",
+    "skill:install": "bash packages/core/scripts/install-skill.sh",
+    "skill:uninstall": "bash packages/core/scripts/install-skill.sh --uninstall"
+  },
+  "dependencies": {
+    "@saldo/core": "0.1.0",
+    "@saldo/engine": "0.1.0",
+    "@saldo/web": "0.1.0",
+    "better-sqlite3": "^12.2.0"
+  },
+  "overrides": {
+    "exceljs": {
+      "uuid": "^11.1.1"
+    }
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.0.0",
+    "concurrently": "^9.2.0",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

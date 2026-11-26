@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Saldo demo player</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: #151a21;
+    --line: #232a34;
+    --text: #d7dde6;
+    --dim: #7d8896;
+    --faint: #4a5461;
+    --accent: #6fcf97;
+    --prompt: #f2f5f9;
+    --cmd: #8ab4f8;
+    --warn: #e5b567;
+    --mono: "Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono", monospace;
+    --sans: "Ubuntu Sans", "Ubuntu", "DejaVu Sans", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1280px; height: 720px; overflow: hidden; background: var(--bg); }
+  body { color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+
+  #stage { position: absolute; inset: 0; }
+
+  /* Session view */
+  #session { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  #top { height: 64px; flex: none; display: flex; align-items: center; padding: 0 40px;
+         border-bottom: 1px solid var(--line); }
+  #mark { font-family: var(--mono); font-size: 22px; font-weight: 700; color: var(--accent); letter-spacing: .5px; }
+  #label { margin-left: 22px; padding-left: 22px; border-left: 1px solid var(--line);
+           font-size: 21px; font-weight: 600; color: var(--prompt); }
+  #steps { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .dot { width: 30px; height: 4px; border-radius: 2px; background: var(--line); }
+  .dot.on { background: var(--accent); }
+
+  #term { flex: 1; min-height: 0; overflow: hidden; padding: 24px 40px 0; font-family: var(--mono);
+          font-size: 21px; line-height: 1.42; }
+  #lines { display: flex; flex-direction: column; padding-bottom: 20px; }
+  .gap { height: 14px; flex: none; }
+
+  .user { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+          padding: 10px 16px; color: var(--prompt); white-space: pre-wrap; }
+  .user .chev { color: var(--accent); margin-right: 12px; font-weight: 700; }
+  .caret { display: inline-block; width: 11px; height: 23px; background: var(--prompt);
+           vertical-align: -4px; margin-left: 2px; }
+
+  .cmd { display: flex; align-items: baseline; gap: 12px; color: var(--cmd); white-space: pre-wrap; padding: 1px 0; font-size: 19px; line-height: 1.55; }
+  .cmd .state { flex: none; width: 20px; text-align: center; color: var(--dim); }
+  .cmd.done .state { color: var(--accent); }
+  .cmd .text { flex: 1; min-width: 0; word-break: break-word; }
+  .cmd.aux { color: var(--dim); }
+  .cmd .note { flex: none; color: var(--dim); font-size: 18px; }
+
+  .answer { color: var(--text); white-space: pre-wrap; font-family: var(--sans); font-size: 21px; line-height: 1.45; }
+  .answer p { margin: 0 0 9px; }
+  .answer p:last-child { margin-bottom: 0; }
+  .answer strong { color: var(--prompt); font-weight: 700; }
+  .answer code { font-family: var(--mono); color: var(--cmd); font-size: 20px; }
+  .answer ul { margin: 0 0 9px; padding-left: 26px; }
+  .answer li { margin: 2px 0; }
+  .answer table { border-collapse: collapse; margin: 4px 0 11px; font-family: var(--mono); font-size: 19.5px; }
+  .answer th { text-align: left; color: var(--dim); font-weight: 400; border-bottom: 1px solid var(--line); padding: 2px 26px 5px 0; }
+  .answer td { padding: 4px 26px 2px 0; }
+  .answer th.num, .answer td.num { text-align: right; }
+
+  #foot { height: 40px; flex: none; display: flex; align-items: center; padding: 0 40px;
+          border-top: 1px solid var(--line); color: var(--dim); font-size: 15.5px; letter-spacing: .2px; }
+  #foot .right { margin-left: auto; }
+
+  /* Cards */
+  .card { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center;
+          padding: 0 110px; background: var(--bg); }
+  .card .kicker { font-family: var(--mono); font-size: 26px; font-weight: 700; color: var(--accent); margin-bottom: 26px; }
+  .card h1 { margin: 0; font-size: 62px; line-height: 1.12; font-weight: 700; color: var(--prompt); letter-spacing: -.5px; max-width: 980px; }
+  .card h1 em { font-style: normal; color: var(--accent); }
+  .card .sub { margin-top: 28px; font-size: 25px; line-height: 1.4; color: var(--dim); max-width: 900px; }
+  .card .facts { margin-top: 34px; display: flex; flex-direction: column; gap: 12px; font-size: 25px; color: var(--text); }
+  .card .facts span.k { display: inline-block; min-width: 96px; color: var(--accent); font-family: var(--mono); }
+  .card .small { position: absolute; left: 110px; bottom: 44px; font-size: 16px; color: var(--faint); }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+// A pure function of time: seek(t) rebuilds the frame for second t, so the recorder can step
+// frame by frame and always get the same video.
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
+
+function inline(text) {
+  return esc(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+// Splits the answer's Markdown into blocks (paragraph, list, table) and units (words, rows) so
+// it can be revealed progressively.
+function parseAnswer(markdown) {
+  const blocks = [];
+  const lines = markdown.replace(/\r/g, "").split("\n");
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    if (!line.trim()) { i += 1; continue; }
+    if (/^\s*\|/.test(line)) {
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) { rows.push(lines[i]); i += 1; }
+      const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+      const align = rows[1] && /^[\s|:-]+$/.test(rows[1]) ? cells(rows[1]).map((cell) => /:$/.test(cell)) : [];
+      const body = rows.filter((row, index) => !(index === 1 && /^[\s|:-]+$/.test(row))).map(cells);
+      blocks.push({ kind: "table", head: body[0], rows: body.slice(1), align, units: body.length });
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-*]\s+/, "")); i += 1; }
+      blocks.push({ kind: "list", items, units: items.reduce((sum, item) => sum + item.split(/\s+/).length, 0) });
+      continue;
+    }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !/^\s*\|/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i])) { para.push(lines[i].trim()); i += 1; }
+    const text = para.join(" ");
+    blocks.push({ kind: "para", text, units: text.split(/\s+/).length });
+  }
+  return blocks;
+}
+
+const numeric = (cell) => /^[-+]?(R\$\s?)?[-+]?[\d.,]+%?$/.test(cell.replace(/\*\*/g, "").trim());
+
+function renderAnswer(blocks, shown) {
+  let left = shown, html = "";
+  for (const block of blocks) {
+    if (left <= 0) break;
+    const take = Math.min(left, block.units);
+    left -= take;
+    if (block.kind === "para") {
+      html += `<p>${inline(block.text.split(/\s+/).slice(0, take).join(" "))}</p>`;
+    } else if (block.kind === "list") {
+      let words = take, items = "";
+      for (const item of block.items) {
+        if (words <= 0) break;
+        const parts = item.split(/\s+/);
+        items += `<li>${inline(parts.slice(0, words).join(" "))}</li>`;
+        words -= parts.length;
+      }
+      html += `<ul>${items}</ul>`;
+    } else {
+      const right = block.head.map((_, column) => block.align[column] || block.rows.every((row) => numeric(row[column] ?? "")));
+      const cell = (tag, row) => row.map((value, column) => `<${tag}${right[column] ? ' class="num"' : ""}>${inline(value)}</${tag}>`).join("");
+      html += `<table><tr>${cell("th", block.head)}</tr>${block.rows.slice(0, take - 1).map((row) => `<tr>${cell("td", row)}</tr>`).join("")}</table>`;
+    }
+  }
+  return html;
+}
+
+let script = null;      // the loaded transcript
+let timeline = [];      // [{ kind, start, end, ... }]
+let duration = 0;
+
+const TITLE = 4.6, OUTRO = 5.4, FADE = 0.35;
+
+function build(transcript) {
+  script = transcript;
+  timeline = [];
+  let t = 0;
+  timeline.push({ kind: "title", start: t, end: t + TITLE });
+  t += TITLE;
+  transcript.scenes.forEach((scene, index) => {
+    const start = t;
+    let cursor = start + 0.55;
+    // A scene is one or more turns: what the person typed, the commands the agent ran, its answer.
+    const turns = (scene.turns ?? [scene]).map((turn) => {
+      const typing = clamp(turn.prompt.length / 30, 0.5, 2.3);
+      const prompt = { start: cursor, end: cursor + typing };
+      cursor = prompt.end + 0.5;
+      const commands = (turn.commands ?? []).map((command) => {
+        const shown = cursor;
+        const run = command.run ?? 0.75;
+        cursor += 0.28 + run;
+        return { ...command, shown, done: shown + 0.22 + run };
+      });
+      cursor += 0.35;
+      const blocks = parseAnswer(turn.answer);
+      const units = blocks.reduce((sum, block) => sum + block.units, 0);
+      const words = turn.answer.split(/\s+/).length;
+      const answer = { start: cursor, end: cursor + clamp(words / 34, 0.8, 3.2), blocks, units };
+      cursor = answer.end + (turn.hold ?? clamp(words / 5.2, 3.2, 9));
+      return { text: turn.prompt, prompt, commands, answer };
+    });
+    timeline.push({ kind: "scene", index, start, end: cursor, scene, turns });
+    t = cursor;
+  });
+  timeline.push({ kind: "outro", start: t, end: t + OUTRO });
+  duration = t + OUTRO;
+  return duration;
+}
+
+function fade(t, part) {
+  return Math.min(ease((t - part.start) / FADE), ease((part.end - t) / FADE));
+}
+
+function card(html, opacity) {
+  return `<div class="card" style="opacity:${opacity.toFixed(3)}">${html}</div>`;
+}
+
+function frame(t) {
+  const part = timeline.find((item) => t >= item.start && t < item.end) ?? timeline[timeline.length - 1];
+  const opacity = part.kind === "outro" ? ease((t - part.start) / FADE) : fade(t, part);
+  if (part.kind === "title") {
+    return card(`<div class="kicker">saldo</div><h1>${script.title.headline}</h1><div class="sub">${esc(script.title.sub)}</div><div class="small">${esc(script.footer.left)}</div>`, opacity);
+  }
+  if (part.kind === "outro") {
+    const reveal = (index) => clamp((t - part.start - 0.5 - index * 0.45) / 0.4);
+    const facts = script.outro.facts.map((fact, index) => `<div style="opacity:${ease(reveal(index)).toFixed(3)}"><span class="k">${esc(fact[0])}</span>${esc(fact[1])}</div>`).join("");
+    return card(`<div class="kicker">saldo</div><h1>${script.outro.headline}</h1><div class="facts">${facts}</div><div class="small">${esc(script.footer.left)}</div>`, opacity);
+  }
+  const { scene, turns, index } = part;
+  const spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+  let lines = "";
+  turns.forEach(({ text, prompt, commands, answer }, turn) => {
+    if (t < prompt.start - 0.2) return;
+    const typed = Math.round(text.length * clamp((t - prompt.start) / (prompt.end - prompt.start)));
+    const caretOn = t < prompt.end + 0.4 && (t < prompt.end || Math.floor(t * 2.5) % 2 === 0);
+    lines += `${turn ? '<div class="gap"></div><div class="gap"></div>' : ""}<div class="user"><span class="chev">&gt;</span>${esc(text.slice(0, typed))}${caretOn ? '<span class="caret"></span>' : ""}</div><div class="gap"></div>`;
+    for (const command of commands) {
+      if (t < command.shown) break;
+      const done = t >= command.done;
+      lines += `<div class="cmd${done ? " done" : ""}${/^saldo /.test(command.cmd) ? "" : " aux"}"><span class="state">${done ? "✓" : spinner[Math.floor(t * 12) % spinner.length]}</span><span class="text">${esc(command.cmd)}</span>${done && command.note ? `<span class="note">${esc(command.note)}</span>` : ""}</div>`;
+    }
+    if (t >= answer.start) {
+      const shown = Math.ceil(answer.units * clamp((t - answer.start) / (answer.end - answer.start)));
+      lines += `${commands.length ? '<div class="gap"></div>' : ""}<div class="answer">${renderAnswer(answer.blocks, shown)}</div>`;
+    }
+  });
+  const dots = script.scenes.map((_, dot) => `<span class="dot${dot <= index ? " on" : ""}"></span>`).join("");
+  return `<div id="session" style="opacity:${opacity.toFixed(3)}">
+    <div id="top"><span id="mark">saldo</span><span id="label">${esc(scene.label)}</span><span id="steps">${dots}</span></div>
+    <div id="term"><div id="lines">${lines}</div></div>
+    <div id="foot"><span>${esc(script.footer.left)}</span><span class="right">${esc(script.footer.right)}</span></div>
+  </div>`;
+}
+
+window.__load = (transcript) => build(transcript);
+// The pane fills from the top. Once it is full it follows the newest line, and the scroll
+// position is averaged over the last 0.45 s so new lines glide in instead of jumping.
+function overflowAt(t) {
+  document.getElementById("stage").innerHTML = frame(clamp(t, 0, duration - 0.001));
+  const term = document.getElementById("term");
+  return term ? Math.max(0, term.scrollHeight - term.clientHeight) : 0;
+}
+window.__seek = (t) => {
+  const part = timeline.find((item) => t >= item.start && t < item.end);
+  let scroll = 0;
+  if (part?.kind === "scene") {
+    const samples = 9;
+    for (let index = 1; index <= samples; index += 1) scroll += overflowAt(Math.max(part.start, t - 0.45 * (index / samples))) / (samples + 1);
+    scroll += overflowAt(t) / (samples + 1);
+  } else overflowAt(t);
+  const term = document.getElementById("term");
+  if (term) term.scrollTop = scroll;
+};
+window.__parts = () => timeline.map(({ kind, start, end, scene }) => ({ kind, start, end, label: scene?.label }));
+
+// Opened directly in a browser: play ?transcript=<url> in real time.
+const url = new URLSearchParams(location.search).get("transcript");
+if (url) fetch(url).then((response) => response.json()).then((transcript) => {
+  build(transcript);
+  const began = performance.now();
+  const tick = () => { window.__seek(((performance.now() - began) / 1000) % duration); requestAnimationFrame(tick); };
+  tick();
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+# Exact strings the generic PII scan permits. One per line, no patterns.
+# Only invented fixtures belong here; never add a real identifier.
+
+# Invented fixtures in test/classification-jev.test.ts and research/test/test_jev_benchmark.py
+123.456.789-01
+12.345.678/0001-90
++55 (11) 99999-8888
+4111 1111 1111 1111
+a@host.com
+name@host.com
+
+# Invented corpus in packages/engine/test/redaction-pin.test.ts (its hashes pin these exact bytes)
+12345678000190
+someone@example.test
+
+# Tooling and documentation addresses
+noreply@anthropic.com
+user@example.com
+name@example.com

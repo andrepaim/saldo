@@ -1,0 +1,11 @@
+# Saldo Pluggy application credentials.
+# Copy this file to ~/.saldo/pluggy_config and keep it readable only by your user:
+#   mkdir -p ~/.saldo && chmod 600 ~/.saldo/pluggy_config
+
+PLUGGY_CLIENT_ID=replace-with-your-client-id
+PLUGGY_CLIENT_SECRET=replace-with-your-client-secret
+
+# Optional: the Item IDs to sync, comma-separated. This is the durable home for
+# them; the first sync also remembers them in the database, but listing them
+# here keeps them if the database is lost or replaced. Uncomment and fill in.
+# PLUGGY_ITEM_IDS=item-id-1,item-id-2

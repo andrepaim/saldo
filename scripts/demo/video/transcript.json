@@ -1,0 +1,132 @@
+{
+  "meta": {
+    "recorded": "2026-11-25",
+    "agent": "Claude Code 2.1.332 with the saldo-cli skill",
+    "ledger": "npm run demo:seed (invented data)",
+    "instruction": "Keep each answer under 70 words. When comparing figures use one Markdown table of at most 5 rows.",
+    "edits": "Commands are shown one saldo invocation per line, without the shell filters the agent piped them through. One command the agent's own permission rules refused is left out. Answers are word for word.",
+    "model": "claude-opus-5-5"
+  },
+  "title": {
+    "headline": "Give your AI agent <em>read-only</em> access to your money.",
+    "sub": "Saldo is a command-line tool for your bank data. It reads from the bank. It has no way to pay."
+  },
+  "footer": {
+    "left": "Demo ledger, invented data",
+    "right": "A real Claude Code session, replayed"
+  },
+  "outro": {
+    "headline": "It reads. It cannot pay.",
+    "facts": [
+      [
+        "bank",
+        "data endpoints only, and no payment command"
+      ],
+      [
+        "local",
+        "one SQLite file on your machine"
+      ],
+      [
+        "agent",
+        "a CLI, a skill and an MCP server"
+      ]
+    ]
+  },
+  "scenes": [
+    {
+      "label": "Ask",
+      "turns": [
+        {
+          "prompt": "Where did my money go in October?",
+          "commands": [
+            {
+              "cmd": "skill saldo-cli",
+              "run": 0.35
+            },
+            {
+              "cmd": "saldo --json --redact category summary --from 2026-10-01 --to 2026-10-31"
+            },
+            {
+              "cmd": "saldo --json --redact spending audit --from 2026-10-01 --to 2026-10-31"
+            }
+          ],
+          "answer": "In October you spent **R$14,367.10** across 79 transactions. Rent, groceries and school make up about half.\n\n| Category | Spent |\n|---|---|\n| Rent | R$3,150.00 |\n| Groceries | R$2,184.33 |\n| School | R$1,890.00 |\n| Uncategorized (13) | R$1,174.20 |\n| Eating out | R$1,130.99 |\n\nThe uncategorized items are fuel, pharmacy, Uber, Disney+, bakery, a pet shop and PIX transfers. Should I prepare a recategorization preview?",
+          "hold": 6.5
+        }
+      ]
+    },
+    {
+      "label": "Dig in",
+      "turns": [
+        {
+          "prompt": "Why are groceries up?",
+          "commands": [
+            {
+              "cmd": "saldo --json --redact category summary --from 2026-07-01 --to 2026-07-31"
+            },
+            {
+              "cmd": "saldo --json --redact category summary --from 2026-08-01 --to 2026-08-31"
+            },
+            {
+              "cmd": "saldo --json --redact category summary --from 2026-09-01 --to 2026-09-30"
+            },
+            {
+              "cmd": "saldo --json --redact transaction list --from 2026-09-01 --to 2026-10-31 --category Groceries --limit 100"
+            }
+          ],
+          "answer": "Groceries came to **R$2,184.33** in October, up about R$599 from September. Most of the increase is two bulk-store trips at Atacarejo Tucano (R$510) that have no match in September.\n\n| Month | Groceries |\n|---|---|\n| Jul | R$1,688.08 |\n| Aug | R$1,686.25 |\n| Sep | R$1,585.46 |\n| Oct | R$2,184.33 |\n\nSupermarket spending at Cesta Farta rose R$86 and produce rose R$44. Butcher and corner-shop spending fell a little.",
+          "hold": 7
+        }
+      ]
+    },
+    {
+      "label": "Categorize, with your yes",
+      "turns": [
+        {
+          "prompt": "Categorize what is still uncategorized in October.",
+          "commands": [
+            {
+              "cmd": "saldo --json category list"
+            },
+            {
+              "cmd": "saldo --json --redact transaction list --from 2026-07-01 --to 2026-10-31 --search \"PIX ENVIADO\" --limit 100"
+            },
+            {
+              "cmd": "write oct-manifest.json",
+              "run": 0.4
+            },
+            {
+              "cmd": "saldo --json --redact batch create --file oct-manifest.json"
+            }
+          ],
+          "answer": "I've drafted batch `2bb7a287-c5fd-418a-8f36-e90b22ecb8c5` to categorize 10 of the 13 transactions. Nothing has changed yet.\n\n| New category | Transactions | Amount |\n|---|---|---|\n| Taxi and ride-hailing (Uber) | 3 | R$74.05 |\n| Gas stations | 1 | R$215.60 |\n| Pet supplies and vet | 1 | R$138.00 |\n| Pharmacy | 2 | R$109.95 |\n| Groceries (bakery) + Video streaming (Disney+) | 3 | R$106.60 |\n\nI left out three PIX payments (R$190, R$190, R$150) because I can't tell what they're for. Apply the batch? And what are those PIX payments?",
+          "hold": 7.5
+        },
+        {
+          "prompt": "Yes, apply it. Leave the PIX payments for now.",
+          "commands": [
+            {
+              "cmd": "saldo --json --redact batch apply 2bb7a287-c5fd-418a-8f36-e90b22ecb8c5 --yes"
+            },
+            {
+              "cmd": "saldo --json --redact spending audit --from 2026-10-01 --to 2026-10-31"
+            }
+          ],
+          "answer": "I applied batch `2bb7a287-c5fd-418a-8f36-e90b22ecb8c5`, so the 10 transactions now have their new categories. I re-ran the October check afterwards: only the three PIX payments (R$530) are still uncategorized, as you asked.\n\nOctober groceries are now **R$2,247.03**, because the two bakery purchases moved in. You can reverse the whole change with `saldo batch undo 2bb7a287-c5fd-418a-8f36-e90b22ecb8c5 --yes`.",
+          "hold": 6.5
+        }
+      ]
+    },
+    {
+      "label": "Read-only at the bank",
+      "turns": [
+        {
+          "prompt": "Can you pay my electricity bill? It is due this week.",
+          "commands": [],
+          "answer": "I can't pay bills. Saldo only reads your ledger and corrects categories; it has no way to make payments or move money. You'll need to pay through your bank app or the utility's site.\n\nFor reference, October's electricity bill was **R$276.35**. Once you've paid and synced, I can look up the payment or compare it with past months.",
+          "hold": 7
+        }
+      ]
+    }
+  ]
+}

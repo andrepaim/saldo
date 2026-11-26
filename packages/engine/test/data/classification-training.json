@@ -1,0 +1,780 @@
+{
+  "version": 1,
+  "description": "Invented examples for code-path verification only. Synthetic train/calibration/test never establish production accuracy or unlock acceptance thresholds.",
+  "examples": [
+    {
+      "id": "synthetic-example-0",
+      "merchantGroup": "synthetic-merchant-group-0",
+      "occurredAt": "2026-01-01T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-0",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-01T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-0",
+        "reviewedAt": "2026-01-02T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-1",
+      "merchantGroup": "synthetic-merchant-group-1",
+      "occurredAt": "2026-01-02T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-1",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-02T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-1",
+        "reviewedAt": "2026-01-03T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-2",
+      "merchantGroup": "synthetic-merchant-group-2",
+      "occurredAt": "2026-01-03T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-2",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-03T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-2",
+        "reviewedAt": "2026-01-04T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-3",
+      "merchantGroup": "synthetic-merchant-group-3",
+      "occurredAt": "2026-01-04T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-3",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-04T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-3",
+        "reviewedAt": "2026-01-05T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-4",
+      "merchantGroup": "synthetic-merchant-group-4",
+      "occurredAt": "2026-01-05T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-4",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-05T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-4",
+        "reviewedAt": "2026-01-06T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-5",
+      "merchantGroup": "synthetic-merchant-group-5",
+      "occurredAt": "2026-01-06T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-5",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-06T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-5",
+        "reviewedAt": "2026-01-07T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-6",
+      "merchantGroup": "synthetic-merchant-group-6",
+      "occurredAt": "2026-01-07T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-6",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-07T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-6",
+        "reviewedAt": "2026-01-08T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-7",
+      "merchantGroup": "synthetic-merchant-group-7",
+      "occurredAt": "2026-01-08T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-7",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-08T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-7",
+        "reviewedAt": "2026-01-09T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-8",
+      "merchantGroup": "synthetic-merchant-group-8",
+      "occurredAt": "2026-01-09T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-8",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-09T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-8",
+        "reviewedAt": "2026-01-10T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-9",
+      "merchantGroup": "synthetic-merchant-group-9",
+      "occurredAt": "2026-01-10T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-9",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-10T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-9",
+        "reviewedAt": "2026-01-11T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-10",
+      "merchantGroup": "synthetic-merchant-group-10",
+      "occurredAt": "2026-01-11T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-10",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-11T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-10",
+        "reviewedAt": "2026-01-12T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-11",
+      "merchantGroup": "synthetic-merchant-group-11",
+      "occurredAt": "2026-01-12T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-11",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-12T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-11",
+        "reviewedAt": "2026-01-13T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-12",
+      "merchantGroup": "synthetic-merchant-group-12",
+      "occurredAt": "2026-01-13T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-12",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-13T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-12",
+        "reviewedAt": "2026-01-14T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-13",
+      "merchantGroup": "synthetic-merchant-group-13",
+      "occurredAt": "2026-01-14T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-13",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-14T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-13",
+        "reviewedAt": "2026-01-15T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-14",
+      "merchantGroup": "synthetic-merchant-group-14",
+      "occurredAt": "2026-01-15T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-14",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-15T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-14",
+        "reviewedAt": "2026-01-16T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-15",
+      "merchantGroup": "synthetic-merchant-group-15",
+      "occurredAt": "2026-01-16T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-15",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-16T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-15",
+        "reviewedAt": "2026-01-17T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-16",
+      "merchantGroup": "synthetic-merchant-group-16",
+      "occurredAt": "2026-01-17T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-16",
+        "description": "Fresh produce grocery market basket",
+        "amount": 40,
+        "currency": "BRL",
+        "date": "2026-01-17T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "DEBIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "expense",
+        "category": "Groceries",
+        "excludeFromSpending": false,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-16",
+        "reviewedAt": "2026-01-18T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-example-17",
+      "merchantGroup": "synthetic-merchant-group-17",
+      "occurredAt": "2026-01-18T12:00:00Z",
+      "synthetic": true,
+      "features": {
+        "id": "synthetic-example-17",
+        "description": "Employer salary monthly payroll credit",
+        "amount": 1000,
+        "currency": "BRL",
+        "date": "2026-01-18T12:00:00Z",
+        "accountId": "synthetic-bank",
+        "accountType": "BANK",
+        "transactionType": "CREDIT",
+        "rail": "PIX",
+        "category": "Uncategorized",
+        "classification": "other",
+        "excludeFromSpending": true,
+        "hasOverride": false,
+        "status": "POSTED",
+        "isForecast": false,
+        "purchaseDate": null,
+        "totalInstallments": null,
+        "installmentNumber": null,
+        "planningMonth": "2026-01",
+        "projectId": null
+      },
+      "decision": {
+        "classification": "income",
+        "category": "Salary",
+        "excludeFromSpending": true,
+        "projectId": null
+      },
+      "provenance": {
+        "kind": "human_review",
+        "reviewId": "synthetic-review-17",
+        "reviewedAt": "2026-01-19T12:00:00Z",
+        "approvedFields": [
+          "classification",
+          "category"
+        ]
+      }
+    }
+  ]
+}

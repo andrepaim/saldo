@@ -1,0 +1,45 @@
+{
+  "name": "@saldo/engine",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Saldo engine: monthly planning, flexible spending, classification and review, and the research scripts",
+  "type": "module",
+  "bin": {
+    "saldo-engine": "dist/src/cli/index.js"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    "./*": {
+      "@saldo/source": "./src/*.ts",
+      "types": "./dist/src/*.d.ts",
+      "default": "./dist/src/*.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "npm run test:unit && npm run test:classification-benchmarks",
+    "test:unit": "tsx --conditions=@saldo/source --test test/*.test.ts research/test/*.test.ts",
+    "test:classification-benchmarks": "python3 -m unittest discover -s research/test -p 'test_jev_benchmark.py'",
+    "classification:eval": "tsx --conditions=@saldo/source research/evaluate-classification.ts",
+    "classification:train": "tsx --conditions=@saldo/source research/train-classification.ts",
+    "classification:benchmark-reviewed": "tsx --conditions=@saldo/source research/benchmark-reviewed-classification.ts",
+    "classification:benchmark-laya": "python3 research/benchmark_laya_classifier.py",
+    "classification:benchmark-jev": "python3 research/benchmark_jev_classifier.py",
+    "classification:benchmark-ollama": "python3 research/benchmark_ollama_classifier.py",
+    "classification:fit-reviewed": "tsx --conditions=@saldo/source research/fit-reviewed-classification.ts"
+  },
+  "dependencies": {
+    "@saldo/core": "0.1.0",
+    "better-sqlite3": "^12.2.0",
+    "commander": "^14.0.3",
+    "zod": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}

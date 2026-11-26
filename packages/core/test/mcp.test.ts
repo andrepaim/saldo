@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, describe, it } from "node:test";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { createCategory } from "../src/categories.js";
+import { openDatabase } from "../src/database.js";
+import { sanitizeToolValue } from "../src/mcp/server.js";
+
+// `saldo mcp` over stdio, end to end: the core binary is spawned as a real
+// MCP server and driven by the SDK's client. All data is invented.
+const cliPath = fileURLToPath(new URL("../dist/src/cli/index.js", import.meta.url));
+const READ = ["status", "overview", "transaction_search", "transaction_show", "category_list", "category_summary", "merchant_list", "card_list",
+  "card_spending", "card_show", "pix_summary", "spending_audit", "portfolio", "query_schema", "query_run", "batch_list", "batch_show"];
+const WRITE = ["batch_draft", "batch_apply", "batch_undo", "batch_discard"];
+const NAMES = ["zorbina", "quuxwell", "quillon", "vantorp", "123.456.789-01"];
+
+describe("saldo mcp over stdio", () => {
+  let directory: string, databasePath: string;
+  const clients: Client[] = [];
+
+  before(() => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-mcp-"));
+    databasePath = path.join(directory, "finance.db");
+    const db = openDatabase(databasePath);
+    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{\"clientUserId\":\"RAW_CANARY_ITEM\"}', '2026-08-20')").run();
+    db.prepare("INSERT INTO identities (id, item_id, full_name, raw_json, synced_at) VALUES ('identity-1', 'item-1', 'Quillon Vantorp', '{}', '2026-08-20')").run();
+    db.prepare("INSERT INTO accounts (id, item_id, type, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'Everyday Checking', 1000, 'BRL', '{\"number\":\"RAW_CANARY_ACCOUNT\"}', '2026-08-20')").run();
+    db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, operation_type, status, payment_data_json, raw_json, synced_at)
+      VALUES ('t-pix', 'bank', '2026-08-03T12:00:00.000Z', 'PIX ENVIADO ZORBINA QUUXWELL 123.456.789-01', -150, 'BRL', 'Transfer - PIX', 'DEBIT', 'PIX', 'POSTED', ?, '{"accountNumber":"RAW_CANARY_TXN"}', '2026-08-20')`)
+      .run(JSON.stringify({ payer: { name: "Quillon Vantorp" }, receiver: { name: "Zorbina Quuxwell", documentNumber: { value: "RAW_CANARY_DOC" } } }));
+    for (const name of ["Uncategorized", "Transfer - PIX", "Groceries"]) createCategory(db, name, "imported");
+    db.close();
+  });
+
+  after(async () => {
+    for (const client of clients) await client.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  async function connect(...extra: string[]) {
+    const client = new Client({ name: "saldo-test", version: "1.0.0" });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [cliPath, "--database", databasePath, "mcp", ...extra],
+      env: { PATH: process.env.PATH ?? "", SALDO_HOME: path.join(directory, "home") }, stderr: "pipe" });
+    await client.connect(transport);
+    clients.push(client);
+    return client;
+  }
+  const call = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    const block = (result.content as Array<{ type: string; text?: string }>)[0];
+    assert.equal(block.type, "text");
+    return { isError: Boolean(result.isError), text: block.text!, value: JSON.parse(block.text!) };
+  };
+
+  it("lists the registry's tools with read-only and destructive annotations, and nothing else", async () => {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), [...READ, ...WRITE].sort());
+    for (const tool of tools) {
+      const write = WRITE.includes(tool.name);
+      assert.equal(tool.annotations?.readOnlyHint, !write, tool.name);
+      assert.equal(tool.annotations?.destructiveHint, write, tool.name);
+      assert.equal(tool.annotations?.openWorldHint, false, tool.name);
+      assert.equal(tool.inputSchema.type, "object");
+    }
+    assert.ok(!tools.some((tool) => /sync|doctor|rule|alias|category_(create|delete)|enrichment|transaction_(edit|reset)/.test(tool.name)));
+  });
+
+  it("calls a read tool, then drafts, applies and undoes a batch", async () => {
+    const client = await connect();
+    const status = await call(client, "status");
+    assert.equal(status.isError, false);
+    assert.equal(status.value.transactions, 1);
+    assert.equal(status.value.database, "finance.db");
+
+    const draft = await call(client, "batch_draft", { title: "Recategorize", changes: [{ transactionId: "t-pix", category: "Groceries", note: "checked" }] });
+    assert.equal(draft.isError, false, draft.text);
+    assert.equal(draft.value.status, "draft");
+    assert.equal((await call(client, "transaction_show", { id: "t-pix" })).value.category, "Uncategorized");
+
+    const applied = await call(client, "batch_apply", { id: draft.value.id });
+    assert.equal(applied.isError, false, applied.text);
+    assert.equal((await call(client, "transaction_show", { id: "t-pix" })).value.category, "Groceries");
+    assert.equal((await call(client, "batch_show", { id: draft.value.id })).value.status, "applied");
+
+    const undone = await call(client, "batch_undo", { id: draft.value.id });
+    assert.equal(undone.isError, false, undone.text);
+    assert.equal((await call(client, "transaction_show", { id: "t-pix" })).value.category, "Uncategorized");
+
+    const second = await call(client, "batch_draft", { title: "Discard me", changes: [{ transactionId: "t-pix", classification: "expense" }] });
+    assert.equal((await call(client, "batch_discard", { id: second.value.id })).value.status, "discarded");
+    assert.deepEqual((await call(client, "batch_list", { status: "draft" })).value, []);
+  });
+
+  it("returns structured error codes without stack traces or paths", async () => {
+    const client = await connect();
+    const missing = await call(client, "transaction_show", { id: "no-such-transaction" });
+    assert.equal(missing.isError, true);
+    assert.equal(missing.value.error.code, "NOT_FOUND");
+    const sql = await call(client, "query_run", { sql: "DELETE FROM transactions" });
+    assert.equal(sql.value.error.code, "VALIDATION_ERROR");
+    const conflict = await call(client, "batch_apply", { id: "no-such-batch" });
+    assert.equal(conflict.isError, true);
+    for (const result of [missing, sql, conflict]) {
+      assert.doesNotMatch(result.text, /\n\s+at |\.ts:\d+|\.js:\d+/);
+      assert.ok(!result.text.includes(directory));
+    }
+    const invalid = await client.callTool({ name: "transaction_search", arguments: { from: "August" } });
+    assert.equal(invalid.isError, true);
+  });
+
+  it("redacts by default, and no tool argument turns it off", async () => {
+    const client = await connect();
+    for (const args of [{ id: "t-pix" }, { id: "t-pix", redact: false, unredacted: true }]) {
+      const shown = await call(client, "transaction_show", args);
+      assert.deepEqual(NAMES.filter((name) => shown.text.toLowerCase().includes(name)), []);
+      assert.match(shown.text, /\[COUNTERPARTY\]/);
+    }
+    const rows = await call(client, "query_run", { sql: "SELECT description, counterparty FROM transactions" });
+    assert.deepEqual(NAMES.filter((name) => rows.text.toLowerCase().includes(name)), []);
+  });
+
+  it("the owner turns redaction off only at start-up", async () => {
+    const client = await connect("--unredacted");
+    const shown = await call(client, "transaction_show", { id: "t-pix" });
+    assert.ok(shown.text.includes("ZORBINA QUUXWELL"));
+    const conflict = spawnSync(process.execPath, [cliPath, "--database", databasePath, "--json", "--redact", "mcp", "--unredacted"], {
+      encoding: "utf8", input: "", env: { ...process.env, SALDO_HOME: path.join(directory, "home") } });
+    assert.equal(conflict.status, 2);
+    assert.match(conflict.stderr, /VALIDATION_ERROR/);
+  });
+
+  it("never returns raw provider payloads or file-system paths, in either mode", async () => {
+    for (const client of [await connect(), await connect("--unredacted")]) {
+      for (const [name, args] of [["transaction_show", { id: "t-pix" }], ["transaction_search", {}], ["portfolio", {}], ["status", {}],
+        ["query_run", { sql: "SELECT * FROM transactions" }], ["query_run", { sql: "SELECT * FROM accounts" }]] as const) {
+        const result = await call(client, name, args);
+        assert.doesNotMatch(result.text, /RAW_CANARY|raw_json|rawJson/, name);
+        assert.ok(!result.text.includes(directory), name);
+      }
+    }
+    assert.deepEqual(sanitizeToolValue({ raw_json: "x", rawJson: "y", nested: [{ payment_data_json: "z", note: "saved in /home/someone/ledger/finance.db" }], rails: "PIX/TED" }),
+      { nested: [{ note: "saved in [PATH]" }], rails: "PIX/TED" });
+  });
+});

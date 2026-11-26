@@ -1,0 +1,790 @@
+import type { SqliteDatabase } from "./database.js";
+import { isOwnerNameSql } from "./local-rules.js";
+
+export type Filters = {
+  from?: string;
+  to?: string;
+  accountId?: string;
+  category?: string;
+  classification?: string;
+  search?: string;
+  includeForecast?: boolean;
+};
+
+export type ActivityFilters = Omit<Filters, "accountId" | "category" | "classification"> & {
+  accountId?: string | string[];
+  category?: string | string[];
+  classification?: string | string[];
+  rail?: string | string[];
+  limit?: number;
+  offset?: number;
+  sort?: string;
+  dir?: string;
+};
+
+const money = (value: unknown) => Number(Number(value ?? 0).toFixed(2));
+
+function dates(filters: Pick<Filters, "from" | "to">) {
+  const today = new Date().toISOString().slice(0, 10);
+  const defaultFrom = `${today.slice(0, 7)}-01`;
+  return { from: filters.from ?? defaultFrom, to: filters.to ?? today };
+}
+
+function periodWhere(filters: Pick<Filters, "from" | "to" | "includeForecast">, alias = "ct") {
+  const { from, to } = dates(filters);
+  const clauses = [`date(${alias}.transaction_date) BETWEEN date(@from) AND date(@to)`];
+  if (!filters.includeForecast) clauses.push(`${alias}.is_forecast = 0`);
+  return { sql: clauses.join(" AND "), params: { from, to } };
+}
+
+// The equal-length window immediately preceding [from, to], used for period-over-period deltas.
+function previousPeriod(from: string, to: string) {
+  const start = new Date(`${from}T00:00:00Z`);
+  const end = new Date(`${to}T00:00:00Z`);
+  const dayMs = 86_400_000;
+  const spanDays = Math.max(1, Math.round((end.getTime() - start.getTime()) / dayMs) + 1);
+  const prevTo = new Date(start.getTime() - dayMs);
+  const prevFrom = new Date(prevTo.getTime() - (spanDays - 1) * dayMs);
+  return { from: prevFrom.toISOString().slice(0, 10), to: prevTo.toISOString().slice(0, 10) };
+}
+
+const pctChange = (current: number, previous: number) =>
+  previous > 0 ? Number((((current - previous) / previous) * 100).toFixed(0)) : null;
+
+export function getOverview(db: SqliteDatabase, filters: Filters = {}) {
+  const period = periodWhere(filters);
+  const totals = db.prepare(`
+    SELECT
+      COALESCE(SUM(CASE WHEN classification = 'expense' AND excluded_from_spending = 0 THEN ABS(amount) END), 0) AS spending,
+      COALESCE(SUM(CASE WHEN classification = 'income' THEN ABS(amount) END), 0) AS income,
+      COUNT(CASE WHEN classification = 'expense' AND excluded_from_spending = 0 THEN 1 END) AS expense_count
+    FROM classified_transactions ct WHERE ${period.sql}
+  `).get(period.params) as Record<string, number>;
+
+  const monthly = db.prepare(`
+    SELECT substr(transaction_date, 1, 7) AS month,
+      ROUND(COALESCE(SUM(CASE WHEN classification = 'expense' AND excluded_from_spending = 0 THEN ABS(amount) END), 0), 2) AS spending,
+      ROUND(COALESCE(SUM(CASE WHEN classification = 'income' THEN ABS(amount) END), 0), 2) AS income,
+      ROUND(COALESCE(SUM(CASE
+        WHEN classification = 'internal_transfer' AND account_type <> 'CREDIT' AND transaction_type = 'CREDIT'
+        THEN ABS(amount) END), 0), 2) AS transfersIn,
+      ROUND(COALESCE(SUM(CASE
+        WHEN classification = 'internal_transfer' AND account_type <> 'CREDIT' AND transaction_type = 'DEBIT'
+        THEN ABS(amount) END), 0), 2) AS transfersOut
+    FROM classified_transactions ct
+    WHERE ${period.sql}
+    GROUP BY month ORDER BY month
+  `).all(period.params) as Array<Record<string, number | string>>;
+
+  const categories = db.prepare(`
+    SELECT effective_category AS category, ROUND(SUM(ABS(amount)), 2) AS amount, COUNT(*) AS count
+    FROM classified_transactions ct
+    WHERE ${period.sql} AND classification = 'expense' AND excluded_from_spending = 0
+    GROUP BY effective_category ORDER BY amount DESC LIMIT 12
+  `).all(period.params) as Array<{ category: string; amount: number; count: number }>;
+
+  // Previous equal-length window, so each figure can be shown against its own trend.
+  const prev = previousPeriod(dates(filters).from, dates(filters).to);
+  const prevTotals = db.prepare(`
+    SELECT
+      COALESCE(SUM(CASE WHEN classification = 'expense' AND excluded_from_spending = 0 THEN ABS(amount) END), 0) AS spending,
+      COALESCE(SUM(CASE WHEN classification = 'income' THEN ABS(amount) END), 0) AS income
+    FROM classified_transactions ct
+    WHERE date(ct.transaction_date) BETWEEN date(@from) AND date(@to) AND ct.is_forecast = 0
+  `).get(prev) as Record<string, number>;
+  const prevCategoryRows = db.prepare(`
+    SELECT effective_category AS category, ROUND(SUM(ABS(amount)), 2) AS amount
+    FROM classified_transactions ct
+    WHERE date(ct.transaction_date) BETWEEN date(@from) AND date(@to)
+      AND ct.is_forecast = 0 AND classification = 'expense' AND excluded_from_spending = 0
+    GROUP BY effective_category
+  `).all(prev) as Array<{ category: string; amount: number }>;
+  const prevCategoryMap = new Map(prevCategoryRows.map((row) => [row.category, row.amount]));
+  const categoriesWithTrend = categories.map((row) => {
+    const previousAmount = money(prevCategoryMap.get(row.category) ?? 0);
+    return { ...row, previousAmount, deltaPct: pctChange(row.amount, previousAmount) };
+  });
+
+  const accounts = db.prepare(`
+    SELECT id, COALESCE(marketing_name, name, 'Account') AS name, type, subtype,
+      ROUND(COALESCE(balance, 0), 2) AS balance, COALESCE(currency_code, 'BRL') AS currency
+    FROM accounts ORDER BY type, balance DESC
+  `).all();
+
+  const portfolio = getPortfolio(db);
+  const spending = money(totals.spending);
+  const income = money(totals.income);
+  const netCashFlow = money(income - spending);
+
+  return {
+    period: dates(filters),
+    totals: {
+      spending,
+      income,
+      netCashFlow,
+      savingsRate: income > 0 ? Number(((netCashFlow / income) * 100).toFixed(1)) : null,
+      expenseCount: totals.expense_count,
+      netWorth: portfolio.summary.netWorth,
+    },
+    comparison: {
+      period: prev,
+      spending: money(prevTotals.spending),
+      income: money(prevTotals.income),
+      spendingDeltaPct: pctChange(spending, money(prevTotals.spending)),
+      incomeDeltaPct: pctChange(income, money(prevTotals.income)),
+    },
+    monthly: monthly.map((row) => ({
+      month: String(row.month),
+      spending: money(row.spending),
+      income: money(row.income),
+      transfersIn: money(row.transfersIn),
+      transfersOut: money(row.transfersOut),
+      net: money(Number(row.income) - Number(row.spending)),
+    })),
+    categories: categoriesWithTrend,
+    accounts,
+    upcomingBills: db.prepare(`
+      SELECT b.id, b.due_date AS dueDate, b.state, ROUND(COALESCE(b.total_amount, 0), 2) AS amount,
+        COALESCE(a.marketing_name, a.name, 'Card') AS account
+      FROM bills b JOIN accounts a ON a.id = b.account_id
+      WHERE date(b.due_date) >= date('now') ORDER BY b.due_date LIMIT 8
+    `).all(),
+  };
+}
+
+// Whitelist of sortable columns → SQL expressions. Keys are the only accepted `sort` values,
+// so the value never comes from user input and cannot be used for injection.
+const ACTIVITY_SORT = {
+  date: "transaction_date",
+  description: "effective_description",
+  category: "effective_category",
+  account: "account_name",
+  classification: "classification",
+  amount: "ABS(amount)",
+} as const;
+
+export const ACTIVITY_SORT_FIELDS = Object.keys(ACTIVITY_SORT) as Array<keyof typeof ACTIVITY_SORT>;
+
+const counterpartyExpression = (alias = "ct") => `COALESCE(
+  ${alias}.enriched_counterparty,
+  CASE WHEN ${alias}.transaction_type = 'DEBIT'
+    THEN json_extract(${alias}.payment_data_json, '$.receiver.name')
+    ELSE json_extract(${alias}.payment_data_json, '$.payer.name') END
+)`;
+
+// Payment rails accepted by the `rail` filter; membership check keeps the value off the SQL string.
+const ACTIVITY_RAILS = new Set(["PIX", "TED", "BOLETO", "DOC"]);
+
+export function getActivity(db: SqliteDatabase, filters: ActivityFilters = {}) {
+  const period = periodWhere(filters);
+  const clauses = [period.sql];
+  const params: Record<string, unknown> = { ...period.params };
+  const asList = (value?: string | string[]) => (value == null ? [] : Array.isArray(value) ? value : [value]).map(String).filter((v) => v !== "");
+  // Build a safe `col IN (@p0, @p1, …)` clause: column names are compile-time constants, every value is a bound param.
+  const inClause = (column: string, values: string[], prefix: string) => {
+    if (!values.length) return;
+    const keys = values.map((value, i) => { params[`${prefix}${i}`] = value; return `@${prefix}${i}`; });
+    clauses.push(`${column} IN (${keys.join(", ")})`);
+  };
+  inClause("ct.account_id", asList(filters.accountId), "acct");
+  inClause("ct.effective_category", asList(filters.category), "cat");
+  inClause("ct.classification", asList(filters.classification), "cls");
+  inClause("ct.operation_type", asList(filters.rail).filter((rail) => ACTIVITY_RAILS.has(rail)), "rail");
+  if (filters.search) {
+    clauses.push("(ct.effective_description LIKE @search OR ct.description LIKE @search OR ct.description_raw LIKE @search OR ct.effective_category LIKE @search)");
+    params.search = `%${filters.search}%`;
+  }
+  const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+  const offset = Math.max(filters.offset ?? 0, 0);
+  params.limit = limit;
+  params.offset = offset;
+  const where = clauses.join(" AND ");
+  const sortColumn = filters.sort && Object.hasOwn(ACTIVITY_SORT, filters.sort) ? filters.sort as keyof typeof ACTIVITY_SORT : "date";
+  const sortExpr = ACTIVITY_SORT[sortColumn];
+  const sortDir = filters.dir === "asc" ? "ASC" : "DESC";
+  // Stable tiebreak (recent first, then id) so paging is deterministic under any sort.
+  const orderBy = `${sortExpr} ${sortDir}, transaction_date DESC, id DESC`;
+  const rows = db.prepare(`
+    SELECT id, transaction_date AS date, effective_description AS description,
+      COALESCE(description, description_raw, 'Transaction') AS importedDescription,
+      ROUND(amount, 2) AS rawAmount, ROUND(ABS(amount), 2) AS amount, COALESCE(currency_code, 'BRL') AS currency,
+      effective_category AS category, category_name AS importedCategory,
+      classification, inferred_classification AS inferredClassification, status,
+      account_id AS accountId, account_name AS account, account_type AS accountType, account_subtype AS accountSubtype,
+      operation_type AS rail, transaction_type AS transactionType, ${counterpartyExpression()} AS counterparty,
+      json_extract(raw_json, '$.creditCardMetadata.purchaseDate') AS purchaseDate,
+      is_forecast AS isForecast, has_override AS hasOverride, excluded_from_spending AS excludeFromSpending,
+      (SELECT note FROM transaction_overrides WHERE transaction_id = ct.id) AS note,
+      CASE WHEN enrichment_source IS NULL THEN 0 ELSE 1 END AS hasEnrichment,
+      enrichment_source AS enrichmentSource, enriched_counterparty AS enrichedCounterparty,
+      enriched_institution AS enrichedInstitution, enrichment_confidence AS enrichmentConfidence,
+      suggested_category AS suggestedCategory
+    FROM classified_transactions ct WHERE ${where}
+    ORDER BY ${orderBy} LIMIT @limit OFFSET @offset
+  `).all(params);
+  const total = (db.prepare(`SELECT COUNT(*) AS count FROM classified_transactions ct WHERE ${where}`).get(params) as { count: number }).count;
+  const categories = db.prepare("SELECT DISTINCT effective_category AS category FROM classified_transactions ORDER BY category").all();
+  const accounts = db.prepare("SELECT id, COALESCE(marketing_name, name, 'Account') AS name FROM accounts ORDER BY name").all();
+  return { period: dates(filters), total, limit, offset, sort: sortColumn, dir: sortDir.toLowerCase(), rows, categories, accounts };
+}
+
+export function getTransaction(db: SqliteDatabase, id: string) {
+  return db.prepare(`
+    SELECT id, substr(transaction_date, 1, 10) AS date,
+      effective_description AS description,
+      COALESCE(description, description_raw, 'Transaction') AS importedDescription,
+      ROUND(amount, 2) AS rawAmount, ROUND(ABS(amount), 2) AS amount,
+      currency_code AS currency, effective_category AS category, category_name AS importedCategory,
+      classification, inferred_classification AS inferredClassification, status,
+      account_id AS accountId, account_name AS account, account_type AS accountType, account_subtype AS accountSubtype,
+      operation_type AS rail, transaction_type AS transactionType,
+      ${counterpartyExpression("classified_transactions")} AS counterparty,
+      json_extract(raw_json, '$.creditCardMetadata.purchaseDate') AS purchaseDate,
+      is_forecast AS isForecast, has_override AS hasOverride,
+      excluded_from_spending AS excludeFromSpending,
+      (SELECT note FROM transaction_overrides WHERE transaction_id = classified_transactions.id) AS note,
+      enrichment_source AS enrichmentSource, enriched_counterparty AS enrichedCounterparty,
+      enriched_institution AS enrichedInstitution, enrichment_confidence AS enrichmentConfidence,
+      suggested_category AS suggestedCategory
+    FROM classified_transactions WHERE id = ?
+  `).get(id) ?? null;
+}
+
+export function getPortfolio(db: SqliteDatabase) {
+  const accounts = db.prepare(`
+    SELECT id, COALESCE(marketing_name, name, 'Account') AS name, type, subtype,
+      ROUND(COALESCE(balance, 0), 2) AS balance, COALESCE(currency_code, 'BRL') AS currency
+    FROM accounts ORDER BY balance DESC
+  `).all() as Array<{ type: string; balance: number }>;
+  const investments = db.prepare(`
+    SELECT id, type, subtype, name, issuer, ROUND(COALESCE(amount, balance, 0), 2) AS value,
+      ROUND(COALESCE(amount_original, 0), 2) AS principal,
+      ROUND(COALESCE(amount, balance, 0) - COALESCE(amount_original, 0), 2) AS gain,
+      currency_code AS currency, due_date AS dueDate
+    FROM investments ORDER BY value DESC
+  `).all() as Array<Record<string, unknown>>;
+  const loans = db.prepare(`
+    SELECT id, type, product_name AS name, ROUND(COALESCE(balance_due, 0), 2) AS balanceDue,
+      currency_code AS currency, due_date AS dueDate FROM loans ORDER BY balance_due DESC
+  `).all() as Array<{ balanceDue: number }>;
+  const cash = accounts.filter((a) => a.type !== "CREDIT").reduce((sum, a) => sum + a.balance, 0);
+  const cardDebt = accounts.filter((a) => a.type === "CREDIT").reduce((sum, a) => sum + Math.abs(a.balance), 0);
+  const invested = investments.reduce((sum, row) => sum + Number(row.value), 0);
+  const loanDebt = loans.reduce((sum, row) => sum + Number(row.balanceDue), 0);
+  return {
+    summary: {
+      cash: money(cash),
+      investments: money(invested),
+      cardDebt: money(cardDebt),
+      loanDebt: money(loanDebt),
+      assets: money(cash + invested),
+      liabilities: money(cardDebt + loanDebt),
+      netWorth: money(cash + invested - cardDebt - loanDebt),
+    },
+    allocation: [
+      { name: "Cash", value: money(cash) },
+      { name: "Fixed income", value: money(invested) },
+    ].filter((item) => item.value > 0),
+    accounts,
+    investments,
+    loans,
+  };
+}
+
+// --- Credit-card deep-dive -------------------------------------------------
+
+// Per-card summary pulled straight from the stored Pluggy payload via SQLite JSON1.
+const CARD_SUMMARY_SELECT = `
+  SELECT id,
+    COALESCE(marketing_name, name, 'Card') AS name,
+    json_extract(raw_json, '$.creditData.brand') AS brand,
+    json_extract(raw_json, '$.creditData.level') AS level,
+    ROUND(COALESCE(balance, 0), 2) AS balance,
+    ROUND(COALESCE(json_extract(raw_json, '$.creditData.creditLimit'), 0), 2) AS creditLimit,
+    ROUND(COALESCE(json_extract(raw_json, '$.creditData.availableCreditLimit'), 0), 2) AS availableLimit,
+    json_extract(raw_json, '$.creditData.balanceDueDate') AS dueDate,
+    ROUND(COALESCE(json_extract(raw_json, '$.creditData.minimumPayment'), 0), 2) AS minimumPayment,
+    COALESCE(currency_code, 'BRL') AS currency
+  FROM accounts
+`;
+
+type CardSummaryRow = {
+  id: string; name: string; brand: string | null; level: string | null;
+  balance: number; creditLimit: number; availableLimit: number;
+  dueDate: string | null; minimumPayment: number; currency: string;
+};
+
+function shapeCard(row: CardSummaryRow) {
+  const used = money(Math.abs(row.balance));
+  return {
+    ...row,
+    used,
+    utilization: row.creditLimit > 0 ? Number(((used / row.creditLimit) * 100).toFixed(1)) : null,
+  };
+}
+
+// A merchant string minus a trailing installment marker like " 03/10", so installments group together.
+const cleanMerchant = (description: string) =>
+  description.replace(/\s*\d{1,2}\/\d{1,2}\s*$/, "").trim() || description;
+
+export function getCards(db: SqliteDatabase) {
+  const rows = db.prepare(`
+    ${CARD_SUMMARY_SELECT}
+    WHERE type = 'CREDIT'
+      AND COALESCE(json_extract(raw_json, '$.creditData.creditLimit'), 0) >= 1
+      AND (ABS(COALESCE(balance, 0)) > 0 OR id IN (SELECT DISTINCT account_id FROM transactions))
+    ORDER BY ABS(COALESCE(balance, 0)) DESC
+  `).all() as CardSummaryRow[];
+  return { cards: rows.map(shapeCard) };
+}
+
+export function getCardDetail(db: SqliteDatabase, id: string, filters: Filters = {}) {
+  const summary = db.prepare(`${CARD_SUMMARY_SELECT} WHERE id = ? AND type = 'CREDIT'`).get(id) as CardSummaryRow | undefined;
+  if (!summary) return null;
+  const { from, to } = dates(filters);
+  // Only purchases in the card's own currency add up; a trip abroad would otherwise sum yen into reais.
+  const scope = { id, from, to, currency: summary.currency };
+  const spendWhere = `account_id = @id AND classification = 'expense' AND excluded_from_spending = 0
+    AND is_forecast = 0 AND date(transaction_date) BETWEEN date(@from) AND date(@to)
+    AND COALESCE(NULLIF(currency_code, ''), @currency) = @currency`;
+
+  const totals = db.prepare(`
+    SELECT COALESCE(SUM(ABS(amount)), 0) AS spending, COUNT(*) AS txnCount
+    FROM classified_transactions WHERE ${spendWhere}
+  `).get(scope) as { spending: number; txnCount: number };
+  const spending = money(totals.spending);
+
+  const categories = db.prepare(`
+    SELECT effective_category AS category, ROUND(SUM(ABS(amount)), 2) AS amount, COUNT(*) AS count
+    FROM classified_transactions WHERE ${spendWhere}
+    GROUP BY effective_category ORDER BY amount DESC LIMIT 12
+  `).all(scope) as Array<{ category: string; amount: number; count: number }>;
+
+  const monthly = db.prepare(`
+    SELECT substr(transaction_date, 1, 7) AS month, ROUND(SUM(ABS(amount)), 2) AS amount
+    FROM classified_transactions WHERE ${spendWhere}
+    GROUP BY month ORDER BY month
+  `).all(scope) as Array<{ month: string; amount: number }>;
+
+  const statements = (db.prepare(`
+    SELECT substr(due_date, 1, 7) AS month, due_date AS dueDate, ROUND(COALESCE(total_amount, 0), 2) AS amount
+    FROM bills WHERE account_id = ? ORDER BY due_date DESC LIMIT 12
+  `).all(id) as Array<{ month: string; dueDate: string; amount: number }>).reverse();
+
+  const merchantRows = db.prepare(`
+    SELECT effective_description AS description,
+      ROUND(SUM(ABS(amount)), 2) AS amount, COUNT(*) AS count
+    FROM classified_transactions WHERE ${spendWhere}
+    GROUP BY description
+  `).all(scope) as Array<{ description: string; amount: number; count: number }>;
+  const merchantMap = new Map<string, { merchant: string; amount: number; count: number }>();
+  for (const row of merchantRows) {
+    const key = cleanMerchant(row.description);
+    const entry = merchantMap.get(key) ?? { merchant: key, amount: 0, count: 0 };
+    entry.amount = money(entry.amount + row.amount);
+    entry.count += row.count;
+    merchantMap.set(key, entry);
+  }
+  const merchants = [...merchantMap.values()].sort((a, b) => b.amount - a.amount).slice(0, 10);
+
+  const installments = getCardInstallments(db, id);
+
+  return {
+    card: shapeCard(summary),
+    period: { from, to },
+    totals: { spending, txnCount: totals.txnCount, avgTxn: totals.txnCount ? money(spending / totals.txnCount) : 0 },
+    categories,
+    monthly: monthly.map((row) => ({ month: row.month, amount: money(row.amount) })),
+    statements,
+    merchants,
+    installments,
+  };
+}
+
+// Installment commitments grouped by purchase/plan. We rely on the trustworthy fields
+// (installment number, total, amount) rather than Pluggy's billForecastDate, whose month tagging is
+// unreliable. "remaining" counts installments still dated in the future; "paid" is derived from the
+// plan size so it stays correct even when a purchase's early installments predate the synced history.
+function getCardInstallments(db: SqliteDatabase, id: string) {
+  const rows = db.prepare(`
+    SELECT
+      json_extract(raw_json, '$.creditCardMetadata.purchaseDate') AS purchaseDate,
+      json_extract(raw_json, '$.creditCardMetadata.totalInstallments') AS total,
+      COALESCE(description, description_raw, 'Purchase') AS description,
+      ROUND(ABS(amount), 2) AS amount,
+      (datetime(transaction_date) > datetime('now')) AS isFuture
+    FROM transactions
+    WHERE account_id = ?
+      AND json_extract(raw_json, '$.creditCardMetadata.totalInstallments') > 1
+  `).all(id) as Array<{ purchaseDate: string | null; total: number; description: string; amount: number; isFuture: number }>;
+
+  type Plan = { description: string; totalInstallments: number; paid: number; remaining: number; perInstallment: number; remainingAmount: number };
+  const plans = new Map<string, Plan>();
+  let committedTotal = 0;
+  for (const row of rows) {
+    const key = `${row.purchaseDate ?? "?"}|${row.total}|${cleanMerchant(row.description)}`;
+    const plan = plans.get(key) ?? {
+      description: cleanMerchant(row.description), totalInstallments: row.total,
+      paid: 0, remaining: 0, perInstallment: row.amount, remainingAmount: 0,
+    };
+    if (row.isFuture) {
+      plan.remaining += 1;
+      plan.remainingAmount = money(plan.remainingAmount + row.amount);
+      committedTotal = money(committedTotal + row.amount);
+    }
+    plans.set(key, plan);
+  }
+  const active = [...plans.values()]
+    .filter((plan) => plan.remaining > 0)
+    .map((plan) => ({ ...plan, paid: plan.totalInstallments - plan.remaining, perInstallment: money(plan.remainingAmount / plan.remaining) }))
+    .sort((a, b) => b.remainingAmount - a.remainingAmount)
+    .slice(0, 12);
+  return { committedTotal, plans: active };
+}
+
+// --- Card spending across every card ---------------------------------------
+
+// Charges the card issuer adds on top of purchases: revolving interest, IOF, annual and late fees.
+const CARD_FEE_CATEGORIES = new Set(["Bank fees", "Tax on financial operations", "Interests charged", "Credit card fees", "Late payment and overdraft costs"]);
+// "SEM JUROS" is an interest-free installment purchase and a bare MULTA can be a traffic fine: neither is an issuer fee.
+const CARD_FEE_PATTERN = /\b(IOF|ENCARGOS?|ENC FINANC|ANUID\w*|TARIFA|MORA|ROTATIV\w*|ATRASO)\b|(?<!SEM )\bJUROS\b/i;
+// The part of those fees owed for not paying the statement in full or on time (revolving, late, cash advance).
+const CARD_INTEREST_PATTERN = /\b(ROTATIV\w*|ATRASO|MORA|ENCARGOS?|ENC FINANC)\b|(?<!SEM )\bJUROS\b/i;
+
+type CardSpendingRow = { accountId: string; accountName: string; cardNumber: string | null; currency: string; date: string; description: string; category: string; amount: number };
+
+// Calendar months touched by [from, to]: the buckets of the monthly chart.
+function monthsBetween(from: string, to: string) {
+  const months: string[] = [];
+  const cursor = new Date(`${from.slice(0, 7)}-01T00:00:00Z`);
+  const last = to.slice(0, 7);
+  while (cursor.toISOString().slice(0, 7) <= last) {
+    months.push(cursor.toISOString().slice(0, 7));
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+  }
+  return months;
+}
+
+function cardPurchases(db: SqliteDatabase, from: string, to: string) {
+  return db.prepare(`
+    SELECT ct.account_id AS accountId, ct.account_name AS accountName,
+      substr(json_extract(ct.raw_json, '$.creditCardMetadata.cardNumber'), -4) AS cardNumber, -- final digits only
+      COALESCE(NULLIF(ct.currency_code, ''), a.currency_code, 'BRL') AS currency,
+      date(ct.transaction_date) AS date, ct.effective_description AS description,
+      COALESCE(ct.effective_category, 'Uncategorized') AS category, ABS(ct.amount) AS amount
+    FROM classified_transactions ct JOIN accounts a ON a.id = ct.account_id
+    WHERE ct.account_type = 'CREDIT' AND ct.classification = 'expense' AND ct.excluded_from_spending = 0
+      AND ct.is_forecast = 0 AND date(ct.transaction_date) BETWEEN date(@from) AND date(@to)
+    ORDER BY ct.transaction_date
+  `).all({ from, to }) as CardSpendingRow[];
+}
+
+// Spending on every credit card together. Amounts are only added within one currency: the cards'
+// own currency carries the analysis, and purchases billed in another currency are reported apart,
+// in that currency. Pluggy sends a converted amount (`amountInAccountCurrency` in the stored
+// payload), but nothing reads it yet.
+export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from" | "to"> = {}) {
+  const { from, to } = dates(filters);
+  const currency = (db.prepare(`
+    SELECT COALESCE(currency_code, 'BRL') AS currency FROM accounts WHERE type = 'CREDIT'
+    GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1
+  `).get() as { currency: string } | undefined)?.currency ?? "BRL";
+  const rows = cardPurchases(db, from, to);
+  const local = rows.filter((row) => row.currency === currency);
+  const months = monthsBetween(from, to);
+  // The period's length in months; a rolling "last 6 months" touches 7 calendar months but lasts 6.
+  const dayMs = 86_400_000;
+  const periodMonths = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) + dayMs) / dayMs / (365.25 / 12);
+  const isFee = (row: CardSpendingRow) => CARD_FEE_CATEGORIES.has(row.category) || CARD_FEE_PATTERN.test(row.description);
+
+  const spending = money(local.reduce((sum, row) => sum + row.amount, 0));
+  const previous = previousPeriod(from, to);
+  const previousSpending = money(cardPurchases(db, previous.from, previous.to)
+    .filter((row) => row.currency === currency).reduce((sum, row) => sum + row.amount, 0));
+
+  const cardMap = new Map<string, { id: string; name: string; spending: number; count: number }>();
+  // One card account can carry several plastics (an additional card for a spouse, a virtual card),
+  // which Pluggy tells apart only by the final digits on each purchase.
+  const additional = new Set((db.prepare(`
+    SELECT a.id || '|' || substr(json_extract(extra.value, '$.number'), -4) AS key
+    FROM accounts a, json_each(COALESCE(json_extract(a.raw_json, '$.creditData.additionalCards'), '[]')) extra
+    WHERE a.type = 'CREDIT'
+  `).all() as Array<{ key: string }>).map((row) => row.key));
+  const plasticMap = new Map<string, { accountId: string; accountName: string; number: string | null; additional: boolean; spending: number; count: number; lastDate: string }>();
+  const monthMap = new Map(months.map((key) => [key, { month: key, total: 0, byCard: {} as Record<string, number> }]));
+  const categoryMap = new Map<string, { category: string; amount: number; count: number }>();
+  const merchantMap = new Map<string, { merchant: string; amount: number; count: number; months: Set<string>; lastDate: string }>();
+  const feeMap = new Map<string, { description: string; amount: number; count: number; interest: boolean }>();
+  for (const row of local) {
+    const card = cardMap.get(row.accountId) ?? { id: row.accountId, name: row.accountName.trim(), spending: 0, count: 0 };
+    card.spending = money(card.spending + row.amount);
+    card.count += 1;
+    cardMap.set(row.accountId, card);
+
+    const plasticKey = `${row.accountId}|${row.cardNumber ?? ""}`;
+    const plastic = plasticMap.get(plasticKey) ?? {
+      accountId: row.accountId, accountName: row.accountName.trim(), number: row.cardNumber,
+      additional: additional.has(plasticKey), spending: 0, count: 0, lastDate: row.date,
+    };
+    plastic.spending = money(plastic.spending + row.amount);
+    plastic.count += 1;
+    if (row.date > plastic.lastDate) plastic.lastDate = row.date;
+    plasticMap.set(plasticKey, plastic);
+
+    const bucket = monthMap.get(row.date.slice(0, 7));
+    if (bucket) {
+      bucket.total = money(bucket.total + row.amount);
+      bucket.byCard[row.accountId] = money((bucket.byCard[row.accountId] ?? 0) + row.amount);
+    }
+
+    const category = categoryMap.get(row.category) ?? { category: row.category, amount: 0, count: 0 };
+    category.amount = money(category.amount + row.amount);
+    category.count += 1;
+    categoryMap.set(row.category, category);
+
+    const key = cleanMerchant(row.description);
+    if (isFee(row)) {
+      const fee = feeMap.get(key) ?? { description: key, amount: 0, count: 0, interest: CARD_INTEREST_PATTERN.test(key) };
+      fee.amount = money(fee.amount + row.amount);
+      fee.count += 1;
+      feeMap.set(key, fee);
+      continue;
+    }
+    const merchant = merchantMap.get(key) ?? { merchant: key, amount: 0, count: 0, months: new Set<string>(), lastDate: row.date };
+    merchant.amount = money(merchant.amount + row.amount);
+    merchant.count += 1;
+    merchant.months.add(row.date.slice(0, 7));
+    merchant.lastDate = row.date;
+    merchantMap.set(key, merchant);
+  }
+
+  const merchants = [...merchantMap.values()].sort((a, b) => b.amount - a.amount);
+  // A charge is recurring when it shows up in at least half the period's months, and in two at the very least.
+  const recurringMonths = Math.max(2, Math.ceil(Math.round(periodMonths) / 2));
+  const recurring = merchants
+    .filter((merchant) => merchant.months.size >= recurringMonths)
+    .slice(0, 12)
+    .map((merchant) => ({
+      merchant: merchant.merchant, months: merchant.months.size, count: merchant.count,
+      amount: merchant.amount, monthlyAverage: money(merchant.amount / merchant.months.size), lastDate: merchant.lastDate,
+    }));
+  const fees = [...feeMap.values()].sort((a, b) => b.amount - a.amount);
+
+  const foreignMap = new Map<string, { currency: string; amount: number; count: number; firstDate: string; lastDate: string }>();
+  for (const row of rows) {
+    if (row.currency === currency) continue;
+    const entry = foreignMap.get(row.currency) ?? { currency: row.currency, amount: 0, count: 0, firstDate: row.date, lastDate: row.date };
+    entry.amount = money(entry.amount + row.amount);
+    entry.count += 1;
+    if (row.date < entry.firstDate) entry.firstDate = row.date;
+    if (row.date > entry.lastDate) entry.lastDate = row.date;
+    foreignMap.set(row.currency, entry);
+  }
+
+  // What was actually billed: the card statements falling due in the period, in the cards' currency.
+  const statementRows = db.prepare(`
+    SELECT date(b.due_date) AS dueDate, b.account_id AS accountId, COALESCE(a.marketing_name, a.name, 'Card') AS accountName,
+      ROUND(COALESCE(b.total_amount, 0), 2) AS amount
+    FROM bills b JOIN accounts a ON a.id = b.account_id
+    WHERE a.type = 'CREDIT' AND COALESCE(NULLIF(b.currency_code, ''), a.currency_code, 'BRL') = @currency
+      AND date(b.due_date) BETWEEN date(@from) AND date(@to)
+    ORDER BY b.due_date
+  `).all({ currency, from, to }) as Array<{ dueDate: string; accountId: string; accountName: string; amount: number }>;
+  const statementMap = new Map<string, { month: string; total: number; byCard: Record<string, number> }>();
+  for (const row of statementRows) {
+    const key = row.dueDate.slice(0, 7);
+    const entry = statementMap.get(key) ?? { month: key, total: 0, byCard: {} };
+    entry.total = money(entry.total + row.amount);
+    entry.byCard[row.accountId] = money((entry.byCard[row.accountId] ?? 0) + row.amount);
+    statementMap.set(key, entry);
+    // A card can bill in the period without a purchase in it; it still belongs in the card list.
+    if (!cardMap.has(row.accountId)) cardMap.set(row.accountId, { id: row.accountId, name: row.accountName.trim(), spending: 0, count: 0 });
+  }
+  const statements = [...statementMap.values()];
+
+  return {
+    period: { from, to },
+    currency,
+    totals: {
+      spending,
+      count: local.length,
+      avgPurchase: local.length ? money(spending / local.length) : 0,
+      monthlyAverage: money(spending / periodMonths),
+      previousSpending,
+      deltaPct: pctChange(spending, previousSpending),
+      statements: money(statements.reduce((sum, statement) => sum + statement.total, 0)),
+      fees: money(fees.reduce((sum, fee) => sum + fee.amount, 0)),
+      interest: money(fees.filter((fee) => fee.interest).reduce((sum, fee) => sum + fee.amount, 0)),
+    },
+    cards: [...cardMap.values()].sort((a, b) => b.spending - a.spending),
+    plastics: [...plasticMap.values()].sort((a, b) => b.spending - a.spending),
+    statements,
+    monthly: [...monthMap.values()],
+    categories: [...categoryMap.values()].sort((a, b) => b.amount - a.amount).slice(0, 12),
+    merchants: merchants.slice(0, 10).map(({ merchant, amount, count }) => ({ merchant, amount, count })),
+    recurring,
+    recurringMonths,
+    fees,
+    foreign: [...foreignMap.values()].sort((a, b) => b.count - a.count),
+  };
+}
+
+// --- PIX / payment-rail deep-dive -----------------------------------------
+
+export function getPayments(db: SqliteDatabase, filters: Filters = {}) {
+  const { from, to } = dates(filters);
+  const scope = { from, to };
+  const period = "date(transaction_date) BETWEEN date(@from) AND date(@to) AND is_forecast = 0";
+  // 1/0 flag for "counterparty is the account owner", using the classification view's owner-name
+  // set and normalization. JSON paths are literal constants, never user input.
+  const selfExpr = (path: string) =>
+    `CASE WHEN ${isOwnerNameSql(`json_extract(payment_data_json, '${path}')`)} THEN 1 ELSE 0 END`;
+  const pixWhere = `operation_type = 'PIX' AND ${period}`;
+
+  const rails = db.prepare(`
+    SELECT CASE WHEN operation_type IN ('PIX','TED','BOLETO','DOC') THEN operation_type ELSE 'Other' END AS rail,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ABS(amount) END),0),2) AS sent,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ABS(amount) END),0),2) AS received,
+      COUNT(*) AS count
+    FROM classified_transactions
+    WHERE account_type <> 'CREDIT' AND ${period}
+    GROUP BY rail ORDER BY (sent + received) DESC
+  `).all(scope) as Array<{ rail: string; sent: number; received: number; count: number }>;
+
+  const totalsRow = db.prepare(`
+    SELECT
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ABS(amount) END),0),2) AS sent,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ABS(amount) END),0),2) AS received,
+      COUNT(*) AS count,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' AND ${selfExpr("$.receiver.name")}=0 THEN ABS(amount) END),0),2) AS externalSent
+    FROM classified_transactions WHERE ${pixWhere}
+  `).get(scope) as { sent: number; received: number; count: number; externalSent: number };
+
+  const monthly = db.prepare(`
+    SELECT substr(transaction_date,1,7) AS month,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ABS(amount) END),0),2) AS sent,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ABS(amount) END),0),2) AS received
+    FROM classified_transactions WHERE ${pixWhere}
+    GROUP BY month ORDER BY month
+  `).all(scope) as Array<{ month: string; sent: number; received: number }>;
+
+  const outflowSplit = db.prepare(`
+    SELECT CASE
+        WHEN classification='expense' THEN 'Spending'
+        WHEN classification='investment' THEN 'Investments'
+        WHEN ${selfExpr("$.receiver.name")}=1 THEN 'To myself'
+        ELSE 'Other people' END AS name,
+      ROUND(SUM(ABS(amount)),2) AS value
+    FROM classified_transactions WHERE ${pixWhere} AND transaction_type='DEBIT'
+    GROUP BY name ORDER BY value DESC
+  `).all(scope) as Array<{ name: string; value: number }>;
+
+  const spendingByCategory = db.prepare(`
+    SELECT effective_category AS category, ROUND(SUM(ABS(amount)),2) AS amount, COUNT(*) AS count
+    FROM classified_transactions
+    WHERE ${pixWhere} AND classification='expense' AND excluded_from_spending=0
+    GROUP BY category ORDER BY amount DESC LIMIT 10
+  `).all(scope) as Array<{ category: string; amount: number; count: number }>;
+
+  const leaderboard = (dir: "DEBIT" | "CREDIT", namePath: string) => db.prepare(`
+    SELECT json_extract(payment_data_json, '${namePath}') AS party,
+      ROUND(SUM(ABS(amount)),2) AS amount, COUNT(*) AS count
+    FROM classified_transactions
+    WHERE ${pixWhere} AND transaction_type='${dir}'
+      AND json_extract(payment_data_json, '${namePath}') IS NOT NULL
+      AND ${selfExpr(namePath)}=0
+    GROUP BY party ORDER BY amount DESC LIMIT 10
+  `).all(scope) as Array<{ party: string; amount: number; count: number }>;
+
+  return {
+    period: { from, to },
+    totals: {
+      sent: money(totalsRow.sent), received: money(totalsRow.received),
+      net: money(totalsRow.received - totalsRow.sent), count: totalsRow.count,
+      externalSent: money(totalsRow.externalSent),
+    },
+    rails,
+    monthly,
+    outflowSplit,
+    spendingByCategory,
+    topPayees: leaderboard("DEBIT", "$.receiver.name"),
+    topSenders: leaderboard("CREDIT", "$.payer.name"),
+  };
+}
+
+type AuditAggregate = { currency: string; count: number; amount: number };
+
+function auditIssue(db: SqliteDatabase, periodSql: string, condition: string, params: Record<string, unknown>) {
+  const totals = db.prepare(`
+    SELECT COALESCE(ct.currency_code, 'BRL') AS currency, COUNT(*) AS count, ROUND(SUM(ABS(ct.amount)), 2) AS amount
+    FROM classified_transactions ct WHERE ${periodSql} AND (${condition})
+    GROUP BY currency ORDER BY currency
+  `).all(params) as AuditAggregate[];
+  const rows = db.prepare(`
+    SELECT ct.id, ct.transaction_date AS date, ct.effective_description AS description,
+      ROUND(ABS(ct.amount), 2) AS amount, COALESCE(ct.currency_code, 'BRL') AS currency,
+      ct.effective_category AS category, ct.classification, ct.account_id AS accountId,
+      ct.account_name AS account, ct.account_type AS accountType, ct.operation_type AS rail,
+      ct.transaction_type AS transactionType, ${counterpartyExpression()} AS counterparty,
+      ct.is_forecast AS isForecast, ct.has_override AS hasOverride,
+      ct.excluded_from_spending AS excludeFromSpending,
+      (SELECT note FROM transaction_overrides WHERE transaction_id=ct.id) AS note
+    FROM classified_transactions ct WHERE ${periodSql} AND (${condition})
+    ORDER BY ABS(ct.amount) DESC, ct.transaction_date DESC, ct.id DESC LIMIT 20`).all(params);
+  return { count: totals.reduce((sum, row) => sum + row.count, 0), totalsByCurrency: totals, sample: rows };
+}
+
+export function getSpendingAudit(db: SqliteDatabase, filters: Pick<ActivityFilters, "from" | "to" | "includeForecast"> = {}) {
+  const period = periodWhere(filters);
+  const selfReceiver = isOwnerNameSql("json_extract(ct.payment_data_json, '$.receiver.name')");
+  const conditions = {
+    uncategorized: "ct.classification='expense' AND ct.excluded_from_spending=0 AND lower(trim(ct.effective_category))='uncategorized'",
+    excludedExpenses: "ct.classification='expense' AND ct.excluded_from_spending=1",
+    externalPixOutsideSpending: `ct.operation_type='PIX' AND ct.transaction_type='DEBIT' AND COALESCE((${selfReceiver}), 0)=0 AND ct.classification<>'expense'`,
+    selfPixAsSpending: `ct.operation_type='PIX' AND ct.transaction_type='DEBIT' AND (${selfReceiver}) AND ct.classification='expense' AND ct.excluded_from_spending=0`,
+    possibleCardPayments: `
+    ct.account_type<>'CREDIT' AND ct.classification='expense' AND ct.excluded_from_spending=0 AND (
+      lower(ct.effective_category) LIKE '%credit card%' OR lower(ct.effective_category) LIKE '%cartão%' OR
+      lower(ct.effective_description) LIKE '%fatura%' OR lower(ct.effective_description) LIKE '%pagamento cart%'
+    )`,
+  };
+  const uncategorized = auditIssue(db, period.sql, conditions.uncategorized, period.params);
+  const excludedExpenses = auditIssue(db, period.sql, conditions.excludedExpenses, period.params);
+  const externalPixOutsideSpending = auditIssue(db, period.sql, conditions.externalPixOutsideSpending, period.params);
+  const selfPixAsSpending = auditIssue(db, period.sql, conditions.selfPixAsSpending, period.params);
+  const possibleCardPayments = auditIssue(db, period.sql, conditions.possibleCardPayments, period.params);
+  const data = db.prepare(`
+    SELECT MAX(CASE WHEN is_forecast=0 THEN substr(transaction_date,1,10) END) AS dataThrough,
+      COUNT(CASE WHEN status='PENDING' THEN 1 END) AS pendingCount
+    FROM classified_transactions ct WHERE date(transaction_date) BETWEEN date(@from) AND date(@to)
+  `).get(period.params) as { dataThrough: string | null; pendingCount: number };
+  const latestSync = db.prepare(`SELECT status, completed_at AS completedAt FROM sync_runs ORDER BY id DESC LIMIT 1`).get() ?? null;
+  const issues = { uncategorized, excludedExpenses, externalPixOutsideSpending, selfPixAsSpending, possibleCardPayments };
+  const findingCount = Object.values(issues).reduce((sum, issue) => sum + issue.count, 0);
+  const summary = db.prepare(`
+    SELECT COALESCE(ct.currency_code, 'BRL') AS currency,
+      COUNT(CASE WHEN ct.classification='expense' THEN 1 END) AS expenseCount,
+      COUNT(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN 1 END) AS spendingCount,
+      ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN ABS(ct.amount) END), 0), 2) AS spendingAmount,
+      COUNT(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=1 THEN 1 END) AS excludedCount,
+      ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=1 THEN ABS(ct.amount) END), 0), 2) AS excludedAmount
+    FROM classified_transactions ct WHERE ${period.sql}
+    GROUP BY currency ORDER BY currency
+  `).all(period.params);
+  const uniqueTransactionsToReview = (db.prepare(`
+    SELECT COUNT(*) AS count FROM classified_transactions ct WHERE ${period.sql}
+      AND (${Object.values(conditions).map((condition) => `(${condition})`).join(" OR ")})
+  `).get(period.params) as { count: number }).count;
+  return {
+    period: dates(filters), dataThrough: data.dataThrough, pendingCount: data.pendingCount, latestSync,
+    summary: { totalsByCurrency: summary },
+    findingCount, uniqueTransactionsToReview,
+    issues,
+    warnings: [
+      ...(uncategorized.count ? ["Uncategorized included expenses need merchant review."] : []),
+      ...(externalPixOutsideSpending.count ? ["External outgoing PIX outside spending may include payments hidden as transfers, investments, or other movements."] : []),
+      ...(selfPixAsSpending.count ? ["PIX transfers to the account owner are currently counted as spending."] : []),
+      ...(possibleCardPayments.count ? ["Possible credit-card payments are currently counted as spending and may duplicate card purchases."] : []),
+    ],
+  };
+}

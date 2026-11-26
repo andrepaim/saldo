@@ -1,0 +1,810 @@
+{
+ "two Items into a fresh core-only ledger, then incremental, failed and restoring runs": {
+  "runs": [
+   {
+    "succeeded": true,
+    "requests": [
+     "/accounts/acct-beta",
+     "/accounts/acct-card",
+     "/accounts/acct-checking",
+     "/accounts?itemId=item-alpha",
+     "/accounts?itemId=item-alpha&page=2",
+     "/accounts?itemId=item-beta",
+     "/bills/bill-1",
+     "/bills/bill-2",
+     "/bills?accountId=acct-card",
+     "/consents?itemId=item-alpha",
+     "/consents?itemId=item-alpha&page=2",
+     "/consents?itemId=item-beta",
+     "/consents?itemId=item-beta",
+     "/identity?itemId=item-alpha",
+     "/identity?itemId=item-beta",
+     "/investments/inv-1",
+     "/investments/inv-1/transactions?page=1&pageSize=500",
+     "/investments/inv-1/transactions?page=2&pageSize=500",
+     "/investments?itemId=item-alpha&page=1&pageSize=500",
+     "/investments?itemId=item-beta&page=1&pageSize=500",
+     "/items/item-alpha",
+     "/items/item-beta",
+     "/items/item-beta",
+     "/loans/loan-1",
+     "/loans?itemId=item-alpha",
+     "/loans?itemId=item-beta",
+     "/v2/transactions?accountId=acct-beta",
+     "/v2/transactions?accountId=acct-card",
+     "/v2/transactions?accountId=acct-checking",
+     "/v2/transactions?accountId=acct-checking&after=cursor-1",
+     "/v2/transactions?accountId=acct-checking&after=cursor-2"
+    ],
+    "sleepsSeconds": [
+     0,
+     1
+    ],
+    "tables": {
+     "account_balance_snapshots": [],
+     "accounts": [
+      "'acct-beta'|'item-beta'|'BANK'|NULL|'Poupança Exemplo'|NULL|NULL|NULL|10.0|NULL|'{\"balance\":10,\"id\":\"acct-beta\",\"name\":\"Poupança Exemplo\",\"type\":\"BANK\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'acct-card'|'item-alpha'|'CREDIT'|'CREDIT_CARD'|'Cartão Exemplo'|'Cartão Exemplo Gold'|'4321'|NULL|-320.5|'BRL'|'{\"balance\":-320.5,\"creditData\":{\"additionalCards\":[],\"availableCreditLimit\":4679.5,\"balanceDueDate\":\"2026-09-05T00:00:00.000Z\",\"brand\":\"VISA\",\"creditLimit\":5000,\"level\":\"GOLD\",\"minimumPayment\":32.05},\"currencyCode\":\"BRL\",\"id\":\"acct-card\",\"itemId\":\"item-alpha\",\"marketingName\":\"Cartão Exemplo Gold\",\"name\":\"Cartão Exemplo\",\"number\":\"4321\",\"subtype\":\"CREDIT_CARD\",\"type\":\"CREDIT\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'acct-checking'|'item-alpha'|'BANK'|'CHECKING_ACCOUNT'|'Conta Corrente'|NULL|'0001/12345-6'|'TAX-PLACEHOLDER-1'|1500.0|'BRL'|'{\"balance\":1500.0,\"bankData\":{\"closingBalance\":1500.0,\"transferNumber\":\"0001/12345-6\"},\"currencyCode\":\"BRL\",\"id\":\"acct-checking\",\"itemId\":\"item-alpha\",\"marketingName\":null,\"name\":\"Conta Corrente\",\"number\":\"\",\"owner\":\"Fulana Exemplo de Teste\",\"subtype\":\"CHECKING_ACCOUNT\",\"taxNumber\":\"TAX-PLACEHOLDER-1\",\"type\":\"BANK\"}'|'2026-08-17T12:00:00.250000+00:00'"
+     ],
+     "bills": [
+      "'bill-1'|'acct-card'|'2026-09-05T00:00:00.000Z'|'2026-08-28T00:00:00.000Z'|'OPEN'|320.5|32.05|'BRL'|'{\"balanceCloseDate\":\"2026-08-28T00:00:00.000Z\",\"closeDate\":null,\"currency\":\"BRL\",\"dueDate\":\"2026-09-05T00:00:00.000Z\",\"financeCharges\":[],\"id\":\"bill-1\",\"minimumPayment\":32.05,\"state\":null,\"status\":\"OPEN\",\"totalAmount\":320.5}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'bill-2'|'acct-card'|'2026-08-05T00:00:00.000Z'|'2026-07-28T00:00:00.000Z'|'CLOSED'|100.0|NULL|'BRL'|'{\"closeDate\":\"2026-07-28T00:00:00.000Z\",\"currencyCode\":\"BRL\",\"dueDate\":\"2026-08-05T00:00:00.000Z\",\"id\":\"bill-2\",\"state\":\"CLOSED\",\"totalAmount\":100.0}'|'2026-08-17T12:00:00.250000+00:00'"
+     ],
+     "categories": [],
+     "change_batch_guards": [],
+     "change_batch_items": [],
+     "change_batches": [],
+     "chat_messages": [],
+     "chat_sessions": [],
+     "consents": [
+      "'consent-1'|'item-alpha'|'[\"ACCOUNTS\"]'|'[\"ACCOUNTS_READ\"]'|'2025-01-02T10:00:00.000Z'|'2027-01-02T10:00:00.000Z'|NULL|'{\"createdAt\":\"2025-01-02T10:00:00.000Z\",\"expiresAt\":\"2027-01-02T10:00:00.000Z\",\"id\":\"consent-1\",\"openFinancePermissionsGranted\":[\"ACCOUNTS_READ\"],\"products\":[\"ACCOUNTS\"],\"revokedAt\":null}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'consent-2'|'item-alpha'|'null'|'null'|'2025-01-03T10:00:00.000Z'|NULL|NULL|'{\"createdAt\":\"2025-01-03T10:00:00.000Z\",\"id\":\"consent-2\",\"products\":null}'|'2026-08-17T12:00:00.250000+00:00'"
+     ],
+     "detached_overlays": [],
+     "enrichment_imports": [],
+     "enrichment_rows": [],
+     "identities": [
+      "'identity-alpha'|'item-alpha'|'Fulana Exemplo de Teste'|NULL|'TAX-PLACEHOLDER-1'|'DOC-PLACEHOLDER-1'|'CPF'|'1990-01-01T00:00:00.000Z'|NULL|'Analista Fictícia'|'{\"addresses\":[{\"city\":\"Cidade Exemplo\",\"state\":\"XX\"}],\"birthDate\":\"1990-01-01T00:00:00.000Z\",\"companyName\":null,\"document\":\"DOC-PLACEHOLDER-1\",\"documentType\":\"CPF\",\"emails\":[],\"fullName\":\"Fulana Exemplo de Teste\",\"id\":\"identity-alpha\",\"itemId\":\"item-alpha\",\"jobTitle\":\"Analista Fictícia\",\"phoneNumbers\":[],\"socialName\":null,\"taxNumber\":\"TAX-PLACEHOLDER-1\"}'|'2026-08-17T12:00:00.250000+00:00'"
+     ],
+     "investment_balance_snapshots": [],
+     "investment_transactions": [
+      "'invtx-1'|'inv-1'|'2025-01-10T00:00:00.000Z'|'2025-01-09T00:00:00.000Z'|'BUY'|1.0|10000.0|10000.0|'{\"amount\":10000,\"date\":\"2025-01-10T00:00:00.000Z\",\"id\":\"invtx-1\",\"quantity\":1,\"tradeDate\":\"2025-01-09T00:00:00.000Z\",\"type\":\"BUY\",\"value\":10000.0}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'invtx-2'|'inv-1'|'2026-02-10T00:00:00.000Z'|NULL|'TAX'|0.0|NULL|-1.5|'{\"amount\":-1.5,\"date\":\"2026-02-10T00:00:00.000Z\",\"id\":\"invtx-2\",\"quantity\":0,\"tradeDate\":null,\"type\":\"TAX\",\"value\":null}'|'2026-08-17T12:00:00.250000+00:00'"
+     ],
+     "investments": [
+      "'inv-1'|'item-alpha'|'FIXED_INCOME'|'CDB'|'CDB Exemplo'|'Banco Exemplo'|10500.25|10500.25|10000.0|500.25|'BRL'|'2028-01-01T00:00:00.000Z'|'{\"amount\":10500.25,\"amountOriginal\":10000,\"amountProfit\":500.25,\"balance\":10500.25,\"currencyCode\":\"BRL\",\"dueDate\":\"2028-01-01T00:00:00.000Z\",\"id\":\"inv-1\",\"issuer\":\"Banco Exemplo\",\"itemId\":\"item-alpha\",\"name\":\"CDB Exemplo\",\"rate\":110.0,\"subtype\":\"CDB\",\"type\":\"FIXED_INCOME\"}'|'2026-08-17T12:00:00.250000+00:00'"
+     ],
+     "items": [
+      "'item-alpha'|201|'Banco Exemplo'|'user-one'|'UPDATED'|'SUCCESS'|'2025-01-02T10:00:00.000Z'|'2026-08-17T09:00:00.000Z'|'2026-08-17T09:00:00.000Z'|NULL|'{\"clientUserId\":\"user-one\",\"connector\":{\"id\":201,\"imageUrl\":\"https://example.invalid/logo.png\",\"name\":\"Banco Exemplo\"},\"consentExpiresAt\":\"2027-01-02T10:00:00.000Z\",\"createdAt\":\"2025-01-02T10:00:00.000Z\",\"error\":null,\"executionStatus\":\"SUCCESS\",\"id\":\"item-alpha\",\"lastUpdatedAt\":\"2026-08-17T09:00:00.000Z\",\"nextAutoSyncAt\":null,\"products\":[\"ACCOUNTS\",\"TRANSACTIONS\",\"IDENTITY\"],\"status\":\"UPDATED\",\"statusDetail\":null,\"updatedAt\":\"2026-08-17T09:00:00.000Z\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'item-beta'|202|'Cooperativa Exemplo'|NULL|'OUTDATED'|'PARTIAL_SUCCESS'|'2025-03-01T00:00:00.000Z'|NULL|NULL|NULL|'{\"connector\":{\"id\":202,\"name\":\"Cooperativa Exemplo\"},\"createdAt\":\"2025-03-01T00:00:00.000Z\",\"executionStatus\":\"PARTIAL_SUCCESS\",\"id\":\"item-beta\",\"status\":\"OUTDATED\",\"statusDetail\":{\"transactions\":{\"isUpdated\":true}}}'|'2026-08-17T12:00:00.250000+00:00'"
+     ],
+     "loans": [
+      "'loan-1'|'item-alpha'|'PERSONAL'|'Empréstimo Exemplo'|'CT-0001'|1999.99|3000.0|'BRL'|'2027-06-01T00:00:00.000Z'|'{\"amount\":3000,\"balanceDue\":0,\"contractNumber\":\"CT-0001\",\"currency\":\"BRL\",\"dueDate\":\"2027-06-01T00:00:00.000Z\",\"id\":\"loan-1\",\"itemId\":\"item-alpha\",\"name\":\"Empréstimo Exemplo\",\"outstandingBalance\":1999.99,\"productName\":\"\",\"type\":\"PERSONAL\"}'|'2026-08-17T12:00:00.250000+00:00'"
+     ],
+     "local_rules": [],
+     "owner_aliases": [],
+     "schema_metadata": [
+      "'core_views_sha256'|'06fe46421c3ab6325ad2a4d4b99f157628ae60ec9c8a5a21a9be24b59a983591'",
+      "'schema_version'|'5'"
+     ],
+     "schema_migrations": [
+      "'core'|1|'baseline'",
+      "'core'|2|'change_batch_guards'"
+     ],
+     "sqlite_sequence": [
+      "'sync_runs'|1"
+     ],
+     "sync_runs": [
+      "1|'2026-08-17T12:00:00.250000+00:00'|'2026-08-17T12:00:05.500000+00:00'|'completed'|'[\"item-alpha\",\"item-beta\"]'|NULL"
+     ],
+     "transaction_enrichments": [],
+     "transaction_overrides": [],
+     "transactions": [
+      "'tx-card-1'|'acct-card'|'bill-1'|'2026-08-09T00:00:00.000Z'|'Loja Inventada 1/3'|NULL|120.0|'BRL'|'cat-shopping'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-card\",\"amount\":120.0,\"billId\":\"bill-1\",\"category\":{\"description\":\"Shopping\",\"id\":\"cat-shopping\"},\"creditCardMetadata\":{\"cardNumber\":\"9876\",\"installmentNumber\":1,\"purchaseDate\":\"2026-07-09T00:00:00.000Z\",\"totalAmount\":360.0,\"totalInstallments\":3},\"currencyCode\":\"BRL\",\"date\":\"2026-08-09T00:00:00.000Z\",\"description\":\"Loja Inventada 1/3\",\"id\":\"tx-card-1\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'tx-odd'|'acct-checking'|NULL|'2026-08-12T15:00:00.000Z'|'Linha\u0001com \"aspas\" e \\barra'|NULL|-12.3|'BRL'|NULL|NULL|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":-12.3,\"amountInAccountCurrency\":null,\"balance\":null,\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-12T15:00:00.000Z\",\"description\":\"Linha\\u0001com \\\"aspas\\\" e \\\\barra\",\"descriptionRaw\":null,\"flag\":true,\"id\":\"tx-odd\",\"large\":9.87654321e+16,\"negativeZero\":-0.0,\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"ratio\":1e-07,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'tx-pending'|'acct-checking'|NULL|'2026-08-10T03:00:00.000Z'|'Mercado Fictício Ltda'|NULL|0.0|'BRL'|NULL|'Groceries'|'DEBIT'|NULL|'PENDING'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":0.0,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"name\":\"Groceries\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-10T03:00:00.000Z\",\"description\":\"Mercado Fictício Ltda\",\"descriptionRaw\":null,\"id\":\"tx-pending\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"PENDING\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'tx-pix'|'acct-checking'|NULL|'2026-08-01T13:20:00.000Z'|'Pix enviado – Padaria Imaginária'|NULL|-45.9|'BRL'|'cat-food'|'Alimentação'|'DEBIT'|'PIX'|'POSTED'|'{\"payer\":{\"documentNumber\":{\"type\":\"CPF\",\"value\":\"DOC-PLACEHOLDER-1\"},\"name\":\"Fulana Exemplo de Teste\"},\"paymentMethod\":\"PIX\",\"reason\":\"Pão – café ✓\",\"receiver\":{\"name\":\"Padaria Imaginária\"},\"referenceNumber\":null}'|'{\"accountId\":\"acct-checking\",\"amount\":-45.9,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"description\":\"Alimentação\",\"id\":\"cat-food\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-01T13:20:00.000Z\",\"description\":\"Pix enviado – Padaria Imaginária\",\"descriptionRaw\":null,\"id\":\"tx-pix\",\"operationType\":\"PIX\",\"paymentData\":{\"payer\":{\"documentNumber\":{\"type\":\"CPF\",\"value\":\"DOC-PLACEHOLDER-1\"},\"name\":\"Fulana Exemplo de Teste\"},\"paymentMethod\":\"PIX\",\"reason\":\"Pão – café ✓\",\"receiver\":{\"name\":\"Padaria Imaginária\"},\"referenceNumber\":null},\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'tx-salary'|'acct-checking'|NULL|'2026-08-05T03:00:00.000Z'|'Salário Empresa Fictícia'|NULL|2500.0|'BRL'|'cat-salary'|'Salary'|'CREDIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":2500,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":\"Salary\",\"categoryId\":\"cat-salary\",\"creditCardMetadata\":null,\"currency\":\"BRL\",\"currencyCode\":null,\"date\":\"2026-08-05T03:00:00.000Z\",\"description\":\"Salário Empresa Fictícia\",\"descriptionRaw\":null,\"id\":\"tx-salary\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"CREDIT\"}'|'2026-08-17T12:00:00.250000+00:00'"
+     ]
+    }
+   },
+   {
+    "succeeded": true,
+    "requests": [
+     "/accounts/acct-card",
+     "/accounts/acct-checking",
+     "/accounts?itemId=item-alpha",
+     "/accounts?itemId=item-beta",
+     "/bills/bill-1",
+     "/bills?accountId=acct-card",
+     "/consents?itemId=item-alpha",
+     "/consents?itemId=item-beta",
+     "/identity?itemId=item-alpha",
+     "/identity?itemId=item-beta",
+     "/investments/inv-1",
+     "/investments/inv-1/transactions?page=1&pageSize=500",
+     "/investments?itemId=item-alpha&page=1&pageSize=500",
+     "/investments?itemId=item-beta&page=1&pageSize=500",
+     "/items/item-alpha",
+     "/items/item-beta",
+     "/loans?itemId=item-alpha",
+     "/loans?itemId=item-beta",
+     "/v2/transactions?accountId=acct-card dateFrom=2026-08-10",
+     "/v2/transactions?accountId=acct-checking dateFrom=2026-08-10"
+    ],
+    "sleepsSeconds": [],
+    "tables": {
+     "account_balance_snapshots": [],
+     "accounts": [
+      "'acct-beta'|'item-beta'|'BANK'|NULL|'Poupança Exemplo'|NULL|NULL|NULL|10.0|NULL|'{\"balance\":10,\"id\":\"acct-beta\",\"name\":\"Poupança Exemplo\",\"type\":\"BANK\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'acct-card'|'item-alpha'|'CREDIT'|'CREDIT_CARD'|'Cartão Exemplo'|'Cartão Exemplo Gold'|'4321'|NULL|-320.5|'BRL'|'{\"balance\":-320.5,\"creditData\":{\"additionalCards\":[],\"availableCreditLimit\":4679.5,\"balanceDueDate\":\"2026-09-05T00:00:00.000Z\",\"brand\":\"VISA\",\"creditLimit\":5000,\"level\":\"GOLD\",\"minimumPayment\":32.05},\"currencyCode\":\"BRL\",\"id\":\"acct-card\",\"itemId\":\"item-alpha\",\"marketingName\":\"Cartão Exemplo Gold\",\"name\":\"Cartão Exemplo\",\"number\":\"4321\",\"subtype\":\"CREDIT_CARD\",\"type\":\"CREDIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'acct-checking'|'item-alpha'|'BANK'|'CHECKING_ACCOUNT'|'Conta Corrente'|NULL|'0001/12345-6'|'TAX-PLACEHOLDER-1'|1500.0|'BRL'|'{\"balance\":1500.0,\"bankData\":{\"closingBalance\":1500.0,\"transferNumber\":\"0001/12345-6\"},\"currencyCode\":\"BRL\",\"id\":\"acct-checking\",\"itemId\":\"item-alpha\",\"marketingName\":null,\"name\":\"Conta Corrente\",\"number\":\"\",\"owner\":\"Fulana Exemplo de Teste\",\"subtype\":\"CHECKING_ACCOUNT\",\"taxNumber\":\"TAX-PLACEHOLDER-1\",\"type\":\"BANK\"}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "bills": [
+      "'bill-1'|'acct-card'|'2026-09-05T00:00:00.000Z'|'2026-08-28T00:00:00.000Z'|'OPEN'|320.5|32.05|'BRL'|'{\"balanceCloseDate\":\"2026-08-28T00:00:00.000Z\",\"closeDate\":null,\"currency\":\"BRL\",\"dueDate\":\"2026-09-05T00:00:00.000Z\",\"financeCharges\":[],\"id\":\"bill-1\",\"minimumPayment\":32.05,\"state\":null,\"status\":\"OPEN\",\"totalAmount\":320.5}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "categories": [
+      "'Household'|'user'|'2026-08-17T20:00:00.000Z'"
+     ],
+     "change_batch_guards": [],
+     "change_batch_items": [],
+     "change_batches": [],
+     "chat_messages": [],
+     "chat_sessions": [],
+     "consents": [
+      "'consent-1'|'item-alpha'|'[\"ACCOUNTS\"]'|'null'|'2025-01-02T10:00:00.000Z'|'2027-01-02T10:00:00.000Z'|NULL|'{\"createdAt\":\"2025-01-02T10:00:00.000Z\",\"expiresAt\":\"2027-01-02T10:00:00.000Z\",\"id\":\"consent-1\",\"products\":[\"ACCOUNTS\"]}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "detached_overlays": [
+      "1|'tx-odd'|'transaction_overrides'|'{\"category_name\":\"Household\",\"classification\":\"expense\",\"exclude_from_spending\":1,\"note\":\"Checked by hand\",\"transaction_id\":\"tx-odd\",\"updated_at\":\"2026-08-17T20:00:00.000Z\"}'|'2026-08-18T12:00:00.125000+00:00'|NULL"
+     ],
+     "enrichment_imports": [],
+     "enrichment_rows": [],
+     "identities": [
+      "'identity-alpha'|'item-alpha'|'Fulana Exemplo de Teste'|NULL|'TAX-PLACEHOLDER-1'|'DOC-PLACEHOLDER-1'|'CPF'|'1990-01-01T00:00:00.000Z'|NULL|'Gerente Fictícia'|'{\"addresses\":[{\"city\":\"Cidade Exemplo\",\"state\":\"XX\"}],\"birthDate\":\"1990-01-01T00:00:00.000Z\",\"companyName\":null,\"document\":\"DOC-PLACEHOLDER-1\",\"documentType\":\"CPF\",\"emails\":[],\"fullName\":\"Fulana Exemplo de Teste\",\"id\":\"identity-alpha\",\"itemId\":\"item-alpha\",\"jobTitle\":\"Gerente Fictícia\",\"phoneNumbers\":[],\"socialName\":null,\"taxNumber\":\"TAX-PLACEHOLDER-1\"}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "investment_balance_snapshots": [],
+     "investment_transactions": [
+      "'invtx-1'|'inv-1'|'2025-01-10T00:00:00.000Z'|'2025-01-09T00:00:00.000Z'|'BUY'|1.0|10000.0|10000.0|'{\"amount\":10000,\"date\":\"2025-01-10T00:00:00.000Z\",\"id\":\"invtx-1\",\"quantity\":1,\"tradeDate\":\"2025-01-09T00:00:00.000Z\",\"type\":\"BUY\",\"value\":10000.0}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "investments": [
+      "'inv-1'|'item-alpha'|'FIXED_INCOME'|'CDB'|'CDB Exemplo'|'Banco Exemplo'|10500.25|10500.25|10000.0|500.25|'BRL'|'2028-01-01T00:00:00.000Z'|'{\"amount\":10500.25,\"amountOriginal\":10000,\"amountProfit\":500.25,\"balance\":10500.25,\"currencyCode\":\"BRL\",\"dueDate\":\"2028-01-01T00:00:00.000Z\",\"id\":\"inv-1\",\"issuer\":\"Banco Exemplo\",\"itemId\":\"item-alpha\",\"name\":\"CDB Exemplo\",\"rate\":110.0,\"subtype\":\"CDB\",\"type\":\"FIXED_INCOME\"}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "items": [
+      "'item-alpha'|201|'Banco Exemplo'|'user-one'|'UPDATED'|'SUCCESS'|'2025-01-02T10:00:00.000Z'|'2026-08-17T09:00:00.000Z'|'2026-08-17T09:00:00.000Z'|NULL|'{\"clientUserId\":\"user-one\",\"connector\":{\"id\":201,\"imageUrl\":\"https://example.invalid/logo.png\",\"name\":\"Banco Exemplo\"},\"consentExpiresAt\":\"2027-01-02T10:00:00.000Z\",\"createdAt\":\"2025-01-02T10:00:00.000Z\",\"error\":null,\"executionStatus\":\"SUCCESS\",\"id\":\"item-alpha\",\"lastUpdatedAt\":\"2026-08-17T09:00:00.000Z\",\"nextAutoSyncAt\":null,\"products\":[\"ACCOUNTS\",\"TRANSACTIONS\",\"IDENTITY\"],\"status\":\"UPDATED\",\"statusDetail\":null,\"updatedAt\":\"2026-08-17T09:00:00.000Z\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'item-beta'|202|'Cooperativa Exemplo'|NULL|'OUTDATED'|'SUCCESS'|'2025-03-01T00:00:00.000Z'|NULL|NULL|NULL|'{\"connector\":{\"id\":202,\"name\":\"Cooperativa Exemplo\"},\"createdAt\":\"2025-03-01T00:00:00.000Z\",\"executionStatus\":\"SUCCESS\",\"id\":\"item-beta\",\"status\":\"OUTDATED\",\"statusDetail\":{\"transactions\":{\"isUpdated\":true}}}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "loans": [],
+     "local_rules": [],
+     "owner_aliases": [],
+     "schema_metadata": [
+      "'core_views_sha256'|'06fe46421c3ab6325ad2a4d4b99f157628ae60ec9c8a5a21a9be24b59a983591'",
+      "'schema_version'|'5'"
+     ],
+     "schema_migrations": [
+      "'core'|1|'baseline'",
+      "'core'|2|'change_batch_guards'"
+     ],
+     "sqlite_sequence": [
+      "'sync_runs'|2"
+     ],
+     "sync_runs": [
+      "1|'2026-08-17T12:00:00.250000+00:00'|'2026-08-17T12:00:05.500000+00:00'|'completed'|'[\"item-alpha\",\"item-beta\"]'|NULL",
+      "2|'2026-08-18T12:00:00.125000+00:00'|'2026-08-18T12:00:04.000000+00:00'|'completed'|'[\"item-alpha\",\"item-beta\"]'|NULL"
+     ],
+     "transaction_enrichments": [],
+     "transaction_overrides": [
+      "'tx-pix'|'internal_transfer'|NULL|NULL|'Own account'|'2026-08-17T20:00:00.000Z'"
+     ],
+     "transactions": [
+      "'tx-card-1'|'acct-card'|'bill-1'|'2026-08-09T00:00:00.000Z'|'Loja Inventada 1/3'|NULL|120.0|'BRL'|'cat-shopping'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-card\",\"amount\":120.0,\"billId\":\"bill-1\",\"category\":{\"description\":\"Shopping\",\"id\":\"cat-shopping\"},\"creditCardMetadata\":{\"cardNumber\":\"9876\",\"installmentNumber\":1,\"purchaseDate\":\"2026-07-09T00:00:00.000Z\",\"totalAmount\":360.0,\"totalInstallments\":3},\"currencyCode\":\"BRL\",\"date\":\"2026-08-09T00:00:00.000Z\",\"description\":\"Loja Inventada 1/3\",\"id\":\"tx-card-1\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'tx-new'|'acct-checking'|NULL|'2026-08-17T11:00:00.000Z'|'Farmácia Exemplo'|NULL|-80.0|'BRL'|'cat-health'|'Health'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":-80.0,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"description\":null,\"id\":\"cat-health\",\"name\":\"Health\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-17T11:00:00.000Z\",\"description\":\"Farmácia Exemplo\",\"descriptionRaw\":null,\"id\":\"tx-new\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'tx-pending'|'acct-checking'|NULL|'2026-08-10T03:00:00.000Z'|'Mercado Fictício Ltda'|NULL|-210.4|'BRL'|NULL|'Groceries'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":-210.4,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"name\":\"Groceries\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-10T03:00:00.000Z\",\"description\":\"Mercado Fictício Ltda\",\"descriptionRaw\":null,\"id\":\"tx-pending\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'tx-pix'|'acct-checking'|NULL|'2026-08-01T13:20:00.000Z'|'Pix enviado – Padaria Imaginária'|NULL|-45.9|'BRL'|'cat-food'|'Alimentação'|'DEBIT'|'PIX'|'POSTED'|'{\"payer\":{\"documentNumber\":{\"type\":\"CPF\",\"value\":\"DOC-PLACEHOLDER-1\"},\"name\":\"Fulana Exemplo de Teste\"},\"paymentMethod\":\"PIX\",\"reason\":\"Pão – café ✓\",\"receiver\":{\"name\":\"Padaria Imaginária\"},\"referenceNumber\":null}'|'{\"accountId\":\"acct-checking\",\"amount\":-45.9,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"description\":\"Alimentação\",\"id\":\"cat-food\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-01T13:20:00.000Z\",\"description\":\"Pix enviado – Padaria Imaginária\",\"descriptionRaw\":null,\"id\":\"tx-pix\",\"operationType\":\"PIX\",\"paymentData\":{\"payer\":{\"documentNumber\":{\"type\":\"CPF\",\"value\":\"DOC-PLACEHOLDER-1\"},\"name\":\"Fulana Exemplo de Teste\"},\"paymentMethod\":\"PIX\",\"reason\":\"Pão – café ✓\",\"receiver\":{\"name\":\"Padaria Imaginária\"},\"referenceNumber\":null},\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'tx-salary'|'acct-checking'|NULL|'2026-08-05T03:00:00.000Z'|'Salário Empresa Fictícia'|NULL|2500.0|'BRL'|'cat-salary'|'Salary'|'CREDIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":2500,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":\"Salary\",\"categoryId\":\"cat-salary\",\"creditCardMetadata\":null,\"currency\":\"BRL\",\"currencyCode\":null,\"date\":\"2026-08-05T03:00:00.000Z\",\"description\":\"Salário Empresa Fictícia\",\"descriptionRaw\":null,\"id\":\"tx-salary\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"CREDIT\"}'|'2026-08-18T12:00:00.125000+00:00'"
+     ]
+    }
+   },
+   {
+    "succeeded": false,
+    "requests": [
+     "/accounts/acct-checking",
+     "/accounts?itemId=item-alpha",
+     "/consents?itemId=item-alpha",
+     "/identity?itemId=item-alpha",
+     "/investments/inv-1",
+     "/investments/inv-1/transactions?page=1&pageSize=500",
+     "/investments?itemId=item-alpha&page=1&pageSize=500",
+     "/items/item-alpha",
+     "/items/item-beta",
+     "/items/item-beta",
+     "/items/item-beta",
+     "/loans?itemId=item-alpha",
+     "/v2/transactions?accountId=acct-checking dateFrom=2026-08-11"
+    ],
+    "sleepsSeconds": [
+     1,
+     2
+    ],
+    "tables": {
+     "account_balance_snapshots": [],
+     "accounts": [
+      "'acct-beta'|'item-beta'|'BANK'|NULL|'Poupança Exemplo'|NULL|NULL|NULL|10.0|NULL|'{\"balance\":10,\"id\":\"acct-beta\",\"name\":\"Poupança Exemplo\",\"type\":\"BANK\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'acct-card'|'item-alpha'|'CREDIT'|'CREDIT_CARD'|'Cartão Exemplo'|'Cartão Exemplo Gold'|'4321'|NULL|-320.5|'BRL'|'{\"balance\":-320.5,\"creditData\":{\"additionalCards\":[],\"availableCreditLimit\":4679.5,\"balanceDueDate\":\"2026-09-05T00:00:00.000Z\",\"brand\":\"VISA\",\"creditLimit\":5000,\"level\":\"GOLD\",\"minimumPayment\":32.05},\"currencyCode\":\"BRL\",\"id\":\"acct-card\",\"itemId\":\"item-alpha\",\"marketingName\":\"Cartão Exemplo Gold\",\"name\":\"Cartão Exemplo\",\"number\":\"4321\",\"subtype\":\"CREDIT_CARD\",\"type\":\"CREDIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'acct-checking'|'item-alpha'|'BANK'|'CHECKING_ACCOUNT'|'Conta Corrente'|NULL|'0001/12345-6'|'TAX-PLACEHOLDER-1'|1500.0|'BRL'|'{\"balance\":1500.0,\"bankData\":{\"closingBalance\":1500.0,\"transferNumber\":\"0001/12345-6\"},\"currencyCode\":\"BRL\",\"id\":\"acct-checking\",\"itemId\":\"item-alpha\",\"marketingName\":null,\"name\":\"Conta Corrente\",\"number\":\"\",\"owner\":\"Fulana Exemplo de Teste\",\"subtype\":\"CHECKING_ACCOUNT\",\"taxNumber\":\"TAX-PLACEHOLDER-1\",\"type\":\"BANK\"}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "bills": [
+      "'bill-1'|'acct-card'|'2026-09-05T00:00:00.000Z'|'2026-08-28T00:00:00.000Z'|'OPEN'|320.5|32.05|'BRL'|'{\"balanceCloseDate\":\"2026-08-28T00:00:00.000Z\",\"closeDate\":null,\"currency\":\"BRL\",\"dueDate\":\"2026-09-05T00:00:00.000Z\",\"financeCharges\":[],\"id\":\"bill-1\",\"minimumPayment\":32.05,\"state\":null,\"status\":\"OPEN\",\"totalAmount\":320.5}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "categories": [
+      "'Household'|'user'|'2026-08-17T20:00:00.000Z'"
+     ],
+     "change_batch_guards": [],
+     "change_batch_items": [],
+     "change_batches": [],
+     "chat_messages": [],
+     "chat_sessions": [],
+     "consents": [
+      "'consent-1'|'item-alpha'|'[\"ACCOUNTS\"]'|'null'|'2025-01-02T10:00:00.000Z'|'2027-01-02T10:00:00.000Z'|NULL|'{\"createdAt\":\"2025-01-02T10:00:00.000Z\",\"expiresAt\":\"2027-01-02T10:00:00.000Z\",\"id\":\"consent-1\",\"products\":[\"ACCOUNTS\"]}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "detached_overlays": [
+      "1|'tx-odd'|'transaction_overrides'|'{\"category_name\":\"Household\",\"classification\":\"expense\",\"exclude_from_spending\":1,\"note\":\"Checked by hand\",\"transaction_id\":\"tx-odd\",\"updated_at\":\"2026-08-17T20:00:00.000Z\"}'|'2026-08-18T12:00:00.125000+00:00'|NULL"
+     ],
+     "enrichment_imports": [],
+     "enrichment_rows": [],
+     "identities": [
+      "'identity-alpha'|'item-alpha'|'Fulana Exemplo de Teste'|NULL|'TAX-PLACEHOLDER-1'|'DOC-PLACEHOLDER-1'|'CPF'|'1990-01-01T00:00:00.000Z'|NULL|'Gerente Fictícia'|'{\"addresses\":[{\"city\":\"Cidade Exemplo\",\"state\":\"XX\"}],\"birthDate\":\"1990-01-01T00:00:00.000Z\",\"companyName\":null,\"document\":\"DOC-PLACEHOLDER-1\",\"documentType\":\"CPF\",\"emails\":[],\"fullName\":\"Fulana Exemplo de Teste\",\"id\":\"identity-alpha\",\"itemId\":\"item-alpha\",\"jobTitle\":\"Gerente Fictícia\",\"phoneNumbers\":[],\"socialName\":null,\"taxNumber\":\"TAX-PLACEHOLDER-1\"}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "investment_balance_snapshots": [],
+     "investment_transactions": [
+      "'invtx-1'|'inv-1'|'2025-01-10T00:00:00.000Z'|'2025-01-09T00:00:00.000Z'|'BUY'|1.0|10000.0|10000.0|'{\"amount\":10000,\"date\":\"2025-01-10T00:00:00.000Z\",\"id\":\"invtx-1\",\"quantity\":1,\"tradeDate\":\"2025-01-09T00:00:00.000Z\",\"type\":\"BUY\",\"value\":10000.0}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "investments": [
+      "'inv-1'|'item-alpha'|'FIXED_INCOME'|'CDB'|'CDB Exemplo'|'Banco Exemplo'|10500.25|10500.25|10000.0|500.25|'BRL'|'2028-01-01T00:00:00.000Z'|'{\"amount\":10500.25,\"amountOriginal\":10000,\"amountProfit\":500.25,\"balance\":10500.25,\"currencyCode\":\"BRL\",\"dueDate\":\"2028-01-01T00:00:00.000Z\",\"id\":\"inv-1\",\"issuer\":\"Banco Exemplo\",\"itemId\":\"item-alpha\",\"name\":\"CDB Exemplo\",\"rate\":110.0,\"subtype\":\"CDB\",\"type\":\"FIXED_INCOME\"}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "items": [
+      "'item-alpha'|201|'Banco Exemplo'|'user-one'|'UPDATED'|'SUCCESS'|'2025-01-02T10:00:00.000Z'|'2026-08-17T09:00:00.000Z'|'2026-08-17T09:00:00.000Z'|NULL|'{\"clientUserId\":\"user-one\",\"connector\":{\"id\":201,\"imageUrl\":\"https://example.invalid/logo.png\",\"name\":\"Banco Exemplo\"},\"consentExpiresAt\":\"2027-01-02T10:00:00.000Z\",\"createdAt\":\"2025-01-02T10:00:00.000Z\",\"error\":null,\"executionStatus\":\"SUCCESS\",\"id\":\"item-alpha\",\"lastUpdatedAt\":\"2026-08-17T09:00:00.000Z\",\"nextAutoSyncAt\":null,\"products\":[\"ACCOUNTS\",\"TRANSACTIONS\",\"IDENTITY\"],\"status\":\"UPDATED\",\"statusDetail\":null,\"updatedAt\":\"2026-08-17T09:00:00.000Z\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'item-beta'|202|'Cooperativa Exemplo'|NULL|'OUTDATED'|'SUCCESS'|'2025-03-01T00:00:00.000Z'|NULL|NULL|NULL|'{\"connector\":{\"id\":202,\"name\":\"Cooperativa Exemplo\"},\"createdAt\":\"2025-03-01T00:00:00.000Z\",\"executionStatus\":\"SUCCESS\",\"id\":\"item-beta\",\"status\":\"OUTDATED\",\"statusDetail\":{\"transactions\":{\"isUpdated\":true}}}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "loans": [],
+     "local_rules": [],
+     "owner_aliases": [],
+     "schema_metadata": [
+      "'core_views_sha256'|'06fe46421c3ab6325ad2a4d4b99f157628ae60ec9c8a5a21a9be24b59a983591'",
+      "'schema_version'|'5'"
+     ],
+     "schema_migrations": [
+      "'core'|1|'baseline'",
+      "'core'|2|'change_batch_guards'"
+     ],
+     "sqlite_sequence": [
+      "'sync_runs'|3"
+     ],
+     "sync_runs": [
+      "1|'2026-08-17T12:00:00.250000+00:00'|'2026-08-17T12:00:05.500000+00:00'|'completed'|'[\"item-alpha\",\"item-beta\"]'|NULL",
+      "2|'2026-08-18T12:00:00.125000+00:00'|'2026-08-18T12:00:04.000000+00:00'|'completed'|'[\"item-alpha\",\"item-beta\"]'|NULL",
+      "3|'2026-08-19T12:00:00.000500+00:00'|'2026-08-19T12:00:09.000000+00:00'|'failed'|'[\"item-alpha\",\"item-beta\"]'|<failed>"
+     ],
+     "transaction_enrichments": [],
+     "transaction_overrides": [
+      "'tx-pix'|'internal_transfer'|NULL|NULL|'Own account'|'2026-08-17T20:00:00.000Z'"
+     ],
+     "transactions": [
+      "'tx-card-1'|'acct-card'|'bill-1'|'2026-08-09T00:00:00.000Z'|'Loja Inventada 1/3'|NULL|120.0|'BRL'|'cat-shopping'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-card\",\"amount\":120.0,\"billId\":\"bill-1\",\"category\":{\"description\":\"Shopping\",\"id\":\"cat-shopping\"},\"creditCardMetadata\":{\"cardNumber\":\"9876\",\"installmentNumber\":1,\"purchaseDate\":\"2026-07-09T00:00:00.000Z\",\"totalAmount\":360.0,\"totalInstallments\":3},\"currencyCode\":\"BRL\",\"date\":\"2026-08-09T00:00:00.000Z\",\"description\":\"Loja Inventada 1/3\",\"id\":\"tx-card-1\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'tx-new'|'acct-checking'|NULL|'2026-08-17T11:00:00.000Z'|'Farmácia Exemplo'|NULL|-80.0|'BRL'|'cat-health'|'Health'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":-80.0,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"description\":null,\"id\":\"cat-health\",\"name\":\"Health\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-17T11:00:00.000Z\",\"description\":\"Farmácia Exemplo\",\"descriptionRaw\":null,\"id\":\"tx-new\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'tx-pending'|'acct-checking'|NULL|'2026-08-10T03:00:00.000Z'|'Mercado Fictício Ltda'|NULL|-210.4|'BRL'|NULL|'Groceries'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":-210.4,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"name\":\"Groceries\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-10T03:00:00.000Z\",\"description\":\"Mercado Fictício Ltda\",\"descriptionRaw\":null,\"id\":\"tx-pending\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'tx-pix'|'acct-checking'|NULL|'2026-08-01T13:20:00.000Z'|'Pix enviado – Padaria Imaginária'|NULL|-45.9|'BRL'|'cat-food'|'Alimentação'|'DEBIT'|'PIX'|'POSTED'|'{\"payer\":{\"documentNumber\":{\"type\":\"CPF\",\"value\":\"DOC-PLACEHOLDER-1\"},\"name\":\"Fulana Exemplo de Teste\"},\"paymentMethod\":\"PIX\",\"reason\":\"Pão – café ✓\",\"receiver\":{\"name\":\"Padaria Imaginária\"},\"referenceNumber\":null}'|'{\"accountId\":\"acct-checking\",\"amount\":-45.9,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"description\":\"Alimentação\",\"id\":\"cat-food\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-01T13:20:00.000Z\",\"description\":\"Pix enviado – Padaria Imaginária\",\"descriptionRaw\":null,\"id\":\"tx-pix\",\"operationType\":\"PIX\",\"paymentData\":{\"payer\":{\"documentNumber\":{\"type\":\"CPF\",\"value\":\"DOC-PLACEHOLDER-1\"},\"name\":\"Fulana Exemplo de Teste\"},\"paymentMethod\":\"PIX\",\"reason\":\"Pão – café ✓\",\"receiver\":{\"name\":\"Padaria Imaginária\"},\"referenceNumber\":null},\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'tx-salary'|'acct-checking'|NULL|'2026-08-05T03:00:00.000Z'|'Salário Empresa Fictícia'|NULL|2500.0|'BRL'|'cat-salary'|'Salary'|'CREDIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":2500,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":\"Salary\",\"categoryId\":\"cat-salary\",\"creditCardMetadata\":null,\"currency\":\"BRL\",\"currencyCode\":null,\"date\":\"2026-08-05T03:00:00.000Z\",\"description\":\"Salário Empresa Fictícia\",\"descriptionRaw\":null,\"id\":\"tx-salary\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"CREDIT\"}'|'2026-08-18T12:00:00.125000+00:00'"
+     ]
+    }
+   },
+   {
+    "succeeded": true,
+    "requests": [
+     "/accounts/acct-checking",
+     "/accounts?itemId=item-alpha",
+     "/consents?itemId=item-alpha",
+     "/identity?itemId=item-alpha",
+     "/investments/inv-1",
+     "/investments/inv-1/transactions?page=1&pageSize=500",
+     "/investments?itemId=item-alpha&page=1&pageSize=500",
+     "/items/item-alpha",
+     "/loans?itemId=item-alpha",
+     "/v2/transactions?accountId=acct-checking dateFrom=2026-08-08"
+    ],
+    "sleepsSeconds": [],
+    "tables": {
+     "account_balance_snapshots": [],
+     "accounts": [
+      "'acct-beta'|'item-beta'|'BANK'|NULL|'Poupança Exemplo'|NULL|NULL|NULL|10.0|NULL|'{\"balance\":10,\"id\":\"acct-beta\",\"name\":\"Poupança Exemplo\",\"type\":\"BANK\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'acct-card'|'item-alpha'|'CREDIT'|'CREDIT_CARD'|'Cartão Exemplo'|'Cartão Exemplo Gold'|'4321'|NULL|-320.5|'BRL'|'{\"balance\":-320.5,\"creditData\":{\"additionalCards\":[],\"availableCreditLimit\":4679.5,\"balanceDueDate\":\"2026-09-05T00:00:00.000Z\",\"brand\":\"VISA\",\"creditLimit\":5000,\"level\":\"GOLD\",\"minimumPayment\":32.05},\"currencyCode\":\"BRL\",\"id\":\"acct-card\",\"itemId\":\"item-alpha\",\"marketingName\":\"Cartão Exemplo Gold\",\"name\":\"Cartão Exemplo\",\"number\":\"4321\",\"subtype\":\"CREDIT_CARD\",\"type\":\"CREDIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'acct-checking'|'item-alpha'|'BANK'|'CHECKING_ACCOUNT'|'Conta Corrente'|NULL|'0001/12345-6'|'TAX-PLACEHOLDER-1'|1500.0|'BRL'|'{\"balance\":1500.0,\"bankData\":{\"closingBalance\":1500.0,\"transferNumber\":\"0001/12345-6\"},\"currencyCode\":\"BRL\",\"id\":\"acct-checking\",\"itemId\":\"item-alpha\",\"marketingName\":null,\"name\":\"Conta Corrente\",\"number\":\"\",\"owner\":\"Fulana Exemplo de Teste\",\"subtype\":\"CHECKING_ACCOUNT\",\"taxNumber\":\"TAX-PLACEHOLDER-1\",\"type\":\"BANK\"}'|'2026-08-20T12:00:00.000001+00:00'"
+     ],
+     "bills": [
+      "'bill-1'|'acct-card'|'2026-09-05T00:00:00.000Z'|'2026-08-28T00:00:00.000Z'|'OPEN'|320.5|32.05|'BRL'|'{\"balanceCloseDate\":\"2026-08-28T00:00:00.000Z\",\"closeDate\":null,\"currency\":\"BRL\",\"dueDate\":\"2026-09-05T00:00:00.000Z\",\"financeCharges\":[],\"id\":\"bill-1\",\"minimumPayment\":32.05,\"state\":null,\"status\":\"OPEN\",\"totalAmount\":320.5}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "categories": [
+      "'Household'|'user'|'2026-08-17T20:00:00.000Z'"
+     ],
+     "change_batch_guards": [],
+     "change_batch_items": [],
+     "change_batches": [],
+     "chat_messages": [],
+     "chat_sessions": [],
+     "consents": [],
+     "detached_overlays": [
+      "1|'tx-odd'|'transaction_overrides'|'{\"category_name\":\"Household\",\"classification\":\"expense\",\"exclude_from_spending\":1,\"note\":\"Checked by hand\",\"transaction_id\":\"tx-odd\",\"updated_at\":\"2026-08-17T20:00:00.000Z\"}'|'2026-08-18T12:00:00.125000+00:00'|'2026-08-20T12:00:00.000001+00:00'"
+     ],
+     "enrichment_imports": [],
+     "enrichment_rows": [],
+     "identities": [],
+     "investment_balance_snapshots": [],
+     "investment_transactions": [
+      "'invtx-1'|'inv-1'|'2025-01-10T00:00:00.000Z'|'2025-01-09T00:00:00.000Z'|'BUY'|1.0|10000.0|10000.0|'{\"amount\":10000,\"date\":\"2025-01-10T00:00:00.000Z\",\"id\":\"invtx-1\",\"quantity\":1,\"tradeDate\":\"2025-01-09T00:00:00.000Z\",\"type\":\"BUY\",\"value\":10000.0}'|'2026-08-20T12:00:00.000001+00:00'"
+     ],
+     "investments": [
+      "'inv-1'|'item-alpha'|'FIXED_INCOME'|'CDB'|'CDB Exemplo'|'Banco Exemplo'|10500.25|10500.25|10000.0|500.25|'BRL'|'2028-01-01T00:00:00.000Z'|'{\"amount\":10500.25,\"amountOriginal\":10000,\"amountProfit\":500.25,\"balance\":10500.25,\"currencyCode\":\"BRL\",\"dueDate\":\"2028-01-01T00:00:00.000Z\",\"id\":\"inv-1\",\"issuer\":\"Banco Exemplo\",\"itemId\":\"item-alpha\",\"name\":\"CDB Exemplo\",\"rate\":110.0,\"subtype\":\"CDB\",\"type\":\"FIXED_INCOME\"}'|'2026-08-20T12:00:00.000001+00:00'"
+     ],
+     "items": [
+      "'item-alpha'|201|'Banco Exemplo'|'user-one'|'UPDATED'|'SUCCESS'|'2025-01-02T10:00:00.000Z'|'2026-08-17T09:00:00.000Z'|'2026-08-17T09:00:00.000Z'|NULL|'{\"clientUserId\":\"user-one\",\"connector\":{\"id\":201,\"imageUrl\":\"https://example.invalid/logo.png\",\"name\":\"Banco Exemplo\"},\"consentExpiresAt\":\"2027-01-02T10:00:00.000Z\",\"createdAt\":\"2025-01-02T10:00:00.000Z\",\"error\":null,\"executionStatus\":\"SUCCESS\",\"id\":\"item-alpha\",\"lastUpdatedAt\":\"2026-08-17T09:00:00.000Z\",\"nextAutoSyncAt\":null,\"products\":[\"ACCOUNTS\",\"TRANSACTIONS\",\"IDENTITY\"],\"status\":\"UPDATED\",\"statusDetail\":null,\"updatedAt\":\"2026-08-17T09:00:00.000Z\"}'|'2026-08-20T12:00:00.000001+00:00'",
+      "'item-beta'|202|'Cooperativa Exemplo'|NULL|'OUTDATED'|'SUCCESS'|'2025-03-01T00:00:00.000Z'|NULL|NULL|NULL|'{\"connector\":{\"id\":202,\"name\":\"Cooperativa Exemplo\"},\"createdAt\":\"2025-03-01T00:00:00.000Z\",\"executionStatus\":\"SUCCESS\",\"id\":\"item-beta\",\"status\":\"OUTDATED\",\"statusDetail\":{\"transactions\":{\"isUpdated\":true}}}'|'2026-08-18T12:00:00.125000+00:00'"
+     ],
+     "loans": [],
+     "local_rules": [],
+     "owner_aliases": [],
+     "schema_metadata": [
+      "'core_views_sha256'|'06fe46421c3ab6325ad2a4d4b99f157628ae60ec9c8a5a21a9be24b59a983591'",
+      "'schema_version'|'5'"
+     ],
+     "schema_migrations": [
+      "'core'|1|'baseline'",
+      "'core'|2|'change_batch_guards'"
+     ],
+     "sqlite_sequence": [
+      "'sync_runs'|4"
+     ],
+     "sync_runs": [
+      "1|'2026-08-17T12:00:00.250000+00:00'|'2026-08-17T12:00:05.500000+00:00'|'completed'|'[\"item-alpha\",\"item-beta\"]'|NULL",
+      "2|'2026-08-18T12:00:00.125000+00:00'|'2026-08-18T12:00:04.000000+00:00'|'completed'|'[\"item-alpha\",\"item-beta\"]'|NULL",
+      "3|'2026-08-19T12:00:00.000500+00:00'|'2026-08-19T12:00:09.000000+00:00'|'failed'|'[\"item-alpha\",\"item-beta\"]'|<failed>",
+      "4|'2026-08-20T12:00:00.000001+00:00'|'2026-08-20T12:00:01.000000+00:00'|'completed'|'[\"item-alpha\"]'|NULL"
+     ],
+     "transaction_enrichments": [],
+     "transaction_overrides": [
+      "'tx-odd'|'expense'|'Household'|1|'Checked by hand'|'2026-08-17T20:00:00.000Z'",
+      "'tx-pix'|'internal_transfer'|NULL|NULL|'Own account'|'2026-08-17T20:00:00.000Z'"
+     ],
+     "transactions": [
+      "'tx-card-1'|'acct-card'|'bill-1'|'2026-08-09T00:00:00.000Z'|'Loja Inventada 1/3'|NULL|120.0|'BRL'|'cat-shopping'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-card\",\"amount\":120.0,\"billId\":\"bill-1\",\"category\":{\"description\":\"Shopping\",\"id\":\"cat-shopping\"},\"creditCardMetadata\":{\"cardNumber\":\"9876\",\"installmentNumber\":1,\"purchaseDate\":\"2026-07-09T00:00:00.000Z\",\"totalAmount\":360.0,\"totalInstallments\":3},\"currencyCode\":\"BRL\",\"date\":\"2026-08-09T00:00:00.000Z\",\"description\":\"Loja Inventada 1/3\",\"id\":\"tx-card-1\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.125000+00:00'",
+      "'tx-new'|'acct-checking'|NULL|'2026-08-17T11:00:00.000Z'|'Farmácia Exemplo'|NULL|-80.0|'BRL'|'cat-health'|'Health'|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":-80.0,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"description\":null,\"id\":\"cat-health\",\"name\":\"Health\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-17T11:00:00.000Z\",\"description\":\"Farmácia Exemplo\",\"descriptionRaw\":null,\"id\":\"tx-new\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-20T12:00:00.000001+00:00'",
+      "'tx-odd'|'acct-checking'|NULL|'2026-08-12T15:00:00.000Z'|'Linha\u0001com \"aspas\" e \\barra'|NULL|-12.3|'BRL'|NULL|NULL|'DEBIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":-12.3,\"amountInAccountCurrency\":null,\"balance\":null,\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-12T15:00:00.000Z\",\"description\":\"Linha\\u0001com \\\"aspas\\\" e \\\\barra\",\"descriptionRaw\":null,\"flag\":true,\"id\":\"tx-odd\",\"large\":9.87654321e+16,\"negativeZero\":-0.0,\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"ratio\":1e-07,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-20T12:00:00.000001+00:00'",
+      "'tx-pix'|'acct-checking'|NULL|'2026-08-01T13:20:00.000Z'|'Pix enviado – Padaria Imaginária'|NULL|-45.9|'BRL'|'cat-food'|'Alimentação'|'DEBIT'|'PIX'|'POSTED'|'{\"payer\":{\"documentNumber\":{\"type\":\"CPF\",\"value\":\"DOC-PLACEHOLDER-1\"},\"name\":\"Fulana Exemplo de Teste\"},\"paymentMethod\":\"PIX\",\"reason\":\"Pão – café ✓\",\"receiver\":{\"name\":\"Padaria Imaginária\"},\"referenceNumber\":null}'|'{\"accountId\":\"acct-checking\",\"amount\":-45.9,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":{\"description\":\"Alimentação\",\"id\":\"cat-food\"},\"creditCardMetadata\":null,\"currencyCode\":\"BRL\",\"date\":\"2026-08-01T13:20:00.000Z\",\"description\":\"Pix enviado – Padaria Imaginária\",\"descriptionRaw\":null,\"id\":\"tx-pix\",\"operationType\":\"PIX\",\"paymentData\":{\"payer\":{\"documentNumber\":{\"type\":\"CPF\",\"value\":\"DOC-PLACEHOLDER-1\"},\"name\":\"Fulana Exemplo de Teste\"},\"paymentMethod\":\"PIX\",\"reason\":\"Pão – café ✓\",\"receiver\":{\"name\":\"Padaria Imaginária\"},\"referenceNumber\":null},\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.250000+00:00'",
+      "'tx-salary'|'acct-checking'|NULL|'2026-08-05T03:00:00.000Z'|'Salário Empresa Fictícia'|NULL|2500.0|'BRL'|'cat-salary'|'Salary'|'CREDIT'|NULL|'POSTED'|'null'|'{\"accountId\":\"acct-checking\",\"amount\":2500,\"amountInAccountCurrency\":null,\"balance\":null,\"category\":\"Salary\",\"categoryId\":\"cat-salary\",\"creditCardMetadata\":null,\"currency\":\"BRL\",\"currencyCode\":null,\"date\":\"2026-08-05T03:00:00.000Z\",\"description\":\"Salário Empresa Fictícia\",\"descriptionRaw\":null,\"id\":\"tx-salary\",\"operationType\":null,\"paymentData\":null,\"providerCode\":null,\"status\":\"POSTED\",\"type\":\"CREDIT\"}'|'2026-08-20T12:00:00.000001+00:00'"
+     ]
+    }
+   }
+  ]
+ },
+ "a legacy ledger with plan, enrichment and override overlays": {
+  "runs": [
+   {
+    "succeeded": true,
+    "requests": [
+     "/accounts/account",
+     "/accounts?itemId=item",
+     "/consents?itemId=item",
+     "/identity?itemId=item",
+     "/investments?itemId=item&page=1&pageSize=500",
+     "/items/item",
+     "/loans?itemId=item",
+     "/v2/transactions?accountId=account dateFrom=2026-08-08"
+    ],
+    "sleepsSeconds": [],
+    "tables": {
+     "account_balance_snapshots": [],
+     "accounts": [
+      "'account'|'item'|'BANK'|NULL|'Checking'|NULL|NULL|NULL|100.0|NULL|'{\"balance\":100,\"id\":\"account\",\"name\":\"Checking\",\"type\":\"BANK\"}'|'2026-08-17T12:00:00.000000+00:00'",
+      "'savings'|'item'|'BANK'|NULL|'Savings'|NULL|NULL|NULL|NULL|NULL|'{}'|'old-sync'"
+     ],
+     "bills": [],
+     "categories": [],
+     "change_batch_guards": [],
+     "change_batch_items": [],
+     "change_batches": [],
+     "chat_messages": [],
+     "chat_sessions": [],
+     "classification_jobs": [],
+     "classification_knowledge": [],
+     "classification_proposals": [],
+     "classification_reviews": [],
+     "consents": [],
+     "detached_overlays": [
+      "1|'deleted'|'plan_transaction_assignments'|'{\"created_at\":\"2026-08-12\",\"line_id\":\"line-food\",\"month\":\"2026-08\",\"transaction_id\":\"deleted\"}'|'2026-08-17T12:00:00.000000+00:00'|NULL",
+      "2|'deleted'|'transaction_enrichments'|'{\"confidence\":0.9,\"counterparty\":null,\"enriched_description\":\"Pix to Example Store\",\"enrichment_row_id\":\"row\",\"institution\":null,\"source\":\"magie\",\"suggested_category\":null,\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-17T12:00:00.000000+00:00'|NULL",
+      "3|'deleted'|'transaction_overrides'|'{\"category_name\":\"Groceries\",\"classification\":\"expense\",\"exclude_from_spending\":0,\"note\":\"Checked by hand\",\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-17T12:00:00.000000+00:00'|NULL"
+     ],
+     "enrichment_imports": [
+      "'import'|'magie'|'statement.xlsx'|'hash'|1|1|0|0|'2026-08-12'"
+     ],
+     "enrichment_rows": [
+      "'row'|'import'|'Sheet'|11|'2026-08-11'|-30.0|'debit'|'Pix to Example Store'|NULL|NULL|NULL|NULL|'matched'|NULL|0.9|'Same amount and day'|'[]'|NULL|'{}'|'2026-08-12'|'2026-08-12'"
+     ],
+     "identities": [],
+     "insight_runs": [],
+     "investment_balance_snapshots": [
+      "1|'bond'|'old-sync'|50.0"
+     ],
+     "investment_transactions": [],
+     "investments": [
+      "'bond'|'item'|'FIXED_INCOME'|NULL|'Bond'|NULL|50.0|NULL|NULL|NULL|NULL|NULL|'{}'|'old-sync'"
+     ],
+     "items": [
+      "'item'|1|'Bank'|NULL|'UPDATED'|'SUCCESS'|NULL|NULL|NULL|NULL|'{\"connector\":{\"id\":1,\"name\":\"Bank\"},\"executionStatus\":\"SUCCESS\",\"id\":\"item\",\"status\":\"UPDATED\"}'|'2026-08-17T12:00:00.000000+00:00'"
+     ],
+     "loans": [],
+     "local_rules": [],
+     "owner_aliases": [],
+     "plan_ignored_transactions": [],
+     "plan_migrations": [],
+     "plan_month_lines": [
+      "'line-food'|'2026-08'|NULL|'Food'|'expense'|'household'|'variable'|100.0|100.5|NULL|'monthly'|'[]'|'[]'|NULL|0|'2026-08-01'|'2026-08-01'"
+     ],
+     "plan_months": [
+      "'2026-08'|2|'2026-08-01'"
+     ],
+     "plan_project_assignments": [],
+     "plan_project_exclusions": [],
+     "plan_revisions": [],
+     "plan_series": [],
+     "plan_transaction_assignments": [],
+     "plan_transaction_month_revisions": [],
+     "plan_transaction_months": [],
+     "schema_metadata": [
+      "'core_views_sha256'|'06fe46421c3ab6325ad2a4d4b99f157628ae60ec9c8a5a21a9be24b59a983591'",
+      "'schema_version'|'5'"
+     ],
+     "schema_migrations": [
+      "'core'|1|'baseline'",
+      "'core'|2|'change_batch_guards'"
+     ],
+     "sqlite_sequence": [
+      "'investment_balance_snapshots'|1",
+      "'sync_runs'|2"
+     ],
+     "sync_runs": [
+      "1|'2026-08-15T11:20:00+00:00'|'2026-08-15T11:20:00+00:00'|'completed'|'[\"item\"]'|NULL",
+      "2|'2026-08-17T12:00:00.000000+00:00'|'2026-08-17T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL"
+     ],
+     "transaction_enrichments": [],
+     "transaction_overrides": [
+      "'kept'|'expense'|'Groceries'|0|'Checked by hand'|'2026-08-12'"
+     ],
+     "transactions": [
+      "'kept'|'savings'|NULL|'2026-08-05'|'Corner bakery'|NULL|-5.0|NULL|NULL|NULL|'DEBIT'|NULL|'POSTED'|NULL|'{}'|'old-sync'",
+      "'old'|'account'|NULL|'2026-01-10'|'Old history'|NULL|-10.0|NULL|'category'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"amount\":-10,\"category\":{\"description\":\"Shopping\",\"id\":\"category\"},\"date\":\"2026-01-10\",\"description\":\"Old history\",\"id\":\"old\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.000000+00:00'",
+      "'updated'|'account'|NULL|'2026-08-10'|'After update'|NULL|-25.0|NULL|'category'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"amount\":-25,\"category\":{\"description\":\"Shopping\",\"id\":\"category\"},\"date\":\"2026-08-10\",\"description\":\"After update\",\"id\":\"updated\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-17T12:00:00.000000+00:00'"
+     ]
+    }
+   },
+   {
+    "succeeded": true,
+    "requests": [
+     "/accounts/account",
+     "/accounts?itemId=item",
+     "/consents?itemId=item",
+     "/identity?itemId=item",
+     "/investments?itemId=item&page=1&pageSize=500",
+     "/items/item",
+     "/loans?itemId=item",
+     "/v2/transactions?accountId=account dateFrom=2026-08-10"
+    ],
+    "sleepsSeconds": [],
+    "tables": {
+     "account_balance_snapshots": [],
+     "accounts": [
+      "'account'|'item'|'BANK'|NULL|'Checking'|NULL|NULL|NULL|100.0|NULL|'{\"balance\":100,\"id\":\"account\",\"name\":\"Checking\",\"type\":\"BANK\"}'|'2026-08-18T12:00:00.000000+00:00'",
+      "'savings'|'item'|'BANK'|NULL|'Savings'|NULL|NULL|NULL|NULL|NULL|'{}'|'old-sync'"
+     ],
+     "bills": [],
+     "categories": [],
+     "change_batch_guards": [],
+     "change_batch_items": [],
+     "change_batches": [],
+     "chat_messages": [],
+     "chat_sessions": [],
+     "classification_jobs": [],
+     "classification_knowledge": [],
+     "classification_proposals": [],
+     "classification_reviews": [],
+     "consents": [],
+     "detached_overlays": [
+      "1|'deleted'|'plan_transaction_assignments'|'{\"created_at\":\"2026-08-12\",\"line_id\":\"line-food\",\"month\":\"2026-08\",\"transaction_id\":\"deleted\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'",
+      "2|'deleted'|'transaction_enrichments'|'{\"confidence\":0.9,\"counterparty\":null,\"enriched_description\":\"Pix to Example Store\",\"enrichment_row_id\":\"row\",\"institution\":null,\"source\":\"magie\",\"suggested_category\":null,\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'",
+      "3|'deleted'|'transaction_overrides'|'{\"category_name\":\"Groceries\",\"classification\":\"expense\",\"exclude_from_spending\":0,\"note\":\"Checked by hand\",\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'"
+     ],
+     "enrichment_imports": [
+      "'import'|'magie'|'statement.xlsx'|'hash'|1|1|0|0|'2026-08-12'"
+     ],
+     "enrichment_rows": [
+      "'row'|'import'|'Sheet'|11|'2026-08-11'|-30.0|'debit'|'Pix to Example Store'|NULL|NULL|NULL|NULL|'matched'|'deleted'|0.9|'Same amount and day'|'[]'|NULL|'{}'|'2026-08-12'|'2026-08-12'"
+     ],
+     "identities": [],
+     "insight_runs": [],
+     "investment_balance_snapshots": [
+      "1|'bond'|'old-sync'|50.0"
+     ],
+     "investment_transactions": [],
+     "investments": [
+      "'bond'|'item'|'FIXED_INCOME'|NULL|'Bond'|NULL|50.0|NULL|NULL|NULL|NULL|NULL|'{}'|'old-sync'"
+     ],
+     "items": [
+      "'item'|1|'Bank'|NULL|'UPDATED'|'SUCCESS'|NULL|NULL|NULL|NULL|'{\"connector\":{\"id\":1,\"name\":\"Bank\"},\"executionStatus\":\"SUCCESS\",\"id\":\"item\",\"status\":\"UPDATED\"}'|'2026-08-18T12:00:00.000000+00:00'"
+     ],
+     "loans": [],
+     "local_rules": [],
+     "owner_aliases": [],
+     "plan_ignored_transactions": [],
+     "plan_migrations": [],
+     "plan_month_lines": [
+      "'line-food'|'2026-08'|NULL|'Food'|'expense'|'household'|'variable'|100.0|100.5|NULL|'monthly'|'[]'|'[]'|NULL|0|'2026-08-01'|'2026-08-01'"
+     ],
+     "plan_months": [
+      "'2026-08'|2|'2026-08-01'"
+     ],
+     "plan_project_assignments": [],
+     "plan_project_exclusions": [],
+     "plan_revisions": [],
+     "plan_series": [],
+     "plan_transaction_assignments": [
+      "'deleted'|'2026-08'|'line-food'|'2026-08-12'"
+     ],
+     "plan_transaction_month_revisions": [],
+     "plan_transaction_months": [],
+     "schema_metadata": [
+      "'core_views_sha256'|'06fe46421c3ab6325ad2a4d4b99f157628ae60ec9c8a5a21a9be24b59a983591'",
+      "'schema_version'|'5'"
+     ],
+     "schema_migrations": [
+      "'core'|1|'baseline'",
+      "'core'|2|'change_batch_guards'"
+     ],
+     "sqlite_sequence": [
+      "'investment_balance_snapshots'|1",
+      "'sync_runs'|3"
+     ],
+     "sync_runs": [
+      "1|'2026-08-15T11:20:00+00:00'|'2026-08-15T11:20:00+00:00'|'completed'|'[\"item\"]'|NULL",
+      "2|'2026-08-17T12:00:00.000000+00:00'|'2026-08-17T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL",
+      "3|'2026-08-18T12:00:00.000000+00:00'|'2026-08-18T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL"
+     ],
+     "transaction_enrichments": [
+      "'deleted'|'row'|'magie'|'Pix to Example Store'|NULL|NULL|0.9|NULL|'2026-08-12'"
+     ],
+     "transaction_overrides": [
+      "'deleted'|'expense'|'Groceries'|0|'Checked by hand'|'2026-08-12'",
+      "'kept'|'expense'|'Groceries'|0|'Checked by hand'|'2026-08-12'"
+     ],
+     "transactions": [
+      "'deleted'|'account'|NULL|'2026-08-11'|'Removed upstream'|NULL|-30.0|NULL|'category'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"amount\":-30,\"category\":{\"description\":\"Shopping\",\"id\":\"category\"},\"date\":\"2026-08-11\",\"description\":\"Removed upstream\",\"id\":\"deleted\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.000000+00:00'",
+      "'kept'|'savings'|NULL|'2026-08-05'|'Corner bakery'|NULL|-5.0|NULL|NULL|NULL|'DEBIT'|NULL|'POSTED'|NULL|'{}'|'old-sync'",
+      "'old'|'account'|NULL|'2026-01-10'|'Old history'|NULL|-10.0|NULL|'category'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"amount\":-10,\"category\":{\"description\":\"Shopping\",\"id\":\"category\"},\"date\":\"2026-01-10\",\"description\":\"Old history\",\"id\":\"old\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.000000+00:00'",
+      "'updated'|'account'|NULL|'2026-08-10'|'After update'|NULL|-25.0|NULL|'category'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"amount\":-25,\"category\":{\"description\":\"Shopping\",\"id\":\"category\"},\"date\":\"2026-08-10\",\"description\":\"After update\",\"id\":\"updated\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.000000+00:00'"
+     ]
+    }
+   },
+   {
+    "succeeded": true,
+    "requests": [
+     "/accounts/account",
+     "/accounts?itemId=item",
+     "/consents?itemId=item",
+     "/identity?itemId=item",
+     "/investments?itemId=item&page=1&pageSize=500",
+     "/items/item",
+     "/loans?itemId=item",
+     "/v2/transactions?accountId=account dateFrom=2026-08-11"
+    ],
+    "sleepsSeconds": [],
+    "tables": {
+     "account_balance_snapshots": [],
+     "accounts": [
+      "'account'|'item'|'BANK'|NULL|'Checking'|NULL|NULL|NULL|100.0|NULL|'{\"balance\":100,\"id\":\"account\",\"name\":\"Checking\",\"type\":\"BANK\"}'|'2026-08-19T12:00:00.000000+00:00'",
+      "'savings'|'item'|'BANK'|NULL|'Savings'|NULL|NULL|NULL|NULL|NULL|'{}'|'old-sync'"
+     ],
+     "bills": [],
+     "categories": [],
+     "change_batch_guards": [],
+     "change_batch_items": [],
+     "change_batches": [],
+     "chat_messages": [],
+     "chat_sessions": [],
+     "classification_jobs": [],
+     "classification_knowledge": [],
+     "classification_proposals": [],
+     "classification_reviews": [],
+     "consents": [],
+     "detached_overlays": [
+      "1|'deleted'|'plan_transaction_assignments'|'{\"created_at\":\"2026-08-12\",\"line_id\":\"line-food\",\"month\":\"2026-08\",\"transaction_id\":\"deleted\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'",
+      "2|'deleted'|'transaction_enrichments'|'{\"confidence\":0.9,\"counterparty\":null,\"enriched_description\":\"Pix to Example Store\",\"enrichment_row_id\":\"row\",\"institution\":null,\"source\":\"magie\",\"suggested_category\":null,\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'",
+      "3|'deleted'|'transaction_overrides'|'{\"category_name\":\"Groceries\",\"classification\":\"expense\",\"exclude_from_spending\":0,\"note\":\"Checked by hand\",\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'",
+      "4|'deleted'|'plan_transaction_assignments'|'{\"created_at\":\"2026-08-12\",\"line_id\":\"line-food\",\"month\":\"2026-08\",\"transaction_id\":\"deleted\"}'|'2026-08-19T12:00:00.000000+00:00'|NULL",
+      "5|'deleted'|'transaction_enrichments'|'{\"confidence\":0.9,\"counterparty\":null,\"enriched_description\":\"Pix to Example Store\",\"enrichment_row_id\":\"row\",\"institution\":null,\"source\":\"magie\",\"suggested_category\":null,\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-19T12:00:00.000000+00:00'|NULL",
+      "6|'deleted'|'transaction_overrides'|'{\"category_name\":\"Groceries\",\"classification\":\"expense\",\"exclude_from_spending\":0,\"note\":\"Checked by hand\",\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-19T12:00:00.000000+00:00'|NULL"
+     ],
+     "enrichment_imports": [
+      "'import'|'magie'|'statement.xlsx'|'hash'|1|1|0|0|'2026-08-12'"
+     ],
+     "enrichment_rows": [
+      "'row'|'import'|'Sheet'|11|'2026-08-11'|-30.0|'debit'|'Pix to Example Store'|NULL|NULL|NULL|NULL|'matched'|NULL|0.9|'Same amount and day'|'[]'|NULL|'{}'|'2026-08-12'|'2026-08-12'"
+     ],
+     "identities": [],
+     "insight_runs": [],
+     "investment_balance_snapshots": [
+      "1|'bond'|'old-sync'|50.0"
+     ],
+     "investment_transactions": [],
+     "investments": [
+      "'bond'|'item'|'FIXED_INCOME'|NULL|'Bond'|NULL|50.0|NULL|NULL|NULL|NULL|NULL|'{}'|'old-sync'"
+     ],
+     "items": [
+      "'item'|1|'Bank'|NULL|'UPDATED'|'SUCCESS'|NULL|NULL|NULL|NULL|'{\"connector\":{\"id\":1,\"name\":\"Bank\"},\"executionStatus\":\"SUCCESS\",\"id\":\"item\",\"status\":\"UPDATED\"}'|'2026-08-19T12:00:00.000000+00:00'"
+     ],
+     "loans": [],
+     "local_rules": [],
+     "owner_aliases": [],
+     "plan_ignored_transactions": [],
+     "plan_migrations": [],
+     "plan_month_lines": [
+      "'line-food'|'2026-08'|NULL|'Food'|'expense'|'household'|'variable'|100.0|100.5|NULL|'monthly'|'[]'|'[]'|NULL|0|'2026-08-01'|'2026-08-01'"
+     ],
+     "plan_months": [
+      "'2026-08'|2|'2026-08-01'"
+     ],
+     "plan_project_assignments": [],
+     "plan_project_exclusions": [],
+     "plan_revisions": [],
+     "plan_series": [],
+     "plan_transaction_assignments": [],
+     "plan_transaction_month_revisions": [],
+     "plan_transaction_months": [],
+     "schema_metadata": [
+      "'core_views_sha256'|'06fe46421c3ab6325ad2a4d4b99f157628ae60ec9c8a5a21a9be24b59a983591'",
+      "'schema_version'|'5'"
+     ],
+     "schema_migrations": [
+      "'core'|1|'baseline'",
+      "'core'|2|'change_batch_guards'"
+     ],
+     "sqlite_sequence": [
+      "'investment_balance_snapshots'|1",
+      "'sync_runs'|4"
+     ],
+     "sync_runs": [
+      "1|'2026-08-15T11:20:00+00:00'|'2026-08-15T11:20:00+00:00'|'completed'|'[\"item\"]'|NULL",
+      "2|'2026-08-17T12:00:00.000000+00:00'|'2026-08-17T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL",
+      "3|'2026-08-18T12:00:00.000000+00:00'|'2026-08-18T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL",
+      "4|'2026-08-19T12:00:00.000000+00:00'|'2026-08-19T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL"
+     ],
+     "transaction_enrichments": [],
+     "transaction_overrides": [
+      "'kept'|'expense'|'Groceries'|0|'Checked by hand'|'2026-08-12'"
+     ],
+     "transactions": [
+      "'kept'|'savings'|NULL|'2026-08-05'|'Corner bakery'|NULL|-5.0|NULL|NULL|NULL|'DEBIT'|NULL|'POSTED'|NULL|'{}'|'old-sync'",
+      "'old'|'account'|NULL|'2026-01-10'|'Old history'|NULL|-10.0|NULL|'category'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"amount\":-10,\"category\":{\"description\":\"Shopping\",\"id\":\"category\"},\"date\":\"2026-01-10\",\"description\":\"Old history\",\"id\":\"old\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-18T12:00:00.000000+00:00'",
+      "'updated'|'account'|NULL|'2026-08-10'|'After update'|NULL|-25.0|NULL|'category'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"amount\":-25,\"category\":{\"description\":\"Shopping\",\"id\":\"category\"},\"date\":\"2026-08-10\",\"description\":\"After update\",\"id\":\"updated\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-19T12:00:00.000000+00:00'"
+     ]
+    }
+   },
+   {
+    "succeeded": true,
+    "requests": [
+     "/accounts/account",
+     "/accounts?itemId=item",
+     "/consents?itemId=item",
+     "/identity?itemId=item",
+     "/investments?itemId=item&page=1&pageSize=500",
+     "/items/item",
+     "/loans?itemId=item",
+     "/v2/transactions?accountId=account"
+    ],
+    "sleepsSeconds": [],
+    "tables": {
+     "account_balance_snapshots": [],
+     "accounts": [
+      "'account'|'item'|'BANK'|NULL|'Checking'|NULL|NULL|NULL|100.0|NULL|'{\"balance\":100,\"id\":\"account\",\"name\":\"Checking\",\"type\":\"BANK\"}'|'2026-08-20T12:00:00.000000+00:00'",
+      "'savings'|'item'|'BANK'|NULL|'Savings'|NULL|NULL|NULL|NULL|NULL|'{}'|'old-sync'"
+     ],
+     "bills": [],
+     "categories": [],
+     "change_batch_guards": [],
+     "change_batch_items": [],
+     "change_batches": [],
+     "chat_messages": [],
+     "chat_sessions": [],
+     "classification_jobs": [],
+     "classification_knowledge": [],
+     "classification_proposals": [],
+     "classification_reviews": [],
+     "consents": [],
+     "detached_overlays": [
+      "1|'deleted'|'plan_transaction_assignments'|'{\"created_at\":\"2026-08-12\",\"line_id\":\"line-food\",\"month\":\"2026-08\",\"transaction_id\":\"deleted\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'",
+      "2|'deleted'|'transaction_enrichments'|'{\"confidence\":0.9,\"counterparty\":null,\"enriched_description\":\"Pix to Example Store\",\"enrichment_row_id\":\"row\",\"institution\":null,\"source\":\"magie\",\"suggested_category\":null,\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'",
+      "3|'deleted'|'transaction_overrides'|'{\"category_name\":\"Groceries\",\"classification\":\"expense\",\"exclude_from_spending\":0,\"note\":\"Checked by hand\",\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-17T12:00:00.000000+00:00'|'2026-08-18T12:00:00.000000+00:00'",
+      "4|'deleted'|'plan_transaction_assignments'|'{\"created_at\":\"2026-08-12\",\"line_id\":\"line-food\",\"month\":\"2026-08\",\"transaction_id\":\"deleted\"}'|'2026-08-19T12:00:00.000000+00:00'|'2026-08-20T12:00:00.000000+00:00'",
+      "5|'deleted'|'transaction_enrichments'|'{\"confidence\":0.9,\"counterparty\":null,\"enriched_description\":\"Pix to Example Store\",\"enrichment_row_id\":\"row\",\"institution\":null,\"source\":\"magie\",\"suggested_category\":null,\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-19T12:00:00.000000+00:00'|'2026-08-20T12:00:00.000000+00:00'",
+      "6|'deleted'|'transaction_overrides'|'{\"category_name\":\"Groceries\",\"classification\":\"expense\",\"exclude_from_spending\":0,\"note\":\"Checked by hand\",\"transaction_id\":\"deleted\",\"updated_at\":\"2026-08-12\"}'|'2026-08-19T12:00:00.000000+00:00'|'2026-08-20T12:00:00.000000+00:00'"
+     ],
+     "enrichment_imports": [
+      "'import'|'magie'|'statement.xlsx'|'hash'|1|1|0|0|'2026-08-12'"
+     ],
+     "enrichment_rows": [
+      "'row'|'import'|'Sheet'|11|'2026-08-11'|-30.0|'debit'|'Pix to Example Store'|NULL|NULL|NULL|NULL|'matched'|'deleted'|0.9|'Same amount and day'|'[]'|NULL|'{}'|'2026-08-12'|'2026-08-12'"
+     ],
+     "identities": [],
+     "insight_runs": [],
+     "investment_balance_snapshots": [
+      "1|'bond'|'old-sync'|50.0"
+     ],
+     "investment_transactions": [],
+     "investments": [
+      "'bond'|'item'|'FIXED_INCOME'|NULL|'Bond'|NULL|50.0|NULL|NULL|NULL|NULL|NULL|'{}'|'old-sync'"
+     ],
+     "items": [
+      "'item'|1|'Bank'|NULL|'UPDATED'|'SUCCESS'|NULL|NULL|NULL|NULL|'{\"connector\":{\"id\":1,\"name\":\"Bank\"},\"executionStatus\":\"SUCCESS\",\"id\":\"item\",\"status\":\"UPDATED\"}'|'2026-08-20T12:00:00.000000+00:00'"
+     ],
+     "loans": [],
+     "local_rules": [],
+     "owner_aliases": [],
+     "plan_ignored_transactions": [],
+     "plan_migrations": [],
+     "plan_month_lines": [
+      "'line-food'|'2026-08'|NULL|'Food'|'expense'|'household'|'variable'|100.0|100.5|NULL|'monthly'|'[]'|'[]'|NULL|0|'2026-08-01'|'2026-08-01'"
+     ],
+     "plan_months": [
+      "'2026-08'|2|'2026-08-01'"
+     ],
+     "plan_project_assignments": [],
+     "plan_project_exclusions": [],
+     "plan_revisions": [],
+     "plan_series": [],
+     "plan_transaction_assignments": [
+      "'deleted'|'2026-08'|'line-food'|'2026-08-12'"
+     ],
+     "plan_transaction_month_revisions": [],
+     "plan_transaction_months": [],
+     "schema_metadata": [
+      "'core_views_sha256'|'06fe46421c3ab6325ad2a4d4b99f157628ae60ec9c8a5a21a9be24b59a983591'",
+      "'schema_version'|'5'"
+     ],
+     "schema_migrations": [
+      "'core'|1|'baseline'",
+      "'core'|2|'change_batch_guards'"
+     ],
+     "sqlite_sequence": [
+      "'investment_balance_snapshots'|1",
+      "'sync_runs'|5"
+     ],
+     "sync_runs": [
+      "1|'2026-08-15T11:20:00+00:00'|'2026-08-15T11:20:00+00:00'|'completed'|'[\"item\"]'|NULL",
+      "2|'2026-08-17T12:00:00.000000+00:00'|'2026-08-17T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL",
+      "3|'2026-08-18T12:00:00.000000+00:00'|'2026-08-18T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL",
+      "4|'2026-08-19T12:00:00.000000+00:00'|'2026-08-19T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL",
+      "5|'2026-08-20T12:00:00.000000+00:00'|'2026-08-20T12:00:01.000000+00:00'|'completed'|'[\"item\"]'|NULL"
+     ],
+     "transaction_enrichments": [
+      "'deleted'|'row'|'magie'|'Pix to Example Store'|NULL|NULL|0.9|NULL|'2026-08-12'"
+     ],
+     "transaction_overrides": [
+      "'deleted'|'expense'|'Groceries'|0|'Checked by hand'|'2026-08-12'",
+      "'kept'|'expense'|'Groceries'|0|'Checked by hand'|'2026-08-12'"
+     ],
+     "transactions": [
+      "'deleted'|'account'|NULL|'2026-08-11'|'Removed upstream'|NULL|-30.0|NULL|'category'|'Shopping'|'DEBIT'|NULL|'POSTED'|'null'|'{\"amount\":-30,\"category\":{\"description\":\"Shopping\",\"id\":\"category\"},\"date\":\"2026-08-11\",\"description\":\"Removed upstream\",\"id\":\"deleted\",\"status\":\"POSTED\",\"type\":\"DEBIT\"}'|'2026-08-20T12:00:00.000000+00:00'",
+      "'kept'|'savings'|NULL|'2026-08-05'|'Corner bakery'|NULL|-5.0|NULL|NULL|NULL|'DEBIT'|NULL|'POSTED'|NULL|'{}'|'old-sync'"
+     ]
+    }
+   }
+  ]
+ }
+}
