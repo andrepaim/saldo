@@ -329,8 +329,27 @@ npm run test:e2e          # builds, then runs Playwright on a temporary database
 npm run dev:pii-scan      # generic personal-data patterns in tracked files
 ```
 
-The tests and the personal-data scan also need Python 3. Point `SALDO_HOME`
-at a scratch directory while developing, so nothing reads your real ledger.
+The tests and the personal-data scan also need Python 3. The test suite and
+`npm run dev` run on the current Node 22 and 24 releases; CI also builds Saldo
+on Node 22.12.0 and smoke-tests the built CLI and server there
+(`npm run smoke:built`). Point `SALDO_HOME` at a scratch directory while
+developing, so nothing reads your real ledger.
+
+To keep personal data out of commits, install the optional pre-commit hook once
+per clone:
+
+```bash
+bash scripts/dev/install-hooks.sh
+```
+
+It runs `scripts/dev/pii-scan.sh --staged` on every commit and blocks the
+commit if a staged file matches a generic pattern (CPF, CNPJ, Brazilian phone
+numbers, e-mail addresses, card numbers; known-safe strings live in
+`scripts/dev/pii-allowlist.txt`) or a term from your own private list,
+`pii_denylist` in `SALDO_HOME` (`~/.saldo/pii_denylist` unless you set it;
+the hook reads the `SALDO_HOME` of the shell you commit from), one term per
+line. The installer refuses to overwrite a `pre-commit` hook that is not its
+own and exits with an error; merge the two by hand in that case.
 
 ## Documentation
 
