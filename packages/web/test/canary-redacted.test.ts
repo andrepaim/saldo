@@ -8,6 +8,7 @@ import type { Command } from "commander";
 import ExcelJS from "exceljs";
 import { createCategory } from "@saldo/core/categories";
 import { openEngineDatabase } from "@saldo/engine/database";
+import { createPlanLine } from "@saldo/engine/plan";
 import { createSaldoProgram } from "../src/cli/program.js";
 import { callEveryTool, connectMcp } from "./mcp-client.js";
 
@@ -63,7 +64,7 @@ describe("canary: redacted mode masks planted personal data in every command", (
     db.prepare("INSERT INTO identities (id, item_id, full_name, raw_json, synced_at) VALUES ('identity-1', 'item-1', 'Quillon Zebedee Vantorp', '{}', '2026-08-20')").run();
     db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES
       ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 1000, 'BRL', '{}', '2026-08-20'),
-      ('card', 'item-1', 'CREDIT', 'CREDIT_CARD', 'Invented Visa', -60, 'BRL', '{}', '2026-08-20')`).run();
+      ('card', 'item-1', 'CREDIT', 'CREDIT_CARD', 'Invented Visa', -60, 'BRL', '{"creditData":{"creditLimit":5000}}', '2026-08-20')`).run();
     db.prepare("INSERT INTO bills (id, account_id, due_date, close_date, state, total_amount, currency_code, raw_json, synced_at) VALUES ('bill-1', 'card', '2026-09-10', '2026-09-03', 'OPEN', 60, 'BRL', '{}', '2026-08-20')").run();
     const insert = db.prepare(`INSERT INTO transactions (id, account_id, bill_id, transaction_date, description, amount, currency_code, category_name,
       transaction_type, operation_type, status, payment_data_json, raw_json, synced_at) VALUES (?, ?, ?, ?, ?, ?, 'BRL', ?, ?, ?, 'POSTED', ?, '{}', '2026-08-20')`);
@@ -79,6 +80,11 @@ describe("canary: redacted mode masks planted personal data in every command", (
     insert.run("t-self", "bank", null, "2026-08-11T12:00:00.000Z", "Pix enviado Quillonia Vantorp", -14, "Transfer - PIX", "DEBIT", "PIX", "{}");
     insert.run("t-magie", "bank", null, "2026-07-22T22:14:27.000Z", "Pix enviado", -150, "Transfer - PIX", "DEBIT", "PIX", "{}");
     for (const name of ["Uncategorized", "Transfer - PIX", "Transfer", "Restaurants", "Bills"]) createCategory(db, name, "imported");
+    // An investment and a loan, so the portfolio tool has rows to return.
+    db.prepare(`INSERT INTO investments (id, item_id, type, subtype, name, issuer, balance, amount, amount_original, currency_code, raw_json, synced_at)
+      VALUES ('inv-1', 'item-1', 'FIXED_INCOME', 'CDB', 'Invented Treasury Fund', 'Invented Bank', 250, 250, 200, 'BRL', '{}', '2026-08-20')`).run();
+    db.prepare(`INSERT INTO loans (id, item_id, type, product_name, balance_due, amount, currency_code, raw_json, synced_at)
+      VALUES ('loan-1', 'item-1', 'PERSONAL', 'Invented Car Loan', 430, 600, 'BRL', '{}', '2026-08-20')`).run();
     // A re-attachment candidate: a removed transaction's archived correction, offered for the re-issued row.
     const removed = { id: "t-gone", account_id: "bank", transaction_date: "2026-08-06T09:00:00.000Z", description: "TED maria joana carvalhosa", amount: -80, transaction_type: "DEBIT", status: "PENDING" };
     db.prepare("INSERT INTO detached_overlays (transaction_id, kind, payload_json, detached_at) VALUES ('t-gone', 'transaction_overrides', ?, '2026-08-07')")
@@ -86,6 +92,8 @@ describe("canary: redacted mode masks planted personal data in every command", (
     db.prepare("INSERT INTO removed_transactions (transaction_id, account_id, transaction_date, description, amount, transaction_type, status, removed_at) VALUES ('t-gone', 'bank', ?, ?, -80, 'DEBIT', 'PENDING', '2026-08-07')")
       .run(removed.transaction_date, removed.description);
     db.prepare("INSERT INTO reattachment_candidates (removed_transaction_id, new_transaction_id, account_id, removed_json, detected_at) VALUES ('t-gone', 't-ted', 'bank', ?, '2026-08-07')").run(JSON.stringify(removed));
+    // The MCP plan tools read only a month that already has a plan, so one is seeded here rather than left to a CLI case.
+    createPlanLine(db, "2026-08", { name: "Invented storage unit", direction: "expense", amount: 300, matchRules: [{ description: "Invented Bistro" }] });
     db.prepare("INSERT INTO sync_runs (started_at, completed_at, status, item_ids_json) VALUES (datetime('now','-1 minute'), datetime('now'), 'completed', '[\"item-1\"]')").run();
     db.close();
   });
@@ -159,7 +167,7 @@ describe("canary: redacted mode masks planted personal data in every command", (
   });
 
   it("batches", () => {
-    const manifest = JSON.stringify({ title: "Recategorize Zorbina Quuxwell", summary: "for Quillon 12345678901",
+    const manifest = JSON.stringify({ title: "Recategorize Zorbina Quuxwell", summary: "for Quillon 12345678901", createCategories: ["Invented Projects"],
       changes: [{ transactionId: "t-pix-out", category: "Invented Projects", note: "Zorbina Quuxwell Plimth, CPF 123.456.789-01" }] });
     const created = json(redacted("batch create", ["batch", "create"], { input: manifest }));
     redacted("batch list", ["batch", "list"]);
@@ -225,6 +233,7 @@ describe("canary: redacted mode masks planted personal data in every command", (
 
   it("cleanup commands", () => {
     redacted("category delete", ["category", "delete", "Invented Projects", "--yes"], { ok: false });
+    redacted("owner-alias add", ["owner-alias", "add", "Quillonia Vantorp"]);
     redacted("owner-alias delete", ["owner-alias", "delete", "Quillonia Vantorp", "--yes"]);
   });
 
@@ -233,9 +242,15 @@ describe("canary: redacted mode masks planted personal data in every command", (
     const client = await connectMcp(path.resolve("dist/src/cli/index.js"), databasePath, path.join(tempDir, "home"));
     try {
       const fixture = { transactionId: "t-pix-out", cardId: "card", month: "2026-08", from: "2026-07-01", to: "2026-08-31",
-        change: { note: "Zorbina Quuxwell Plimth, CPF 123.456.789-01" } };
+        change: { note: "Zorbina Quuxwell Plimth, CPF 123.456.789-01" },
+        expected: { transactions: 10, balances: { bank: 1000, card: -60 }, spending: 500, uncategorized: 6, netWorth: 760,
+          portfolio: { cash: 1000, investments: 250, loanDebt: 430 }, transaction: { date: "2026-08-03", amount: 150 },
+          card: { creditLimit: 5000, spending: 60, statements: 1 }, pix: { sent: 347, count: 7 }, plan: { plannedExpenses: 300, actualExpenses: 350 } } };
       for (const { name, text } of await callEveryTool(client, fixture)) assert.deepEqual(leaks(text), [], `MCP ${name} leaked planted data`);
       const sql = await client.callTool({ name: "query_run", arguments: { sql: "SELECT group_concat(description || counterparty || coalesce(note, ''), '|') AS all_text FROM transactions" } });
+      assert.ok(!sql.isError, "MCP query_run failed");
+      const [row] = JSON.parse((sql.content as Array<{ text: string }>)[0].text).rows as Array<{ all_text: string | null }>;
+      assert.ok(row?.all_text, "MCP query_run returned no text to check");
       assert.deepEqual(leaks(JSON.stringify(sql.content)), []);
     } finally { await client.close(); }
   });

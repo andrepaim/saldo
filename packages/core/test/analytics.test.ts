@@ -251,7 +251,17 @@ describe("spending precision audit", () => {
     assert.equal(audit.issues.possibleCardPayments.count, 1);
     assert.equal(audit.dataThrough, "2026-08-10");
     assert.ok(audit.warnings.length >= 3);
-    assert.ok(audit.issues.uncategorized.sample.every((row) => (row as { id: string }).id));
+    assert.deepEqual(audit.issues.uncategorized.sample.map((row) => (row as { id: string }).id).sort(), ["card-payment", "external-transfer", "unknown"]);
+    // The sample stops at 20 rows while the count stays exact.
+    db.exec("SAVEPOINT many");
+    try {
+      const insert = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, status, raw_json, synced_at)
+        VALUES (?, 'bank', '2026-08-11', 'Unknown shop', -5, 'BRL', 'Uncategorized', 'DEBIT', 'POSTED', '{}', '2026-08-20')`);
+      for (let index = 0; index < 25; index++) insert.run(`extra-${index}`);
+      const many = getSpendingAudit(db, { from: "2026-08-01", to: "2026-08-31" }).issues.uncategorized;
+      assert.equal(many.count, 28);
+      assert.equal(many.sample.length, 20);
+    } finally { db.exec("ROLLBACK TO many; RELEASE many"); }
   });
 });
 

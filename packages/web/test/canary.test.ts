@@ -6,11 +6,13 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { createApp } from "../src/app.js";
-import { createCategory } from "@saldo/core/categories";
+import { createCategory, deleteCategory } from "@saldo/core/categories";
+import { createChangeBatch } from "@saldo/core/changes";
 import { openEngineDatabase } from "@saldo/engine/database";
 import type { ClassificationProvider } from "@saldo/engine/classification-provider";
-import { createPlanLine } from "@saldo/engine/plan";
+import { createPlanLine, deletePlanLine } from "@saldo/engine/plan";
 import { getSafeQuerySchema, runSafeQuery } from "@saldo/core/query";
+import { SaldoError } from "@saldo/core/errors";
 import { callEveryTool, connectMcp } from "./mcp-client.js";
 
 // Every sensitive field of a Pluggy import holds a unique canary. No read
@@ -32,6 +34,8 @@ function findCanaries(text: string) {
   return [...canaries].filter(([value]) => text.includes(value)).map(([, field]) => field);
 }
 
+const ROUTE_HEADER = "x-canary-route";
+
 const stubProvider: ClassificationProvider = {
   id: "canary-stub", version: "0",
   async classify() {
@@ -45,6 +49,7 @@ describe("canary: no sensitive field reaches any read surface", () => {
   let databasePath: string;
   let app: FastifyInstance;
   let appDb: ReturnType<typeof openEngineDatabase>;
+  let seededBatchId: string;
   const range = { from: "2026-08-01", to: "2026-08-31" };
   const doc = (field: string) => ({ type: "CPF", value: canary(field) });
 
@@ -116,11 +121,15 @@ describe("canary: no sensitive field reaches any read surface", () => {
       createCategory(db, name, source);
     }
     createPlanLine(db, "2026-08", { name: "Invented rent", direction: "expense", amount: 500, matchRules: [{ description: "Mercado" }] });
+    seededBatchId = createChangeBatch(db, { title: "Seeded recategorize", source: "cli", changes: [{ transactionId: "txn-card", category: "Groceries" }] }).id;
     db.prepare("INSERT INTO sync_runs (started_at, completed_at, status, item_ids_json) VALUES (datetime('now','-1 minute'), datetime('now'), 'completed', '[\"item-1\"]')").run();
     db.close();
 
     appDb = openEngineDatabase(databasePath);
     app = await createApp({ db: appDb, frontend: false, classificationProvider: stubProvider });
+    // Tag each response with the method and route pattern Fastify matched, so the
+    // cases can record which routes a successful, canary-free request reached.
+    app.addHook("onSend", async (request, reply, payload) => { reply.header(ROUTE_HEADER, `${request.method} ${request.routeOptions.url ?? "unmatched"}`); return payload; });
   });
 
   after(async () => {
@@ -210,8 +219,13 @@ describe("canary: no sensitive field reaches any read surface", () => {
 
   it("safe SQL: raw tables are not reachable", async () => {
     for (const table of ["items", "identities", "consents", "investment_transactions", "sync_runs"]) {
+      // The snapshot builds and the query then fails as SQLite's "no such table"; a failure to build the snapshot or start the worker is a different error.
       await assert.rejects(runSafeQuery({ databasePath, sql: `SELECT * FROM ${table}` }), (error: unknown) => {
-        assert.deepEqual(findCanaries(String((error as Error).message)), []);
+        assert.ok(error instanceof SaldoError, table);
+        assert.equal(error.code, "VALIDATION_ERROR", table);
+        assert.equal(error.message, "Query could not be executed in the safe snapshot.", table);
+        assert.deepEqual(error.details, { sqliteCode: "SQLITE_ERROR" }, table);
+        assert.deepEqual(findCanaries(String(error.message)), []);
         return true;
       });
     }
@@ -220,39 +234,72 @@ describe("canary: no sensitive field reaches any read surface", () => {
     assert.ok(!loans.columns.includes("contract_number"));
   });
 
-  const getRoutes = [
-    "/api/health", "/api/meta",
-    `/api/activity?from=${range.from}&to=${range.to}`, `/api/activity?from=${range.from}&to=${range.to}&includeForecast=true&limit=500`,
-    "/api/transactions/txn-pix", "/api/transactions/txn-card", "/api/transactions/txn-income",
-    "/api/categories",
-    `/api/classification/review?from=${range.from}&to=${range.to}&month=2026-08`,
-    "/api/change-batches", "/api/plan?month=2026-08", `/api/flexible-spending?from=${range.from}&to=${range.to}`,
-    "/api/cards", `/api/cards/spending?from=${range.from}&to=${range.to}`,
-    `/api/cards/card?from=${range.from}&to=${range.to}`,
+  /** Routes ("METHOD /pattern") that answered a request with 200 and no canary,
+   * recorded only after both checks pass. The guard at the end compares them
+   * with the app's routes, so a case that names a route without sending it
+   * leaves that route uncovered. */
+  const reached = new Set<string>();
+  const covered = (response: { headers: Record<string, unknown> }) => { reached.add(String(response.headers[ROUTE_HEADER])); };
+  /** The HTTP cases the guard needs; it judges coverage only when all of them ran. */
+  const declared = new Set<string>(), ran = new Set<string>();
+  const covering = (title: string, test: () => Promise<void>) => {
+    declared.add(title);
+    it(title, async () => { ran.add(title); await test(); });
+  };
+
+  // Each route must answer 200 with seeded, non-sensitive values, so the leak
+  // check below reads a real payload and not an error or an empty set.
+  type Body = ReturnType<typeof JSON.parse>;
+  const txnIds = (rows: Array<{ id: string }>) => rows.map((row) => row.id).sort().join();
+  const sum = (rows: Array<Record<string, number>>, key: string) => rows.reduce((total, row) => total + row[key], 0);
+  const getRoutes: Array<[string, (body: Body) => boolean]> = [
+    // Health carries no ledger data: the database file name is all it reports.
+    ["/api/health", (body) => body.ok === true && body.database === "finance.db"],
+    ["/api/meta", (body) => body.itemCount === 1 && body.lastSyncedAt === "2026-08-20"],
+    [`/api/activity?from=${range.from}&to=${range.to}`, (body) => body.total === 3 && txnIds(body.rows) === "txn-card,txn-income,txn-pix"],
+    [`/api/activity?from=${range.from}&to=${range.to}&includeForecast=true&limit=500`, (body) => body.total === 3 && txnIds(body.rows) === "txn-card,txn-income,txn-pix"],
+    ["/api/transactions/txn-pix", (body) => body.id === "txn-pix" && body.amount === 100 && body.rail === "PIX"],
+    ["/api/transactions/txn-card", (body) => body.id === "txn-card" && body.amount === 60 && body.purchaseDate === "2026-08-04T12:00:00Z"],
+    ["/api/transactions/txn-income", (body) => body.id === "txn-income" && body.amount === 1000],
+    ["/api/categories", (body) => body.length === 5 && body.some((row: { name: string }) => row.name === "Groceries") && sum(body, "transactionCount") === 3 && sum(body, "spending") === 160],
+    // No classification job runs before this, so the review has no proposals; its scope still counts the seeded month.
+    // The classification mutation case below reads it again with proposals.
+    [`/api/classification/review?from=${range.from}&to=${range.to}&month=2026-08`, (body) => body.scope.totalTransactions === 3 && body.categories.length === 5],
+    ["/api/change-batches", (body) => body.some((row: { id: string }) => row.id === seededBatchId)],
+    ["/api/plan?month=2026-08", (body) => body.month === "2026-08" && body.summary.plannedExpenses === 500 && body.summary.actualIncome === 1000],
+    ["/api/flexible-spending?month=2026-08", (body) => body.month === "2026-08" && body.summary.transactionCount === 1 && body.summary.actual === 100 && body.groups.length > 0],
+    ["/api/cards", (body) => body.cards.length === 1 && body.cards[0].id === "card" && body.cards[0].creditLimit === 5000],
+    [`/api/cards/spending?from=${range.from}&to=${range.to}`, (body) => body.totals.spending === 60 && body.cards[0]?.id === "card"],
+    [`/api/cards/card?from=${range.from}&to=${range.to}`, (body) => body.card.id === "card" && body.totals.spending === 60 && body.statements.length === 1],
   ];
-  for (const url of getRoutes) {
-    it(`HTTP GET ${url.replace(/\?.*/, "")}`, async () => {
+  for (const [url, carriesSeed] of getRoutes) {
+    covering(`HTTP GET ${url.replace(/\?.*/, "")}`, async () => {
       const response = await app.inject({ method: "GET", url });
-      assert.ok(response.statusCode < 500, `${url} returned ${response.statusCode}: ${response.body.replace(/CANARY_\w+/g, "[canary]")}`);
+      assert.equal(response.statusCode, 200, `${url} returned ${response.statusCode}: ${response.body.replace(/CANARY_\w+/g, "[canary]")}`);
+      assert.ok(carriesSeed(response.json()), `${url} did not return the seeded data`);
       assert.deepEqual(findCanaries(response.body), []);
+      covered(response);
     });
   }
 
-  it("HTTP GET change-batches/:id", async () => {
-    const created = await app.inject({ method: "GET", url: "/api/change-batches" });
-    const batches = created.json() as { rows?: Array<{ id: string }> } | Array<{ id: string }>;
-    const list = Array.isArray(batches) ? batches : batches.rows ?? [];
-    assert.ok(list.length > 0, "batch fixtures from the CLI test should exist");
-    const response = await app.inject({ method: "GET", url: `/api/change-batches/${list[0].id}` });
+  covering("HTTP GET change-batches/:id", async () => {
+    const response = await app.inject({ method: "GET", url: `/api/change-batches/${seededBatchId}` });
     assert.equal(response.statusCode, 200);
+    const batch = response.json();
+    assert.equal(batch.id, seededBatchId);
+    assert.equal(batch.items.length, 1);
     assert.deepEqual(findCanaries(response.body), []);
+    covered(response);
   });
 
   for (const mode of [[], ["--unredacted"]]) {
     it(`MCP${mode.length ? " (owner-disabled redaction)" : ""}: every tool`, async () => {
       const client = await connectMcp(path.resolve("dist/src/cli/index.js"), databasePath, path.join(tempDir, "home"), ...mode);
       try {
-        const results = await callEveryTool(client, { transactionId: "txn-card", cardId: "card", month: "2026-08", ...range, change: { category: "Groceries" } });
+        const results = await callEveryTool(client, { transactionId: "txn-card", cardId: "card", month: "2026-08", ...range, change: { category: "Groceries" },
+          expected: { transactions: 3, balances: { bank: 1000, card: -60 }, spending: 160, uncategorized: 1, netWorth: 540,
+            portfolio: { cash: 1000, investments: 500, loanDebt: 900 }, transaction: { date: "2026-08-05", amount: 60 },
+            card: { creditLimit: 5000, spending: 60, statements: 1 }, pix: { sent: 100, count: 1 }, plan: { plannedExpenses: 500, actualExpenses: 160 } } });
         assert.ok(results.length >= 20);
         for (const { name, text } of results) {
           assert.deepEqual(findCanaries(text), [], `MCP ${name}`);
@@ -263,10 +310,151 @@ describe("canary: no sensitive field reaches any read surface", () => {
     });
   }
 
-  it("HTTP: error responses do not echo canaries", async () => {
-    for (const url of ["/api/transactions/CANARY_PROBE", "/api/cards/CANARY_PROBE", "/api/change-batches/CANARY_PROBE"]) {
+  it("HTTP: not-found responses do not echo the request or canaries", async () => {
+    // The probe is not a registered canary (the seed check expects each of those in the database), so it is matched directly.
+    const probe = "CANARY_PROBE";
+    for (const [url, error] of [[`/api/transactions/${probe}`, "Transaction not found"], [`/api/cards/${probe}`, "Card not found"], [`/api/change-batches/${probe}`, "Change batch not found"]]) {
       const response = await app.inject({ method: "GET", url });
+      assert.equal(response.statusCode, 404, url);
+      assert.equal(response.json().error, error, url);
+      assert.ok(!response.body.includes(probe), `${url} echoed the request`);
       assert.deepEqual(findCanaries(response.body), []);
     }
+  });
+
+  // Mutations run after every read above, and each case undoes what it changed,
+  // so the reads see the seeded ledger whether they run alone or after these.
+  /** A state-changing request that must succeed; its response must hold no canary. */
+  const send = async (method: "POST" | "PATCH" | "DELETE", url: string, payload?: Record<string, unknown>) => {
+    const response = await app.inject({ method, url, headers: { "x-saldo-request": "1" }, ...(payload ? { payload } : {}) });
+    assert.equal(response.statusCode, 200, `${method} ${url} returned ${response.statusCode}: ${response.body.replace(/CANARY_\w+/g, "[canary]")}`);
+    assert.deepEqual(findCanaries(response.body), [], `${method} ${url}`);
+    covered(response);
+    return response.json();
+  };
+  /** A read that shows a mutation's effect, checked for canaries as well. */
+  const read = async (url: string) => {
+    const response = await app.inject({ method: "GET", url });
+    assert.equal(response.statusCode, 200, url);
+    assert.deepEqual(findCanaries(response.body), [], url);
+    covered(response);
+    return response.json();
+  };
+  const category = async (id: string) => (await read(`/api/transactions/${id}`)).category as string;
+  const month = "2026-08";
+  const plan = () => read(`/api/plan?month=${month}`);
+
+  covering("HTTP mutations: transaction correction and reset", async () => {
+    const before = await category("txn-pix");
+    const patched = await send("PATCH", "/api/transactions/txn-pix", { category: "Groceries", note: "Invented note" });
+    assert.equal(patched.ok, true);
+    const batch = await read(`/api/change-batches/${patched.batchId}`);
+    assert.ok(batch.status === "applied" && batch.items.length === 1 && batch.items[0].transactionId === "txn-pix");
+    assert.equal(await category("txn-pix"), "Groceries");
+    const reset = await send("DELETE", "/api/transactions/txn-pix/override");
+    assert.ok(reset.ok === true && typeof reset.batchId === "string" && reset.batchId !== patched.batchId);
+    assert.equal(await category("txn-pix"), before);
+  });
+
+  covering("HTTP mutations: change-batch lifecycle", async () => {
+    const before = await category("txn-pix");
+    const manifest = { title: "Invented recategorize", changes: [{ transactionId: "txn-pix", category: "Groceries" }] };
+    const draft = await send("POST", "/api/change-batches", manifest);
+    assert.ok(draft.status === "draft" && draft.items.length === 1 && draft.items[0].transactionId === "txn-pix" && draft.items[0].after.category === "Groceries");
+    assert.equal(draft.items[0].preview.id, "txn-pix");
+    const applied = await send("POST", `/api/change-batches/${draft.id}/apply`);
+    assert.ok(applied.id === draft.id && applied.status === "applied" && applied.items[0].transactionId === "txn-pix");
+    assert.equal(await category("txn-pix"), "Groceries");
+    const undone = await send("POST", `/api/change-batches/${draft.id}/undo`);
+    assert.ok(undone.id === draft.id && undone.status === "undone" && undone.items[0].transactionId === "txn-pix");
+    assert.equal(await category("txn-pix"), before);
+    const second = await send("POST", "/api/change-batches", manifest);
+    const discarded = await send("POST", `/api/change-batches/${second.id}/discard`);
+    assert.ok(discarded.id === second.id && discarded.status === "discarded" && discarded.items[0].transactionId === "txn-pix");
+  });
+
+  // The response only echoes the new name, but it is a success case like any other.
+  covering("HTTP mutations: category create", async () => {
+    const created = await send("POST", "/api/categories", { name: "Invented Hobbies" });
+    assert.ok(created.name === "Invented Hobbies" && created.source === "user");
+    assert.ok((await read("/api/categories")).some((row: { name: string }) => row.name === "Invented Hobbies"));
+    deleteCategory(appDb, "Invented Hobbies");
+  });
+
+  covering("HTTP mutations: classification job, review and undo", async () => {
+    const before = await category("txn-pix");
+    assert.equal((await send("POST", "/api/classification/jobs", { ...range })).queued, 3);
+    // The app's worker turns the queued jobs into proposals in the background.
+    const reviewUrl = `/api/classification/review?from=${range.from}&to=${range.to}`;
+    let review = await read(reviewUrl);
+    for (let attempt = 0; attempt < 200 && review.proposals.length < 3; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      review = await read(reviewUrl);
+    }
+    assert.equal(review.proposals.length, 3);
+    const proposal = review.proposals.find((item: { transactionId: string }) => item.transactionId === "txn-pix");
+    assert.equal(proposal.features.amount, 100);
+    const reviewed = await send("POST", `/api/classification/proposals/${proposal.id}/review`, { requestKey: "canary-review", action: "correct",
+      decision: { classification: "expense", category: "Groceries", excludeFromSpending: false, projectId: null } });
+    assert.ok(reviewed.proposalId === proposal.id && reviewed.status === "applied" && reviewed.description === "Pix enviado" && typeof reviewed.batchId === "string");
+    assert.equal(await category("txn-pix"), "Groceries");
+    const undone = await send("POST", `/api/classification/reviews/${reviewed.id}/undo`);
+    assert.ok(undone.id === reviewed.id && undone.status === "undone" && undone.description === "Pix enviado");
+    assert.equal(await category("txn-pix"), before);
+  });
+
+  covering("HTTP mutations: plan items", async () => {
+    const planned = (await plan()).summary.plannedExpenses;
+    const created = await send("POST", "/api/plan/lines", { month, name: "Invented gym", direction: "expense", amount: 80, recurring: false });
+    assert.ok(typeof created.id === "string" && created.seriesId === null);
+    const line = (await plan()).lines.find((row: { id: string }) => row.id === created.id);
+    assert.ok(line?.currentAmount === 80);
+    assert.deepEqual(await send("PATCH", `/api/plan/lines/${created.id}`, { amount: 90, propagation: "month" }), { ok: true });
+    assert.equal((await plan()).summary.plannedExpenses, planned + 90);
+    assert.deepEqual(await send("DELETE", `/api/plan/lines/${created.id}?propagation=month`), { ok: true });
+    assert.equal((await plan()).summary.plannedExpenses, planned);
+  });
+
+  covering("HTTP mutations: plan assignments and ignores", async () => {
+    const rent = (await plan()).lines.find((row: { name: string }) => row.name === "Invented rent");
+    const actual = () => plan().then((body) => body.lines.find((row: { id: string }) => row.id === rent.id).actual as number);
+    assert.equal(await actual(), 60);
+    assert.deepEqual(await send("POST", "/api/plan/assignments", { month, transactionId: "txn-pix", lineId: rent.id }), { ok: true });
+    assert.equal(await actual(), 160);
+    assert.deepEqual(await send("DELETE", "/api/plan/assignments/txn-pix"), { ok: true });
+    assert.equal(await actual(), 60);
+
+    const project = createPlanLine(appDb, month, { name: "Invented trip", direction: "expense", scope: "project", amount: 300, recurring: false });
+    const projectActual = () => plan().then((body) => body.projects.find((row: { id: string }) => row.id === project.id).actual as number);
+    assert.deepEqual(await send("POST", "/api/plan/project-assignments", { month, transactionId: "txn-pix", lineId: project.id }), { ok: true });
+    assert.equal(await projectActual(), 100);
+    assert.deepEqual(await send("DELETE", "/api/plan/project-assignments/txn-pix"), { ok: true });
+    assert.equal(await projectActual(), 0);
+    deletePlanLine(appDb, project.id, "month");
+
+    const ignored = () => plan().then((body) => body.reconciliation.ignoredAmount as number);
+    assert.deepEqual(await send("POST", "/api/plan/ignored", { month, transactionId: "txn-pix" }), { ok: true });
+    assert.equal(await ignored(), 100);
+    assert.deepEqual(await send("DELETE", "/api/plan/ignored/txn-pix"), { ok: true });
+    assert.equal(await ignored(), 0);
+  });
+
+  it("HTTP: every route the app registers answered a canary-checked request", (t) => {
+    // Run alone or with a name pattern, the cases that would reach some routes
+    // did not run, so missing routes would prove nothing.
+    if ([...declared].some((title) => !ran.has(title))) { t.skip(`${declared.size - ran.size} of ${declared.size} HTTP cases did not run`); return; }
+    // Fastify prints its routes as a tree whose children continue their parent's path.
+    const registered: string[] = [], parents: string[] = [];
+    for (const line of app.printRoutes({ commonPrefix: false }).split("\n")) {
+      const match = /^([│ ]*)[├└]── (\S+)(?: \(([^)]+)\))?$/.exec(line);
+      if (!match) continue;
+      const depth = match[1].length / 4, route = (depth ? parents[depth - 1] : "") + match[2];
+      parents[depth] = route;
+      // Fastify adds a HEAD route for every GET; it runs the GET handler and sends no body.
+      for (const method of match[3]?.split(", ") ?? []) if (method !== "HEAD") registered.push(`${method} ${route}`);
+    }
+    assert.ok(registered.includes("GET /api/health") && registered.includes("POST /api/classification/reviews/:id/undo"), "the route tree could not be read");
+    assert.deepEqual(registered.filter((route) => !reached.has(route)).sort(), [], "every route needs a case whose request succeeds and passes the canary check");
+    assert.deepEqual([...reached].filter((route) => !registered.includes(route)).sort(), [], "a canary case reached a route the app does not register");
   });
 });

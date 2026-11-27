@@ -13,6 +13,24 @@ export interface ToolFixture {
   to: string;
   /** A change for batch_draft. */
   change: Record<string, unknown>;
+  /** What the seeded ledger holds, so that each tool's check fails on an empty or zeroed payload. */
+  expected: {
+    /** Every seeded transaction, all of them dated inside from..to. */
+    transactions: number;
+    /** Account ID to balance. */
+    balances: Record<string, number>;
+    /** Spending in from..to, and the uncategorized spending transactions among it. */
+    spending: number; uncategorized: number;
+    netWorth: number;
+    portfolio: { cash: number; investments: number; loanDebt: number };
+    /** The transactionId transaction. */
+    transaction: { date: string; amount: number };
+    /** The cardId card in from..to. */
+    card: { creditLimit: number; spending: number; statements: number };
+    pix: { sent: number; count: number };
+    /** The month's plan: its one household expense line and the month's spending. */
+    plan: { plannedExpenses: number; actualExpenses: number };
+  };
 }
 
 export async function connectMcp(cliPath: string, databasePath: string, home: string, ...extra: string[]) {
@@ -22,32 +40,78 @@ export async function connectMcp(cliPath: string, databasePath: string, home: st
   return client;
 }
 
-/** Call every listed tool; fails when a tool has no canary arguments here. */
+type Body = ReturnType<typeof JSON.parse>;
+
+/** Call every listed tool once and check that each succeeded with the seeded
+ * values (or failed with the intended code), so a leak check on the results
+ * reads real data. Fails when the listed tools and the tools with
+ * canary arguments here differ in either direction. */
 export async function callEveryTool(client: Client, fixture: ToolFixture): Promise<Array<{ name: string; text: string; isError: boolean }>> {
   const range = { from: fixture.from, to: fixture.to };
   const results: Array<{ name: string; text: string; isError: boolean }> = [];
-  const call = async (name: string, args: Record<string, unknown>) => {
+  /** Messages name the tool and the error code only: a body could hold the data under test. */
+  const call = async (name: string, args: Record<string, unknown>, expected: ((body: Body) => boolean) | { errorCode: string }) => {
     const result = await client.callTool({ name, arguments: args });
     const text = (result.content as Array<{ type: string; text?: string }>).map((block) => block.text ?? "").join("\n");
-    results.push({ name, text, isError: Boolean(result.isError) });
-    return { text, isError: Boolean(result.isError) };
+    const isError = Boolean(result.isError);
+    results.push({ name, text, isError });
+    let body: Body;
+    try { body = JSON.parse(text); } catch { assert.fail(`MCP ${name} did not return JSON`); }
+    if (typeof expected === "function") {
+      assert.equal(isError, false, `MCP ${name} failed: ${body?.error?.code}`);
+      assert.ok(expected(body), `MCP ${name} returned an unexpected shape`);
+    } else {
+      assert.equal(isError, true, `MCP ${name} should have failed`);
+      assert.equal(body?.error?.code, expected.errorCode, `MCP ${name} failed with the wrong code`);
+    }
+    return body;
   };
-  const draft = JSON.parse((await call("batch_draft", { title: "Canary batch", changes: [{ transactionId: fixture.transactionId, ...fixture.change }] })).text);
-  const second = JSON.parse((await call("batch_draft", { title: "Canary discard", changes: [{ transactionId: fixture.transactionId, ...fixture.change }] })).text);
-  const args: Record<string, Record<string, unknown>> = {
-    status: {}, overview: range, transaction_search: { ...range, includeForecast: true, limit: 500 }, transaction_show: { id: fixture.transactionId },
-    category_list: {}, category_summary: range, merchant_list: range, card_list: {}, card_spending: range, card_show: { id: fixture.cardId, ...range },
-    pix_summary: range, spending_audit: { ...range, includeForecast: true }, portfolio: {}, query_schema: {},
-    query_run: { sql: "SELECT * FROM transactions" }, batch_list: {}, batch_show: { id: draft.id },
-    batch_apply: { id: draft.id }, batch_undo: { id: draft.id }, batch_discard: { id: second.id },
-    plan_summary: { month: fixture.month }, plan_show: { month: fixture.month },
+  const seed = fixture.expected;
+  const isDraft = (body: Body) => body.status === "draft" && body.items?.length === 1 && body.items[0].transactionId === fixture.transactionId;
+  const inRange = (body: Body) => body.period?.from === fixture.from && body.period?.to === fixture.to;
+  const batch = (id: () => string, status: string) => (body: Body) => body.id === id() && body.status === status && body.items?.[0]?.transactionId === fixture.transactionId;
+  const sum = (rows: Array<Record<string, number>>, key: string) => Math.round(rows.reduce((total, row) => total + row[key], 0) * 100) / 100;
+  const balances = (rows: Array<{ id: string; balance: number }>) => rows.length === Object.keys(seed.balances).length && rows.every((row) => seed.balances[row.id] === row.balance);
+  const plan = (summary: Body) => summary.plannedExpenses === seed.plan.plannedExpenses && summary.actualExpenses === seed.plan.actualExpenses;
+  let draft = "", second = "";
+  const tools: Record<string, [Record<string, unknown> | (() => Record<string, unknown>), (body: Body) => boolean]> = {
+    status: [{}, (body) => body.database === "finance.db" && body.transactions === seed.transactions && body.accounts === Object.keys(seed.balances).length],
+    overview: [range, (body) => inRange(body) && body.totals.spending === seed.spending && body.totals.netWorth === seed.netWorth && balances(body.accounts)],
+    transaction_search: [{ ...range, includeForecast: true, limit: 500 }, (body) => inRange(body) && body.total === seed.transactions && body.rows.length === seed.transactions
+      && body.rows.some((row: { id: string }) => row.id === fixture.transactionId)],
+    transaction_show: [{ id: fixture.transactionId }, (body) => body.id === fixture.transactionId && body.date === seed.transaction.date && body.amount === seed.transaction.amount],
+    category_list: [{}, (body) => sum(body, "transactionCount") === seed.transactions && sum(body, "spending") === seed.spending],
+    category_summary: [range, (body) => sum(body, "count") === seed.transactions && sum(body, "spendingAmount") === seed.spending],
+    merchant_list: [range, (body) => sum(body, "count") === seed.transactions && sum(body, "spendingAmount") === seed.spending],
+    card_list: [{}, (body) => body.cards.some((card: { id: string; creditLimit: number }) => card.id === fixture.cardId && card.creditLimit === seed.card.creditLimit)],
+    card_spending: [range, (body) => inRange(body) && body.totals.spending === seed.card.spending
+      && body.cards.some((card: { id: string; spending: number }) => card.id === fixture.cardId && card.spending === seed.card.spending)],
+    card_show: [{ id: fixture.cardId, ...range }, (body) => body.card.id === fixture.cardId && body.totals.spending === seed.card.spending && body.statements.length === seed.card.statements],
+    pix_summary: [range, (body) => inRange(body) && body.totals.sent === seed.pix.sent && body.totals.count === seed.pix.count],
+    spending_audit: [{ ...range, includeForecast: true }, (body) => inRange(body) && body.issues.uncategorized.count === seed.uncategorized
+      && body.issues.uncategorized.sample.length === seed.uncategorized],
+    portfolio: [{}, (body) => body.summary.cash === seed.portfolio.cash && body.summary.investments === seed.portfolio.investments
+      && body.summary.loanDebt === seed.portfolio.loanDebt && body.summary.netWorth === seed.netWorth && body.investments.length > 0 && body.loans.length > 0 && balances(body.accounts)],
+    // The schema is static, the same for every ledger.
+    query_schema: [{}, (body) => body.tables.some((table: { name: string }) => table.name === "transactions")],
+    query_run: [{ sql: "SELECT * FROM transactions" }, (body) => body.rowCount === seed.transactions && body.rows.some((row: { id: string }) => row.id === fixture.transactionId)],
+    batch_list: [{}, (body) => body.some((row: { id: string }) => row.id === draft) && body.some((row: { id: string }) => row.id === second)],
+    batch_show: [() => ({ id: draft }), (body) => body.id === draft && isDraft(body)],
+    batch_apply: [() => ({ id: draft }), batch(() => draft, "applied")],
+    batch_undo: [() => ({ id: draft }), batch(() => draft, "undone")],
+    batch_discard: [() => ({ id: second }), batch(() => second, "discarded")],
+    plan_summary: [{ month: fixture.month }, (body) => body.month === fixture.month && plan(body)],
+    plan_show: [{ month: fixture.month }, (body) => body.month === fixture.month && plan(body.summary)
+      && body.lines.some((line: { direction: string; currentAmount: number }) => line.direction === "expense" && line.currentAmount === seed.plan.plannedExpenses)],
   };
-  const { tools } = await client.listTools();
-  const names = tools.map((tool) => tool.name);
-  assert.deepEqual(names.filter((name) => name !== "batch_draft" && !args[name]), [], "every MCP tool needs canary arguments");
+  const listed = (await client.listTools()).tools.map((tool) => tool.name).sort();
+  assert.deepEqual(listed, ["batch_draft", ...Object.keys(tools)].sort(), "the listed MCP tools and the tools with canary arguments differ");
+  const change = { changes: [{ transactionId: fixture.transactionId, ...fixture.change }] };
+  draft = (await call("batch_draft", { title: "Canary batch", ...change }, isDraft)).id;
+  second = (await call("batch_draft", { title: "Canary discard", ...change }, isDraft)).id;
   // Reads first, then the batch lifecycle in order.
-  for (const name of Object.keys(args)) if (names.includes(name)) await call(name, args[name]);
-  await call("transaction_show", { id: "CANARY_PROBE_missing" });
-  await call("query_run", { sql: "SELECT * FROM transactions UNION SELECT * FROM transactions" });
+  for (const [name, [args, expected]] of Object.entries(tools)) await call(name, typeof args === "function" ? args() : args, expected);
+  await call("transaction_show", { id: "CANARY_PROBE_missing" }, { errorCode: "NOT_FOUND" });
+  await call("query_run", { sql: "SELECT * FROM transactions UNION SELECT * FROM transactions" }, (body) => body.rowCount === seed.transactions);
   return results;
 }
