@@ -58,7 +58,10 @@ npm run skill:install
 npm run skill:uninstall
 ```
 
-An existing directory that is not a symlink is left alone with a warning. The
+The installer replaces or removes only a live symlink to the skill directory
+of this checkout or of another checkout of Saldo. Anything else at the
+destination (a directory, another link, a broken link) is left alone with a
+warning; for a broken link the warning prints the `rm` command to run. The
 skill's `scripts/sync.sh` runs the built core `saldo sync` with the arguments
 it receives; it exits with an error if the core package has not been built.
 `agents/openai.yaml` holds Codex display metadata.
