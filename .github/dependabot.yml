@@ -1,0 +1,19 @@
+version: 2
+updates:
+  # One lockfile at the root covers the three workspaces. Minor and patch
+  # releases arrive together in one pull request a week; a major gets its own.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  # The workflow pins each action to a commit, so nothing moves on its own:
+  # this is what keeps those pins current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
