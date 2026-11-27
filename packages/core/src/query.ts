@@ -312,8 +312,14 @@ function copyRows(source: SqliteDatabase, snapshot: SqliteDatabase, table: strin
 
 function buildSnapshot(databasePath: string, redact: boolean) {
   const source = openReadOnlyDatabase(databasePath);
-  const snapshot = new Database(":memory:");
+  let opened: Database.Database | undefined;
   try {
+    const snapshot = opened = new Database(":memory:");
+    // Every read from the ledger shares one read transaction, so the tables,
+    // the redaction names and the receipt come from a single revision even
+    // when a sync commits meanwhile. The ledger is in WAL mode, where this
+    // reader never blocks that sync's write.
+    source.exec("BEGIN");
     const redactor = redact ? createOutputRedactor(readRedactionNames(source)) : null;
     snapshot.exec(SNAPSHOT_SQL);
     copyRows(source, snapshot, "transactions", `
@@ -370,6 +376,8 @@ function buildSnapshot(databasePath: string, redact: boolean) {
         (SELECT COUNT(*) FROM items) AS item_count, (SELECT COUNT(*) FROM accounts) AS account_count,
         (SELECT COUNT(*) FROM transactions) AS transaction_count FROM classified_transactions
     `).get() as Record<string, unknown>;
+    source.exec("COMMIT");
+    source.close();
     snapshot.prepare(`INSERT INTO sync_status VALUES (@status, @started_at, @completed_at, @data_through, @item_count, @account_count, @transaction_count)`)
       .run({ status: sync?.status ?? null, started_at: sync?.started_at ?? null, completed_at: sync?.completed_at ?? null, ...status });
     snapshot.exec(`
@@ -392,12 +400,12 @@ function buildSnapshot(databasePath: string, redact: boolean) {
       dataThrough: typeof status.data_through === "string" ? status.data_through : null,
       tableCounts,
     };
-    source.close();
     snapshot.pragma("query_only = ON");
     return { snapshot, receipt };
   } catch (error) {
+    // Closing the connection also ends a read transaction left open.
     if (source.open) source.close();
-    if (snapshot.open) snapshot.close();
+    if (opened?.open) opened.close();
     throw error;
   }
 }

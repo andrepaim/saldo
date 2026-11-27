@@ -6,7 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { createCategory } from "../src/categories.js";
 import { openDatabase } from "../src/database.js";
 import { SaldoError } from "../src/errors.js";
-import { getSafeQuerySchema, runSafeQuery } from "../src/query.js";
+import { getSafeQuerySchema, runSafeQuery, SAFE_QUERY_MAX_ROWS, SAFE_QUERY_MAX_SQL_BYTES, SAFE_QUERY_MAX_TIMEOUT_MS } from "../src/query.js";
 
 describe("safe SQL query snapshot", () => {
   let tempDir: string;
@@ -118,6 +118,66 @@ describe("safe SQL query snapshot", () => {
     ]) {
       await assert.rejects(async () => runSafeQuery({ databasePath, sql }), (error: unknown) => error instanceof SaldoError && error.code === "VALIDATION_ERROR");
     }
+  });
+
+  const refused = (pattern: RegExp) => (error: unknown) => error instanceof SaldoError && error.code === "VALIDATION_ERROR" && pattern.test(error.message);
+
+  it("finds SELECT and WITH after a byte-order mark, line comments and block comments", async () => {
+    for (const sql of [
+      "-- fuel this month\nSELECT COUNT(*) AS count FROM transactions",
+      "/* fuel this month */ SELECT COUNT(*) AS count FROM transactions",
+      "/**/SELECT COUNT(*) AS count FROM transactions",
+      "﻿SELECT COUNT(*) AS count FROM transactions",
+      "﻿  -- one\n/* two\n   three */\n-- four\nWITH chosen AS (SELECT id FROM transactions) SELECT COUNT(*) AS count FROM chosen",
+    ]) {
+      assert.deepEqual((await runSafeQuery({ databasePath, sql })).rows, [{ count: 5 }], JSON.stringify(sql));
+    }
+  });
+
+  it("does not let a comment pass a statement other than SELECT or WITH", async () => {
+    for (const sql of [
+      "/* SELECT */ DELETE FROM transactions",
+      "-- SELECT\nDELETE FROM transactions",
+      "/* SELECT 1 */ PRAGMA database_list",
+      "/*/ SELECT */ DROP TABLE transactions",
+      "/* comments do not /* nest */ ATTACH DATABASE ':memory:' AS other */",
+      "/* unterminated SELECT * FROM transactions",
+      "-- SELECT * FROM transactions",
+      "﻿-- SELECT\n",
+    ]) {
+      await assert.rejects(async () => runSafeQuery({ databasePath, sql }), refused(/must start with SELECT or WITH/), JSON.stringify(sql));
+    }
+    // A second statement after a genuine SELECT is refused when the snapshot prepares it.
+    for (const sql of [
+      "SELECT 1 AS one /* ; */; DELETE FROM transactions",
+      "SELECT 1 AS one; -- done\nDELETE FROM transactions",
+      "SELECT 1 AS one; /* done */ DROP TABLE transactions",
+    ]) {
+      await assert.rejects(async () => runSafeQuery({ databasePath, sql }), refused(/could not be executed in the safe snapshot/), JSON.stringify(sql));
+    }
+    assert.deepEqual((await runSafeQuery({ databasePath, sql: "SELECT COUNT(*) AS count FROM transactions" })).rows, [{ count: 5 }]);
+  });
+
+  it("enforces the row, deadline and input bounds of the API", async () => {
+    const sql = "SELECT id FROM transactions";
+    for (const maxRows of [0, -1, 1.5, SAFE_QUERY_MAX_ROWS + 1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(async () => runSafeQuery({ databasePath, sql, maxRows }), refused(/max-rows must be a whole number from 1 to 5000/), String(maxRows));
+    }
+    for (const timeoutMs of [0, 99, 100.5, SAFE_QUERY_MAX_TIMEOUT_MS + 1, Number.NaN]) {
+      await assert.rejects(async () => runSafeQuery({ databasePath, sql, timeoutMs }), refused(/timeout-ms must be a whole number from 100 to 30000/), String(timeoutMs));
+    }
+    assert.equal((await runSafeQuery({ databasePath, sql, maxRows: 1 })).rowCount, 1);
+    assert.equal((await runSafeQuery({ databasePath, sql, maxRows: SAFE_QUERY_MAX_ROWS, timeoutMs: SAFE_QUERY_MAX_TIMEOUT_MS })).rowCount, 5);
+    for (const empty of ["", "  \n\t ", "﻿"]) {
+      await assert.rejects(async () => runSafeQuery({ databasePath, sql: empty }), refused(/Query input is empty/), JSON.stringify(empty));
+    }
+    const base = "SELECT 1 AS one -- ";
+    const atLimit = base + "x".repeat(SAFE_QUERY_MAX_SQL_BYTES - Buffer.byteLength(base));
+    assert.deepEqual((await runSafeQuery({ databasePath, sql: atLimit })).rows, [{ one: 1 }]);
+    // The limit counts UTF-8 bytes, not characters.
+    const overLimit = base + "é".repeat(Math.floor((SAFE_QUERY_MAX_SQL_BYTES - Buffer.byteLength(base)) / 2) + 1);
+    assert.ok(overLimit.length < SAFE_QUERY_MAX_SQL_BYTES && Buffer.byteLength(overLimit) > SAFE_QUERY_MAX_SQL_BYTES);
+    await assert.rejects(async () => runSafeQuery({ databasePath, sql: overLimit }), refused(/at most 102400 bytes/));
   });
 
   it("terminates a pathological query at its deadline", async () => {
