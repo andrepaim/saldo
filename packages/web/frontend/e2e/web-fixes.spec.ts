@@ -20,6 +20,7 @@ async function cleaningUp(page: Page, path: string, body: () => Promise<void>) {
   try { await body(); passed = true; } finally {
     const response = await page.request.delete(path, { headers: MARK }).catch((error: Error) => error);
     const problem = response instanceof Error ? response.message : response.ok() ? null : `HTTP ${response.status()} ${await response.text().catch(() => "(body unreadable)")}`;
+    // biome-ignore lint/correctness/noUnsafeFinally: passed means the body returned normally, so this throw replaces no error
     if (problem && passed) throw new Error(`cleanup DELETE ${path} failed: ${problem}`);
     if (problem) test.info().annotations.push({ type: "cleanup failed", description: `DELETE ${path}: ${problem}` });
   }

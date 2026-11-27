@@ -77,7 +77,7 @@ describe("Jev runtime provider", () => {
     const provider = createJevClassificationProvider({ local: localProvider, apiKey: secret, source: { read: context, isCurrent: () => true },
       fetcher: async (url, init) => {
         calls++; assert.equal(url, JEV_ENDPOINT); assert.equal(init?.redirect, "error");
-        assert.equal((init?.headers as Record<string, string>).Authorization, `Bearer ${secret}`);
+        assert.equal((init?.headers as Record<string, string> | undefined)?.Authorization, `Bearer ${secret}`);
         assert.ok(!String(init?.body).includes(secret));
         return Response.json(answer(String(init?.body)));
       } });

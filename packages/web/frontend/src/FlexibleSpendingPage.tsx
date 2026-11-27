@@ -120,6 +120,10 @@ function TreemapTip({ active, payload }: any) {
   return <div className="chart-tip"><strong>{node.name}</strong><span>{node.group}</span><b>{brlPrecise.format(node.size)}</b></div>;
 }
 
+function AdherenceBar({ planned, actual, forecast, status, max }: { planned: number; actual: number; forecast: number; status: string; max: number }) {
+  return <i className={`adh ${status}`}><em className="adh-forecast" style={{ width: `${Math.min(100, forecast / max * 100)}%` }} /><em className="adh-actual" style={{ width: `${Math.min(100, actual / max * 100)}%` }} /><b className="adh-plan" style={{ left: `${Math.min(100, planned / max * 100)}%` }} /></i>;
+}
+
 export function FlexibleSpendingPage({ month, onMonthChange, dataVersion, onActivity }: {
   month: string; onMonthChange: (month: string) => void; dataVersion?: string; onActivity: (filters: ActivityFilters) => void;
 }) {
@@ -206,9 +210,6 @@ export function FlexibleSpendingPage({ month, onMonthChange, dataVersion, onActi
   const totalPages = Math.max(1, Math.ceil(sortedTransactions.length / pageSize));
   const pageRows = sortedTransactions.slice(page * pageSize, (page + 1) * pageSize);
 
-  const AdherenceBar = ({ planned, actual, forecast, status }: { planned: number; actual: number; forecast: number; status: string }) =>
-    <i className={`adh ${status}`}><em className="adh-forecast" style={{ width: `${Math.min(100, forecast / maxGroup * 100)}%` }} /><em className="adh-actual" style={{ width: `${Math.min(100, actual / maxGroup * 100)}%` }} /><b className="adh-plan" style={{ left: `${Math.min(100, planned / maxGroup * 100)}%` }} /></i>;
-
   return <div className="page-stack flexible-page">
     <div className="plan-toolbar">
       <div className="month-switcher"><button aria-label="Previous month" onClick={() => onMonthChange(moveMonth(month, -1))}>←</button><strong>{monthLong(month)}</strong><button aria-label="Next month" onClick={() => onMonthChange(moveMonth(month, 1))}>→</button></div>
@@ -237,7 +238,7 @@ export function FlexibleSpendingPage({ month, onMonthChange, dataVersion, onActi
           <button className={`explorer-nav-group${item.name === selection.group && !category ? " active" : ""}`} onClick={() => setSelection((current) => current.group === item.name ? {} : { group: item.name })}>
             <span><strong>{item.name}</strong><small>{item.categories.length} categor{item.categories.length === 1 ? "y" : "ies"}{item.zeroBudget ? " · no budget" : ""}</small></span>
             <span className="explorer-nav-values"><b>{brlPrecise.format(item.recurringActual)}</b><small>{item.planned > 0 ? `${Math.round(item.recurringActual / item.planned * 100)}% of ${brl.format(item.planned)}` : "no budget"}</small></span>
-            <AdherenceBar planned={item.planned} actual={item.recurringActual} forecast={item.forecast} status={item.status} />
+            <AdherenceBar planned={item.planned} actual={item.recurringActual} forecast={item.forecast} status={item.status} max={maxGroup} />
           </button>
           {item.name === selection.group && <div className="explorer-subnav">{item.categories.map((entry) => <button key={entry.category} className={entry.category === selection.category ? "active" : ""} onClick={() => setSelection({ group: item.name, category: entry.category })}><span>{entry.category}</span><b>{brlPrecise.format(entry.recurringActual)}</b></button>)}</div>}
         </div>)}</div>

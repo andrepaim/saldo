@@ -50,7 +50,7 @@ export type ChangeBatch = {
   items: Array<{ transactionId: string; before: OverrideSnapshot; after: OverrideSnapshot; preview: Record<string, unknown> }>;
 };
 
-const has = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+const has = (value: object, key: string) => Object.hasOwn(value, key);
 const emptySnapshot = (): OverrideSnapshot => ({ exists: false, classification: null, category: null, excludeFromSpending: null, note: null });
 
 function currentSnapshot(db: SqliteDatabase, transactionId: string): OverrideSnapshot {

@@ -133,6 +133,7 @@ export function createRedactor(options: RedactorOptions): Redactor {
     text = (value) => {
       let result = secret ? value.split(secret).join("[CREDENTIAL]") : value;
       for (const [pattern, replacement] of rules) result = result.replace(pattern, replacement);
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: this pattern exists to replace control characters
       if (options.controlCharacters) result = result.replace(/[\u0000-\u001f\u007f]/g, " ");
       return options.maxLength === undefined ? result : result.slice(0, options.maxLength);
     };
@@ -175,6 +176,7 @@ export function createRedactor(options: RedactorOptions): Redactor {
 type Unit = { original: string; folded: string };
 const graphemes = new Intl.Segmenter("und", { granularity: "grapheme" });
 function segment(value: string): Unit[] {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the range is all of ASCII, control characters included
   if (/^[\x00-\x7f]*$/.test(value)) return Array.from(value, (original) => ({ original, folded: original.toLowerCase() }));
   return Array.from(graphemes.segment(value), ({ segment: original }) => ({ original, folded: foldPerson(original) }));
 }

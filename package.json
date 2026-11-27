@@ -25,6 +25,7 @@
     "test:classification-benchmarks": "npm run test:classification-benchmarks --workspace @saldo/engine",
     "test:e2e": "npm run build && npm run test:e2e --workspace @saldo/web",
     "typecheck": "tsc -b && npm run typecheck:frontend --workspace @saldo/web",
+    "lint": "biome lint .",
     "check:boundaries": "node scripts/dev/check-boundaries.mjs --database-tables",
     "knip": "knip",
     "classification:eval": "tsx --conditions=@saldo/source packages/engine/research/evaluate-classification.ts",
@@ -54,6 +55,7 @@
     }
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.9",
     "@playwright/test": "^1.62.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.12.0",

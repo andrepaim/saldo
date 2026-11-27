@@ -74,7 +74,7 @@ describe("saldo doctor", () => {
     assert.equal(result.healthy, true);
     assert.equal(result.checks.find((entry) => entry.id === "pluggy.transactions.complete")?.status, "pass");
     assert.equal(result.checks.find((entry) => entry.id === "pluggy.transactions.fields")?.status, "pass");
-    assert.equal((result.checks.find((entry) => entry.id === "pluggy.transactions.complete")?.details as { overridesIgnored: number }).overridesIgnored, 1);
+    assert.equal((result.checks.find((entry) => entry.id === "pluggy.transactions.complete")?.details as { overridesIgnored: number } | undefined)?.overridesIgnored, 1);
     assert.ok(calls.some((url) => url.includes("after=cursor")), "expected cursor pagination to be followed");
   });
 
@@ -194,7 +194,7 @@ describe("saldo doctor", () => {
     assert.equal(result.healthy, false);
     const completeness = result.checks.find((entry) => entry.id === "pluggy.transactions.complete");
     assert.equal(completeness?.status, "fail");
-    assert.equal((completeness?.details as { missing: number }).missing, 1);
+    assert.equal((completeness?.details as { missing: number } | undefined)?.missing, 1);
 
     const db = openDatabase(databasePath);
     assert.equal((db.prepare("SELECT COUNT(*) AS count FROM transactions").get() as { count: number }).count, 2);

@@ -1,0 +1,41 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  // Lint for mistakes only: nothing here formats, sorts or restyles code.
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": ["**", "!**/dist", "!**/node_modules", "!**/coverage", "!**/playwright-report", "!**/test-results", "!**/*.tsbuildinfo"]
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "enabled": true,
+    // React and Playwright rules run only where those libraries are used (see overrides).
+    "domains": { "react": "none", "playwright": "none", "test": "recommended" },
+    "rules": {
+      "preset": "none",
+      "correctness": {
+        "preset": "recommended",
+        // Effects here deliberately key on primitive fields and refetch triggers (dataVersion, nonce) and call a
+        // per-render load function that reads only the listed state; every report of this rule was one of those.
+        "useExhaustiveDependencies": "off"
+      },
+      "suspicious": {
+        "preset": "recommended",
+        // Assignments inside expressions (x ??= y, counter += 1 in a template, Map get-or-set) are this code's compact style.
+        "noAssignInExpressions": "off",
+        // tsc with strict types an unannotated let from its assignments, so it is never any.
+        "noImplicitAnyLet": "off",
+        // Where any is used (third-party chart callback props), tsc's strict mode is the type policy, not the linter.
+        "noExplicitAny": "off",
+        // Index keys sit on lists rebuilt whole from each response or on controlled inputs with no id of their own.
+        "noArrayIndexKey": "off",
+        // A missing return in map, filter or find stays an error; an expression-bodied forEach callback is style.
+        "useIterableCallbackReturn": { "level": "on", "options": { "checkForEach": false } }
+      }
+    }
+  },
+  "overrides": [
+    { "includes": ["packages/web/frontend/src/**"], "linter": { "domains": { "react": "recommended" } } },
+    { "includes": ["packages/web/frontend/e2e/**"], "linter": { "domains": { "playwright": "recommended" } } }
+  ]
+}
