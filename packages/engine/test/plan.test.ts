@@ -251,4 +251,18 @@ describe("monthly plan", () => {
     const after = finalChartActual(getPlan(db, "2026-08"));
     assert.equal(before - after!, 500);
   });
+
+  it("refuses to ignore a transaction in another month and keeps its assignment", () => {
+    const db = fixture(); opened.push(db);
+    assignPlanTransaction(db, "2026-08", "rent", getPlan(db, "2026-08").lines.find((line) => line.name === "Rent")!.id);
+    const state = () => [db.prepare("SELECT month FROM plan_transaction_assignments WHERE transaction_id='rent'").all(),
+      db.prepare("SELECT month FROM plan_ignored_transactions").all()];
+    assert.throws(() => ignorePlanTransaction(db, "2026-09", "rent"), { code: "NOT_FOUND", message: /not found in this month/ });
+    assert.deepEqual(state(), [[{ month: "2026-08" }], []]);
+    // A failure part-way through leaves nothing half applied.
+    db.exec("CREATE TEMP TRIGGER refuse_project_delete BEFORE DELETE ON plan_project_assignments BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    db.prepare("INSERT INTO plan_project_assignments (transaction_id, month, line_id, created_at) SELECT 'project', '2026-08', id, '2026-08-18' FROM plan_month_lines WHERE name='Restoration'").run();
+    assert.throws(() => ignorePlanTransaction(db, "2026-08", "project"), /refused/);
+    assert.deepEqual(db.prepare("SELECT transaction_id FROM plan_ignored_transactions").all(), []);
+  });
 });

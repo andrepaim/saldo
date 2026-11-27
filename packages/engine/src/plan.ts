@@ -239,10 +239,16 @@ export function removePlanProjectAssignment(db: SqliteDatabase, transactionId: s
 
 export function ignorePlanTransaction(db: SqliteDatabase, month: string, transactionId: string) {
   assertMonth(month);
-  db.prepare(`INSERT INTO plan_ignored_transactions (transaction_id, month, created_at) VALUES (?, ?, ?)
-    ON CONFLICT(transaction_id) DO UPDATE SET month=excluded.month, created_at=excluded.created_at`).run(transactionId, month, nowIso());
-  db.prepare("DELETE FROM plan_transaction_assignments WHERE transaction_id=?").run(transactionId);
-  db.prepare("DELETE FROM plan_project_assignments WHERE transaction_id=?").run(transactionId);
+  db.transaction(() => {
+    // Without this the foreign key refuses the insert as a server error, and an
+    // ignore for another month would drop the assignment and hide it nowhere.
+    const transaction = transactionPlanIdentity(db, transactionId);
+    if (!transaction || transaction.month !== month) throw new SaldoError("NOT_FOUND", "Transaction not found in this month.");
+    db.prepare(`INSERT INTO plan_ignored_transactions (transaction_id, month, created_at) VALUES (?, ?, ?)
+      ON CONFLICT(transaction_id) DO UPDATE SET month=excluded.month, created_at=excluded.created_at`).run(transactionId, month, nowIso());
+    db.prepare("DELETE FROM plan_transaction_assignments WHERE transaction_id=?").run(transactionId);
+    db.prepare("DELETE FROM plan_project_assignments WHERE transaction_id=?").run(transactionId);
+  })();
   return { ok: true };
 }
 
