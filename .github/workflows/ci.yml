@@ -16,51 +16,121 @@ permissions:
 
 jobs:
   test:
+    name: test (Node ${{ matrix.node }}, ${{ matrix.leg }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Each leg's steps are picked by matrix.leg:
+    # - full: the current Node 22 line runs the whole pipeline, the way the
+    #   test suites and npm run dev run (tsx, from the TypeScript sources);
+    # - unit: the current Node 24 line installs, typechecks and runs the unit
+    #   tests: what can break there is the native module build and the
+    #   runtime, not the browser flows;
+    # - smoke: exactly 22.12.0, the minimum engines promises to users, builds
+    #   and runs the built CLI and server with plain Node. tsx worker threads
+    #   cannot load .ts files on that release, so the suites are not run there.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: "22"
+            leg: full
+          - node: "24"
+            leg: unit
+          - node: "22.12.0"
+            leg: smoke
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.leg != 'smoke'
         with:
           python-version: '3.12'
 
       - run: npm ci
 
       - name: PII scan
+        if: matrix.leg == 'full'
         run: npm run dev:pii-scan
 
       # core <- engine <- web: fails on an upward or undeclared package import,
       # or a relative import that crosses a package boundary; and fails when
       # core's src, scripts or migrations name a table the engine owns.
       - name: Package boundary check
+        if: matrix.leg == 'full'
         run: npm run check:boundaries
 
       - name: Typecheck
+        if: matrix.leg != 'smoke'
         run: npm run typecheck
 
-      # Typecheck builds the three packages in order (tsc -b); pretest rebuilds.
-      - name: Unit and sync tests
+      # Biome's correctness and suspicious rules (biome.jsonc); it never formats.
+      - name: Lint
+        if: matrix.leg == 'full'
+        run: npm run lint
+
+      # Unused files, exports and dependencies. Reported only until the report
+      # is clean; then drop continue-on-error so it blocks like the rest.
+      - name: Unused code (knip)
+        if: matrix.leg == 'full'
+        continue-on-error: true
+        run: npm run knip
+
+      # The node:test suites of every package and of the root, then the engine's
+      # Python research tests. pretest rebuilds the packages (tsc -b) first.
+      - name: Unit tests
+        if: matrix.leg == 'unit'
         run: npm test
+
+      # What npm test runs, with the Node suites writing line coverage to
+      # coverage/ as they go, so the summary below needs no second run.
+      - name: Unit tests, with line coverage
+        if: matrix.leg == 'full'
+        run: |
+          npm run build:server
+          node scripts/dev/coverage.mjs run
+          npm run test:classification-benchmarks
+
+      # Informational: no floor yet, and nothing here can fail the job.
+      - name: Coverage summary
+        if: matrix.leg == 'full'
+        continue-on-error: true
+        run: node scripts/dev/coverage.mjs report --markdown >> "$GITHUB_STEP_SUMMARY"
+
+      # Server and frontend, as a user builds them, then the built CLI (help,
+      # migrate, a read, a safe query in its worker thread) and the built
+      # server (health and dashboard) against an empty temporary ledger.
+      - name: Build
+        if: matrix.leg == 'smoke'
+        run: npm run build
+
+      - name: Smoke test of the built artifacts
+        if: matrix.leg == 'smoke'
+        run: npm run smoke:built
 
       # Chromium only: the suite pins one engine, and the config picks this up
       # through Playwright's own browser path.
       - name: Install Playwright Chromium
+        if: matrix.leg == 'full'
         run: npx playwright install --with-deps chromium
         working-directory: packages/web/frontend
 
       - name: End-to-end tests
+        if: matrix.leg == 'full'
         run: npm run test:e2e
 
-      - uses: actions/upload-artifact@v4
-        if: failure()
+      # The HTML report and the traces of failed tests (playwright.config.ts
+      # writes both inside the workspace when CI is set).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && matrix.leg == 'full'
         with:
-          name: playwright-report
-          path: packages/web/frontend/playwright-report
+          name: playwright-report-node-${{ matrix.node }}
+          path: |
+            packages/web/frontend/playwright-report
+            packages/web/frontend/test-results
           retention-days: 7
           if-no-files-found: ignore

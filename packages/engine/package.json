@@ -21,7 +21,7 @@
     "typecheck": "tsc -b",
     "test": "npm run test:unit && npm run test:classification-benchmarks",
     "test:unit": "tsx --conditions=@saldo/source --test test/*.test.ts research/test/*.test.ts",
-    "test:classification-benchmarks": "python3 -m unittest discover -s research/test -p 'test_jev_benchmark.py'",
+    "test:classification-benchmarks": "python3 -m unittest discover -s research/test -p 'test_*.py'",
     "classification:eval": "tsx --conditions=@saldo/source research/evaluate-classification.ts",
     "classification:train": "tsx --conditions=@saldo/source research/train-classification.ts",
     "classification:benchmark-reviewed": "tsx --conditions=@saldo/source research/benchmark-reviewed-classification.ts",
