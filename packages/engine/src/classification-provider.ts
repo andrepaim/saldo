@@ -245,5 +245,3 @@ export const localProvider: ClassificationProvider = {
     };
   },
 };
-
-export default localProvider;

@@ -91,14 +91,6 @@ function transactionPreview(db: SqliteDatabase, transactionId: string) {
   return preview;
 }
 
-/** Read-only compatibility preflight. No transaction values are returned. */
-export function validateChangePreviewCompatibility(db: SqliteDatabase, transactionId: string): void {
-  const preview = transactionPreview(db, transactionId);
-  if (!preview || typeof preview.inferredCategory !== "string" || typeof preview.inferredClassification !== "string") {
-    throw validationError("The destination cannot provide a complete audited transaction preview. No ledger changes were made.");
-  }
-}
-
 function targetSnapshot(before: OverrideSnapshot, patch: OverridePatch, categoryMap: Map<string, string>) {
   const after: OverrideSnapshot = before.exists ? { ...before } : { ...emptySnapshot(), exists: true };
   if (has(patch, "classification")) {

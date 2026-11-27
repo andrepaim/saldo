@@ -1,0 +1,25 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "includeEntryExports": true,
+  "ignoreExportsUsedInFile": true,
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/dev/*.{ts,mjs}", "scripts/demo/*.ts", "scripts/demo/video/*.mjs", "test/*.test.ts"],
+      "project": ["src/**/*.ts", "scripts/**/*.{ts,mjs}", "test/**/*.ts"]
+    },
+    "packages/core": {
+      "entry": ["test/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/engine": {
+      "entry": ["test/*.test.ts", "research/*.ts", "research/test/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts", "research/**/*.ts"]
+    },
+    "packages/web": {
+      "entry": ["src/server.ts", "test/*.test.ts", "frontend/src/main.tsx", "frontend/e2e/*.spec.ts", "frontend/e2e/server.mjs", "frontend/e2e/launch.mjs"],
+      "project": ["src/**/*.ts", "test/**/*.ts", "frontend/src/**/*.{ts,tsx}", "frontend/e2e/**/*.{ts,mjs}"],
+      "vite": { "config": ["frontend/vite.config.ts"] },
+      "playwright": { "config": ["frontend/playwright.config.ts"] }
+    }
+  }
+}

@@ -7,7 +7,6 @@ import { CLASSIFICATIONS, type Classification } from "./changes.js";
 import { SaldoError, validationError } from "./errors.js";
 
 export const ACCOUNT_TYPES = ["BANK", "CREDIT", "INVESTMENT", "LOAN"] as const;
-export const DIRECTIONS = ["DEBIT", "CREDIT"] as const;
 
 export interface LocalRuleInput {
   description: string;

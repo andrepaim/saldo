@@ -46,7 +46,6 @@ function stream(label: string) {
     time: () => { const minutes = 8 * 60 + Math.floor(next() * 14 * 60); return `${String(Math.floor(minutes / 60) + 3).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`; },
   };
 }
-type Stream = ReturnType<typeof stream>;
 
 // ---------------------------------------------------------------------------
 // Calendar

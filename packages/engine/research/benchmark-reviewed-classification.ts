@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { exactMerchantKey, predictLocalClassifier, trainLocalClassifier, validateExamples, type HeadPrediction, type ValidatedExample } from "../src/classification-model.js";
 import { wilsonLowerBound } from "../src/classification-calibration.js";
 

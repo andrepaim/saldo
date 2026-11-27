@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createCategory } from "@saldo/core/categories";
-import { applySingleChange, getChangeBatch, listChangeBatchGuards, undoChangeBatch } from "@saldo/core/changes";
+import { applySingleChange, getChangeBatch, undoChangeBatch } from "@saldo/core/changes";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { SaldoError } from "@saldo/core/errors";
 import { MATERIALIZATION_GUARD_MESSAGE, materializationGuardOwner, PROMOTION_GUARD_MESSAGE, promotionGuardOwner, REVIEW_GUARD_MESSAGE, reviewGuardOwner } from "../src/batch-guards.js";

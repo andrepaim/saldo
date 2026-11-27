@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
 import { openEngineDatabase } from "@saldo/engine/database";
 import { createCategory } from "@saldo/core/categories";
-import { applySingleChange, CLASSIFICATIONS } from "@saldo/core/changes";
+import { CLASSIFICATIONS } from "@saldo/core/changes";
 import { getTransaction } from "@saldo/core/analytics";
 import { localProvider, type ClassificationFeatures, type ClassificationInput, type ClassificationProvider } from "@saldo/engine/classification-provider";
 import { merchantGroupKey, type ValidatedExample } from "@saldo/engine/classification-model";

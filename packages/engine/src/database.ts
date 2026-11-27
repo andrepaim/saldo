@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { openDatabase, type SqliteDatabase } from "@saldo/core/database";
-import { applyMigrations, coreMigrations, migrateDatabase, type MigrationReport, type MigrationSet } from "@saldo/core/migrations";
+import { migrateDatabase, type MigrationReport, type MigrationSet } from "@saldo/core/migrations";
 import { config } from "@saldo/core/config";
 
 // The engine package directory holds migrations/. Walk up from this module so
@@ -29,11 +29,4 @@ export function openEngineDatabase(databasePath = config.databasePath): SqliteDa
 /** Core migrations, views, then engine migrations, on an open connection. */
 export function migrateEngineDatabase(db: SqliteDatabase): MigrationReport {
   return migrateDatabase(db, [engineMigrations]);
-}
-
-/** Pending core and engine table migrations (not the views), for callers that
- * already hold a write transaction on a ledger they opened directly. Core's
- * come first: engine migrations and batch guards need core's tables. */
-export function applyEngineMigrations(db: SqliteDatabase) {
-  return [...applyMigrations(db, coreMigrations), ...applyMigrations(db, engineMigrations)];
 }

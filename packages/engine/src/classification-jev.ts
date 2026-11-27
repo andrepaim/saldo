@@ -4,7 +4,7 @@ import { z } from "zod";
 import { CLASSIFICATIONS } from "@saldo/core/changes";
 import { createRedactor, foldOutbound as normalized, type Redactor } from "@saldo/core/redaction";
 import { merchantGroupKey } from "./classification-model.js";
-import type { ClassificationDecision, ClassificationFeatures, ClassificationInput, ClassificationProvider, JevCategorySuggestion } from "./classification-provider.js";
+import type { ClassificationFeatures, ClassificationInput, ClassificationProvider, JevCategorySuggestion } from "./classification-provider.js";
 import { narrowJevEvidence, narrowJevText, type JevPayloadScope } from "./classification-jev-minimize.js";
 import type { JevContextSource, JevSourceContext } from "./classification-jev-context.js";
 

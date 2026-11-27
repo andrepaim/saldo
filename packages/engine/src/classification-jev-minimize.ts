@@ -12,7 +12,7 @@
  */
 import { maskPersonNames } from "@saldo/core/redaction";
 
-export { containsPersonName, looksLikePersonName, maskPersonNames, PERSON_PLACEHOLDER } from "@saldo/core/redaction";
+export { containsPersonName, looksLikePersonName, maskPersonNames } from "@saldo/core/redaction";
 
 export type JevPayloadScope = "full" | "narrow";
 export const JEV_PAYLOAD_SCOPES: readonly JevPayloadScope[] = ["full", "narrow"];

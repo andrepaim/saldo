@@ -228,7 +228,7 @@ th .caret { font-style: normal; font-size: 8px; opacity: .35; }
 th.sortable:hover .caret, th.sortable.active .caret { opacity: 1; }
 td { padding: 13px 16px; border-top: 1px solid var(--line-2); color: var(--ink-2); max-width: 310px; }
 tbody tr { transition: background .15s; }tbody tr:hover { background: var(--surface-2); cursor: pointer; }
-td strong { color: var(--ink); font-weight: 600; }.amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }.block { display: block; color: var(--muted); margin-top: 3px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td strong { color: var(--ink); font-weight: 600; }.amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 td em { font-style: normal; font-size: 7px; background: var(--warn-wash); color: var(--warn); border-radius: 3px; padding: 2px 4px; margin-left: 6px; text-transform: uppercase; }
 td em.enriched-badge { background: var(--accent-wash); color: var(--accent-ink); }
 .tag { background: var(--inset); color: var(--ink-2); border-radius: 5px; padding: 4px 7px; white-space: nowrap; }
