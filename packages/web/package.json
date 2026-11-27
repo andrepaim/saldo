@@ -30,7 +30,7 @@
     "preview": "cd frontend && vite preview"
   },
   "dependencies": {
-    "@fastify/static": "^10.1.2",
+    "@fastify/static": "^10.1.12",
     "@saldo/core": "0.1.0",
     "@saldo/engine": "0.1.0",
     "@vitejs/plugin-react": "^6.0.0",
