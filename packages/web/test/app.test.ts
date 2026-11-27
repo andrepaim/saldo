@@ -6,15 +6,20 @@ import { createApp } from "../src/app.js";
 import { createCategory } from "@saldo/core/categories";
 import { openEngineDatabase } from "@saldo/engine/database";
 
+function ledger() {
+  const db = openEngineDatabase(":memory:");
+  db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-01')").run();
+  db.prepare("INSERT INTO accounts (id, item_id, type, name, raw_json, synced_at) VALUES ('bank', 'item', 'BANK', 'Checking', '{}', '2026-08-01')").run();
+  db.prepare("INSERT INTO transactions (id, account_id, transaction_date, description, amount, category_name, transaction_type, status, raw_json, synced_at) VALUES ('txn', 'bank', '2026-08-01', 'Shop', -20, 'Shopping', 'DEBIT', 'POSTED', '{}', '2026-08-01')").run();
+  createCategory(db, "Shopping", "imported"); createCategory(db, "Groceries");
+  return db;
+}
+
 describe("change API", () => {
   let db: Database.Database;
   let app: FastifyInstance;
   before(async () => {
-    db = openEngineDatabase(":memory:");
-    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-01')").run();
-    db.prepare("INSERT INTO accounts (id, item_id, type, name, raw_json, synced_at) VALUES ('bank', 'item', 'BANK', 'Checking', '{}', '2026-08-01')").run();
-    db.prepare("INSERT INTO transactions (id, account_id, transaction_date, description, amount, category_name, transaction_type, status, raw_json, synced_at) VALUES ('txn', 'bank', '2026-08-01', 'Shop', -20, 'Shopping', 'DEBIT', 'POSTED', '{}', '2026-08-01')").run();
-    createCategory(db, "Shopping", "imported"); createCategory(db, "Groceries");
+    db = ledger();
     app = await createApp({ db, frontend: false });
   });
   after(async () => { await app.close(); db.close(); });
@@ -70,5 +75,100 @@ describe("change API", () => {
     assert.equal(named.statusCode, 200);
     const hybrid = (await app.inject({ method: "GET", url: "/api/plan?month=2026-08" })).json();
     assert.ok(hybrid.namedItems.some((line: { name: string }) => line.name === "Water"));
+  });
+});
+
+describe("plan and override mutation API", () => {
+  let db: Database.Database;
+  let app: FastifyInstance;
+  before(async () => {
+    db = ledger();
+    app = await createApp({ db, frontend: false });
+  });
+  after(async () => { await app.close(); db.close(); });
+
+  const send = (method: "POST" | "DELETE" | "PATCH", url: string, payload?: object) => app.inject({ method, url, headers: { "x-saldo-request": "1" }, ...(payload ? { payload } : {}) });
+  const rows = (table: string) => db.prepare(`SELECT * FROM ${table}`).all() as Array<Record<string, unknown>>;
+  const plan = async () => (await app.inject({ method: "GET", url: "/api/plan?month=2026-08" })).json();
+  const addLine = async (payload: object) => (await send("POST", "/api/plan/lines", { month: "2026-08", direction: "expense", amount: 0, ...payload })).json().id as string;
+
+  it("resets a transaction's override through an audited batch", async () => {
+    await send("PATCH", "/api/transactions/txn", { category: "Groceries", note: "Invented note" });
+    const reset = await send("DELETE", "/api/transactions/txn/override");
+    assert.equal(reset.statusCode, 200);
+    assert.equal((await app.inject({ method: "GET", url: `/api/change-batches/${reset.json().batchId}` })).json().status, "applied");
+    const transaction = (await app.inject({ method: "GET", url: "/api/transactions/txn" })).json();
+    assert.deepEqual([transaction.category, transaction.note], ["Shopping", null]);
+    assert.equal(rows("transaction_overrides").length, 0);
+    const batches = rows("change_batches").length;
+    const again = await send("DELETE", "/api/transactions/txn/override");
+    assert.deepEqual([again.statusCode, again.json().code], [400, "VALIDATION_ERROR"]);
+    assert.equal(rows("change_batches").length, batches);
+  });
+
+  it("deletes a plan row this month or from this month on", async () => {
+    const lineId = await addLine({ name: "Invented subscription", amount: 25 });
+    assert.equal((await send("DELETE", `/api/plan/lines/${lineId}?propagation=forever`)).statusCode, 400);
+    assert.equal((await send("DELETE", "/api/plan/lines/invented-line")).statusCode, 404);
+    assert.ok((await plan()).lines.some((line: { id: string }) => line.id === lineId));
+    const deleted = await send("DELETE", `/api/plan/lines/${lineId}?propagation=future`);
+    assert.deepEqual([deleted.statusCode, deleted.json()], [200, { ok: true }]);
+    assert.equal((await plan()).lines.some((line: { id: string }) => line.id === lineId), false);
+    assert.equal(rows("plan_month_lines").some((line) => line.id === lineId), false);
+    assert.equal(rows("plan_series").find((series) => series.name === "Invented subscription")?.active_to, "2026-07");
+  });
+
+  it("tags and untags a transaction with a project", async () => {
+    const projectId = await addLine({ name: "Invented porch", scope: "project" });
+    const householdId = await addLine({ name: "Invented household", budgetCategory: "Shopping" });
+    assert.equal((await send("POST", "/api/plan/project-assignments", { month: "2026-8", transactionId: "txn", lineId: projectId })).statusCode, 400);
+    assert.equal((await send("POST", "/api/plan/project-assignments", { month: "2026-08", transactionId: "txn", lineId: householdId })).statusCode, 404);
+    assert.equal(rows("plan_project_assignments").length, 0);
+    const tagged = await send("POST", "/api/plan/project-assignments", { month: "2026-08", transactionId: "txn", lineId: projectId });
+    assert.equal(tagged.statusCode, 200);
+    assert.deepEqual(rows("plan_project_assignments").map(({ transaction_id, month, line_id }) => ({ transaction_id, month, line_id })), [{ transaction_id: "txn", month: "2026-08", line_id: projectId }]);
+    const project = (await plan()).projects.find((row: { id: string }) => row.id === projectId);
+    assert.deepEqual(project.matchedTransactions.map((row: { id: string; planMatch: string }) => [row.id, row.planMatch]), [["txn", "manual"]]);
+    const untagged = await send("DELETE", "/api/plan/project-assignments/txn");
+    assert.deepEqual([untagged.statusCode, untagged.json()], [200, { ok: true }]);
+    assert.equal(rows("plan_project_assignments").length, 0);
+    assert.equal((await send("DELETE", "/api/plan/project-assignments/invented-transaction")).statusCode, 200, "removing a missing tag is a no-op");
+    for (const id of [projectId, householdId]) await send("DELETE", `/api/plan/lines/${id}`);
+  });
+
+  it("removes a manual plan assignment", async () => {
+    const lineId = await addLine({ name: "Invented shopping", mode: "variable", amount: 50, budgetCategory: "Shopping" });
+    assert.equal((await send("POST", "/api/plan/assignments", { month: "2026-08", transactionId: "txn", lineId })).statusCode, 200);
+    assert.equal(rows("plan_transaction_assignments").length, 1);
+    const removed = await send("DELETE", "/api/plan/assignments/txn");
+    assert.deepEqual([removed.statusCode, removed.json()], [200, { ok: true }]);
+    assert.equal(rows("plan_transaction_assignments").length, 0);
+    const line = (await plan()).lines.find((row: { id: string }) => row.id === lineId);
+    assert.deepEqual(line.matchedTransactions.map((row: { id: string; planMatch: string }) => [row.id, row.planMatch]), [["txn", "rule"]]);
+    assert.equal((await send("DELETE", "/api/plan/assignments/invented-transaction")).statusCode, 200, "removing a missing assignment is a no-op");
+    await send("DELETE", `/api/plan/lines/${lineId}`);
+  });
+
+  it("ignores a transaction in plan matching and restores it", async () => {
+    const lineId = await addLine({ name: "Invented shopping", mode: "variable", amount: 50, budgetCategory: "Shopping" });
+    await send("POST", "/api/plan/assignments", { month: "2026-08", transactionId: "txn", lineId });
+    assert.equal((await send("POST", "/api/plan/ignored", { month: "August", transactionId: "txn" })).statusCode, 400);
+    assert.equal((await send("POST", "/api/plan/ignored", { month: "2026-08", transactionId: "invented-transaction" })).statusCode, 404);
+    const otherMonth = await send("POST", "/api/plan/ignored", { month: "2026-09", transactionId: "txn" });
+    assert.deepEqual([otherMonth.statusCode, otherMonth.json().code], [404, "NOT_FOUND"]);
+    assert.equal(rows("plan_transaction_assignments").length, 1, "a refused ignore keeps the assignment");
+    assert.equal(rows("plan_ignored_transactions").length, 0);
+    const ignored = await send("POST", "/api/plan/ignored", { month: "2026-08", transactionId: "txn" });
+    assert.deepEqual([ignored.statusCode, ignored.json()], [200, { ok: true }]);
+    let current = await plan();
+    assert.deepEqual(current.ignoredTransactions.map((row: { id: string }) => row.id), ["txn"]);
+    assert.equal(rows("plan_transaction_assignments").length, 0, "ignoring drops the manual assignment");
+    assert.equal(current.lines.find((row: { id: string }) => row.id === lineId).actual, 0);
+    const restored = await send("DELETE", "/api/plan/ignored/txn");
+    assert.deepEqual([restored.statusCode, restored.json()], [200, { ok: true }]);
+    current = await plan();
+    assert.deepEqual(current.ignoredTransactions, []);
+    assert.equal(current.lines.find((row: { id: string }) => row.id === lineId).actual, 20);
+    assert.equal((await send("DELETE", "/api/plan/ignored/invented-transaction")).statusCode, 200, "restoring a missing transaction is a no-op");
   });
 });

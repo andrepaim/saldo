@@ -184,6 +184,53 @@ describe("audited transaction changes", () => {
     assert.ok(names().includes("Transport"));
   });
 
+  // Older ledgers computed the fallback category inside effective_category and
+  // had no inferred_category column. Only the columns previews read are kept.
+  const legacyView = (effectiveCategory: string) => db.exec(`DROP VIEW classified_transactions;
+    CREATE VIEW classified_transactions AS
+    SELECT t.*, a.type AS account_type, a.name AS account_name, COALESCE(t.description, 'Transaction') AS effective_description,
+      CASE WHEN t.amount < 0 THEN 'expense' ELSE 'income' END AS inferred_classification,
+      COALESCE(overrides.classification, CASE WHEN t.amount < 0 THEN 'expense' ELSE 'income' END) AS classification,
+      ${effectiveCategory} AS effective_category,
+      COALESCE(overrides.exclude_from_spending, 0) AS excluded_from_spending,
+      CASE WHEN overrides.transaction_id IS NULL THEN 0 ELSE 1 END AS has_override
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
+    LEFT JOIN transaction_overrides overrides ON overrides.transaction_id = t.id`);
+  const ruleCategory = "(SELECT r.category FROM local_rules r WHERE r.description_key = lower(trim(t.description)) ORDER BY r.id LIMIT 1)";
+  const viewSql = () => (db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='classified_transactions'").get() as { sql: string }).sql;
+
+  it("previews the fallback category of an older view without its override", () => {
+    createCategory(db, "Home renovation");
+    addLocalRule(db, { description: "Market", category: "Home renovation" });
+    applySingleChange(db, "one", { category: "Transport" }, "cli");
+    legacyView(`COALESCE(overrides.category_name, ${ruleCategory}, t.category_name, 'Uncategorized')`);
+    const before = viewSql();
+    const reset = createChangeBatch(db, { title: "Drop the override", source: "cli", changes: [{ transactionId: "one", category: null }] });
+    const preview = reset.items[0].preview as { category: string; importedCategory: string; inferredCategory: string; after: { category: string } };
+    // The local rule's category: neither the override nor the imported one.
+    assert.deepEqual([preview.category, preview.importedCategory, preview.inferredCategory, preview.after.category], ["Transport", "Food", "Home renovation", "Home renovation"]);
+    assert.equal(viewSql(), before, "the live view is not rewritten");
+  });
+
+  it("refuses a preview when an older view cannot be read safely, changing nothing", () => {
+    applySingleChange(db, "one", { category: "Transport" }, "cli");
+    const batches = () => (db.prepare("SELECT COUNT(*) AS count FROM change_batches").get() as { count: number }).count;
+    const counted = batches();
+    for (const effectiveCategory of [
+      "CASE WHEN overrides.category_name IS NOT NULL THEN overrides.category_name ELSE t.category_name END",
+      "COALESCE(overrides.category_name, NULLIF(overrides.category_name, ''), t.category_name)",
+    ]) {
+      legacyView(effectiveCategory);
+      const before = viewSql();
+      const refused = (error: unknown) => error instanceof SaldoError && error.code === "VALIDATION_ERROR" && /cannot provide a safe fallback preview\. No ledger migration was performed/.test(error.message);
+      assert.throws(() => createChangeBatch(db, { title: "Unreadable view", source: "cli", changes: [{ transactionId: "one", category: null }] }), refused, effectiveCategory);
+      assert.throws(() => applySingleChange(db, "two", { note: "Kept out" }, "cli"), refused, effectiveCategory);
+      assert.equal(batches(), counted, effectiveCategory);
+      assert.equal(viewSql(), before);
+      assert.deepEqual(db.prepare("SELECT transaction_id AS id, category_name AS category, note FROM transaction_overrides ORDER BY transaction_id").all(), [{ id: "one", category: "Transport", note: null }]);
+    }
+  });
+
   it("rejects unknown categories and duplicate transaction IDs", () => {
     assert.throws(() => createChangeBatch(db, { title: "Bad", source: "cli", changes: [{ transactionId: "one", category: "Unknown" }] }), /Unknown category/);
     assert.throws(() => createChangeBatch(db, { title: "Duplicate", source: "cli", changes: [{ transactionId: "one", note: "a" }, { transactionId: "one", note: "b" }] }), /Duplicate transaction ID/);

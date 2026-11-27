@@ -190,6 +190,12 @@ describe("compiled saldo CLI", () => {
 
     assert.equal(JSON.parse(run(["plan", "assign", "txn", "--line", lineId, "--yes"])).ok, true);
     assert.equal(JSON.parse(run(["plan", "item", "show", lineId])).matchedTransactions[0].planMatch, "manual");
+    // An explicit month that is not the transaction's planning month is refused, and the assignment stays.
+    const wrongMonth = fails(["plan", "ignore", "txn", "--month", "2026-09", "--yes"]);
+    assert.notEqual(wrongMonth.status, 0);
+    assert.deepEqual([wrongMonth.error.code, wrongMonth.error.message], ["NOT_FOUND", "Transaction not found in this month."]);
+    assert.equal(JSON.parse(run(["plan", "item", "show", lineId])).matchedTransactions[0].planMatch, "manual");
+    assert.deepEqual([JSON.parse(run(["plan", "ignored", "--month", "2026-08"])), JSON.parse(run(["plan", "ignored", "--month", "2026-09"]))], [[], []]);
     assert.equal(JSON.parse(run(["plan", "unassign", "txn", "--yes"])).ok, true);
     assert.equal(JSON.parse(run(["plan", "item", "show", lineId])).matchedTransactions[0].planMatch, "rule");
     assert.equal(JSON.parse(run(["plan", "ignore", "txn", "--yes"])).ok, true);
@@ -207,6 +213,52 @@ describe("compiled saldo CLI", () => {
     const blockedDelete = fails(["plan", "item", "delete", lineId]);
     assert.equal(blockedDelete.error.code, "CONFIRMATION_REQUIRED");
     for (const id of [lineId, reserveId, projectId]) assert.equal(JSON.parse(run(["plan", "item", "delete", id, "--apply-to", "future", "--yes"])).ok, true);
+  });
+
+  it("reads plan matching rules from a file and rejects malformed ones", () => {
+    const rulesFile = (name: string, contents: string) => { const file = path.join(tempDir, name); fs.writeFileSync(file, contents); return file; };
+    const storedRules = (id: string) => {
+      const db = openEngineDatabase(databasePath);
+      try { return JSON.parse((db.prepare("SELECT match_rules_json AS rules FROM plan_month_lines WHERE id=?").get(id) as { rules: string }).rules); } finally { db.close(); }
+    };
+    const add = ["plan", "item", "add", "--month", "2026-10", "--one-off", "--name", "Invented gym", "--direction", "expense", "--amount", "90"];
+    const rules = [{ description: "Invented Gym Club" }, { category: "Fitness", description: "Invented Pool" }];
+    const lineId = JSON.parse(run([...add, "--rules-file", rulesFile("valid.json", JSON.stringify(rules))])).id as string;
+    assert.deepEqual(storedRules(lineId), rules);
+
+    for (const [name, contents, message] of [
+      ["broken.json", "[{\"description\": ", "Matching rules file must contain valid JSON."],
+      ["object.json", "{\"description\":\"Invented Gym Club\"}", "Matching rules JSON must be an array."],
+      ["entry.json", "[{\"description\":\"Invented Gym Club\"}, \"Invented Pool\"]", "Matching rule 2 must be an object."],
+      ["nested.json", "[[\"Invented Pool\"]]", "Matching rule 1 must be an object."],
+      ["unknown.json", "[{\"description\":\"Invented Pool\",\"amount\":90}]", "Matching rule 1 contains an unknown field."],
+      ["empty.json", "[{}]", "Matching rule 1 cannot be empty."],
+      ["number.json", "[{\"category\":7}]", "Matching rule 1 field category must be a non-empty string."],
+      ["blank.json", "[{\"category\":\"Fitness\",\"description\":\"   \"}]", "Matching rule 1 field description must be a non-empty string."],
+    ] as const) {
+      const failure = fails([...add, "--rules-file", rulesFile(name, contents)]);
+      assert.equal(failure.status, 2, name);
+      assert.deepEqual([failure.error.code, failure.error.message], ["VALIDATION_ERROR", message], name);
+    }
+    const valid = path.join(tempDir, "valid.json");
+    for (const [args, message] of [
+      [["--clear-rules", "--match-category", "Fitness"], "Use --clear-rules by itself, without matching flags or --rules-file."],
+      [["--clear-rules", "--rules-file", valid], "Use --clear-rules by itself, without matching flags or --rules-file."],
+      [["--match-description", "Invented Gym Club", "--rules-file", valid], "Use inline matching flags or --rules-file, not both."],
+      [["--scope", "project", "--budget-category", "Fitness"], "Project items do not use --budget-category."],
+    ] as const) {
+      const failure = fails([...add, ...args]);
+      assert.deepEqual([failure.status, failure.error.code, failure.error.message], [2, "VALIDATION_ERROR", message], args.join(" "));
+    }
+    const lines = () => JSON.parse(run(["plan", "item", "list", "--month", "2026-10"])).map((line: { id: string }) => line.id);
+    assert.deepEqual(lines(), [lineId], "a rejected add stores nothing");
+
+    assert.equal(JSON.parse(run(["plan", "item", "edit", lineId, "--clear-rules", "--yes"])).ok, true);
+    assert.deepEqual(storedRules(lineId), []);
+    const projectId = JSON.parse(run(["plan", "item", "add", "--month", "2026-10", "--one-off", "--name", "Invented shed", "--direction", "expense", "--amount", "0", "--scope", "project"])).id as string;
+    const projectEdit = fails(["plan", "item", "edit", projectId, "--budget-category", "Fitness", "--yes"]);
+    assert.deepEqual([projectEdit.error.code, projectEdit.error.message], ["VALIDATION_ERROR", "Project items do not use --budget-category."]);
+    for (const id of [lineId, projectId]) assert.equal(JSON.parse(run(["plan", "item", "delete", id, "--yes"])).ok, true);
   });
 
   it("keeps the database path out of status output", () => {

@@ -224,6 +224,56 @@ describe("saldo doctor", () => {
     assert.ok(!calls.includes("/v2/transactions"), "no transactions are fetched for an incomplete audit");
   });
 
+  const onlineDoctor = (databasePath: string, items: Record<string, Record<string, unknown>>) => diagnoseSaldo({
+    databasePath, mode: "online", now: new Date("2026-08-21T13:00:00.000Z"),
+    environment: { PLUGGY_API_KEY: "test-key", PLUGGY_ITEM_IDS: Object.keys(items).join(",") },
+    fetchImpl: async (input) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+      const itemId = url.pathname.match(/^\/items\/(.+)$/)?.[1];
+      if (itemId && items[itemId]) return jsonResponse({ id: itemId, ...items[itemId] });
+      if (url.pathname === "/accounts") return jsonResponse({ results: url.searchParams.get("itemId") === "item" ? [{ id: "bank", itemId: "item" }] : [], totalPages: 1 });
+      return new Response("not found", { status: 404 });
+    },
+  });
+  const withSecondItem = () => {
+    const databasePath = fixture();
+    const db = openDatabase(databasePath);
+    db.prepare("INSERT INTO items (id,status,execution_status,raw_json,synced_at) VALUES ('item-b','UPDATED','SUCCESS','{}','2026-08-21T12:00:00.000Z')").run();
+    db.close();
+    return databasePath;
+  };
+  const onlineCheck = (result: Awaited<ReturnType<typeof diagnoseSaldo>>, id: string) => {
+    const { status, summary, details, remediation } = result.checks.find((entry) => entry.id === id)!;
+    return { status, summary, details, remediation };
+  };
+
+  it("fails online when an Item has no successful update or a consent has expired", async () => {
+    const result = await onlineDoctor(withSecondItem(), {
+      item: { status: "LOGIN_ERROR", executionStatus: "ERROR", consentExpiresAt: "2026-08-20T00:00:00.000Z" },
+      // A partial run that did not update transactions is as unhealthy as an error.
+      "item-b": { status: "UPDATED", executionStatus: "PARTIAL_SUCCESS", statusDetail: { transactions: { isUpdated: false } }, consentExpiresAt: "2026-09-10T00:00:00.000Z" },
+    });
+    assert.equal(result.healthy, false);
+    assert.equal(onlineCheck(result, "pluggy.items.reachable").status, "pass");
+    assert.deepEqual(onlineCheck(result, "pluggy.items.fresh"), { status: "fail", summary: "2 Pluggy Items do not report a successful transaction update",
+      details: { healthy: 0, partial: 0, unhealthy: 2 }, remediation: "Resolve connector, consent, credential, or MFA errors before trusting completeness." });
+    assert.deepEqual(onlineCheck(result, "pluggy.consents"), { status: "fail", summary: "1 Pluggy consent has expired",
+      details: { expired: 1, expiringSoon: 1 }, remediation: "Reconnect the affected Item to renew consent." });
+  });
+
+  it("warns online about a partial update with fresh transactions and a consent that expires within 30 days", async () => {
+    const result = await onlineDoctor(withSecondItem(), {
+      item: { status: "UPDATED", executionStatus: "PARTIAL_SUCCESS", statusDetail: { transactions: { isUpdated: true } }, consentExpiresAt: "2026-09-15T00:00:00.000Z" },
+      "item-b": { status: "UPDATED", executionStatus: "SUCCESS", consentExpiresAt: "2026-09-25T00:00:00.000Z" },
+    });
+    assert.equal(result.healthy, true, JSON.stringify(result.checks.filter((entry) => entry.status === "fail")));
+    assert.deepEqual(onlineCheck(result, "pluggy.items.fresh"), { status: "warning", summary: "1 Items completed partially but report transactions as updated",
+      details: { healthy: 1, partial: 1 }, remediation: undefined });
+    assert.deepEqual(onlineCheck(result, "pluggy.consents"), { status: "warning", summary: "1 Pluggy consent expires within 30 days",
+      details: { expiringSoon: 1 }, remediation: "Plan to renew the affected consent before it expires." });
+    assert.equal(onlineCheck(result, "pluggy.accounts.complete").status, "pass");
+  });
+
   it("reports a fresh install with no sync yet as healthy with warnings (B21)", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-doctor-test-"));
     temporaryDirectories.push(directory);
