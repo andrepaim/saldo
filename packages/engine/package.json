@@ -32,14 +32,15 @@
   },
   "dependencies": {
     "@saldo/core": "0.1.0",
-    "better-sqlite3": "^12.2.0",
     "commander": "^14.0.3",
     "zod": "^4.0.0"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12.0"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0"
+    "@modelcontextprotocol/client": "2.4.0",
+    "better-sqlite3": "^12.2.0",
+    "exceljs": "^4.4.0"
   }
 }

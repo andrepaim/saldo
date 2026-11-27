@@ -177,7 +177,7 @@ Read-only mode limits writes, not reads; use redaction for that
 ## Try it with invented data
 
 The demo ledger is an invented household with three institutions and six
-months of activity, May to mid-November 2026. It needs Node.js 22 or newer on
+months of activity, May to mid-November 2026. It needs Node.js 22.12 or newer on
 Linux, macOS or WSL, and no bank or Pluggy account.
 
 ```bash
