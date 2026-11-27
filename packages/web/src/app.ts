@@ -123,6 +123,13 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
       return reject(`state-changing requests must send the ${REQUEST_MARKER_HEADER} header`);
     }
   });
+  // Fastify routes, reads, parses and validates a request before its preHandler
+  // hooks run, so an error raised before this mark is the framework refusing
+  // the request. From here on one of our /api handlers is running, and an error
+  // that is not ours is a server failure whatever status it carries. Static
+  // files never get the mark: no code of ours runs there.
+  const handlerStarted = new WeakSet<object>();
+  app.addHook("preHandler", async (request) => { if (request.routeOptions.url?.startsWith("/api/")) handlerStarted.add(request); });
   app.addHook("onSend", async (request, reply, payload) => {
     if (request.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
     return payload;
@@ -262,14 +269,26 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
 
   app.setErrorHandler((error, request, reply) => {
     // Log the route pattern, never the URL: URLs carry search terms and IDs.
-    // Client errors keep only their code, because their messages can echo
-    // request values; server failures keep the full error for debugging.
-    const status = error instanceof SaldoError ? error.statusCode : error instanceof z.ZodError ? 400 : 500;
+    // Client errors keep only a code, because their messages can echo request
+    // values; server failures keep the full error for debugging.
+    // A 4xx raised before our handler started (a malformed body, a missing
+    // Content-Type, a failed If-Match on a static file) is a client error. Any
+    // other error that is not ours, such as a dependency's upstream 401 inside a
+    // handler, is a server failure.
+    const { statusCode: tagged, code: taggedCode } = error as { statusCode?: unknown; code?: unknown };
+    const refused = !handlerStarted.has(request) && typeof tagged === "number" && Number.isInteger(tagged) && tagged >= 400 && tagged < 500;
+    const status = error instanceof SaldoError ? error.statusCode : error instanceof z.ZodError ? 400 : refused ? tagged : 500;
     const where = { method: request.method, route: request.routeOptions.url ?? "unmatched", statusCode: status };
+    // Fastify's own codes are fixed names; any other refusal is logged by its status alone.
+    const refusalCode = typeof taggedCode === "string" && /^FST_ERR_[A-Z0-9_]+$/.test(taggedCode) ? taggedCode : `HTTP_${status}`;
     if (status >= 500) request.log.error({ ...where, err: error }, "Request failed");
-    else request.log.warn({ ...where, code: error instanceof SaldoError ? error.code : error instanceof Error ? error.name : "Error" }, "Request rejected");
+    else request.log.warn({ ...where, code: error instanceof SaldoError ? error.code : error instanceof z.ZodError ? error.name : refusalCode }, "Request rejected");
     if (error instanceof SaldoError) return reply.code(error.statusCode).send({ error: error.message, code: error.code, details: error.details });
-    return reply.code(status).send({ error: status === 400 ? "Invalid request" : error instanceof Error ? error.message : "Unexpected error" });
+    // A 416 must say how long the file is. The static plugin's error carries that
+    // header; no other header from a refusal is passed on.
+    const contentRange = (error as { headers?: Record<string, unknown> }).headers?.["Content-Range"];
+    if (refused && status === 416 && typeof contentRange === "string" && /^bytes \*\/\d+$/.test(contentRange)) reply.header("Content-Range", contentRange);
+    return reply.code(status).send({ error: status < 500 ? "Invalid request" : error instanceof Error ? error.message : "Unexpected error" });
   });
 
   if (options.frontend !== false && fs.existsSync(webConfig.frontendPath)) {
