@@ -10,6 +10,21 @@ async function createPlanLine(page: Page, body: Record<string, unknown>) {
   return (await response.json()).id as string;
 }
 
+// Every spec shares one database, so a cleanup that fails has to fail the test
+// rather than leak into later specs; when the body has already failed, its error
+// stays the one reported and the cleanup failure is only noted beside it, so
+// nothing here may throw: the response body read is guarded too, because it
+// rejects once the request context is gone.
+async function cleaningUp(page: Page, path: string, body: () => Promise<void>) {
+  let passed = false;
+  try { await body(); passed = true; } finally {
+    const response = await page.request.delete(path, { headers: MARK }).catch((error: Error) => error);
+    const problem = response instanceof Error ? response.message : response.ok() ? null : `HTTP ${response.status()} ${await response.text().catch(() => "(body unreadable)")}`;
+    if (problem && passed) throw new Error(`cleanup DELETE ${path} failed: ${problem}`);
+    if (problem) test.info().annotations.push({ type: "cleanup failed", description: `DELETE ${path}: ${problem}` });
+  }
+}
+
 test.describe("plan editor keeps every rule (B16)", () => {
   test("editing an item preserves its additional rules and its cadence", async ({ page }) => {
     const month = Number(currentMonth().slice(5));
@@ -18,7 +33,7 @@ test.describe("plan editor keeps every rule (B16)", () => {
       dueDay: 10, cadence: "annual", cadenceMonths: [month], budgetCategory: null, recurring: true,
       matchRules: [{ category: "Utilities" }, { description: "Invented Insurer" }, { category: "Housing", description: "Invented Broker" }],
     });
-    try {
+    await cleaningUp(page, `/api/plan/lines/${id}?propagation=future`, async () => {
       await page.goto("/#plan");
       await page.getByRole("button", { name: /Invented annual insurance/ }).click();
       await page.getByRole("button", { name: "Edit item" }).click();
@@ -32,9 +47,7 @@ test.describe("plan editor keeps every rule (B16)", () => {
       expect(line.matchRules).toEqual([{ category: "Utilities" }, { description: "Invented Insurer" }, { category: "Housing", description: "Invented Broker" }]);
       expect(line.cadence).toBe("annual");
       expect(line.cadenceMonths).toEqual([month]);
-    } finally {
-      await page.request.delete(`/api/plan/lines/${id}?propagation=future`, { headers: MARK });
-    }
+    });
   });
 
   test("the editor shows, edits and removes each rule", async ({ page }) => {
@@ -43,7 +56,7 @@ test.describe("plan editor keeps every rule (B16)", () => {
       dueDay: null, budgetCategory: null, recurring: true,
       matchRules: [{ category: "Utilities" }, { description: "Invented Supplier" }],
     });
-    try {
+    await cleaningUp(page, `/api/plan/lines/${id}?propagation=future`, async () => {
       await page.goto("/#plan");
       await page.getByRole("button", { name: /Invented two-rule item/ }).click();
       await page.getByRole("button", { name: "Edit item" }).click();
@@ -58,9 +71,7 @@ test.describe("plan editor keeps every rule (B16)", () => {
       const plan = await (await page.request.get(`/api/plan?month=${currentMonth()}`)).json();
       const line = [...plan.lines, ...(plan.namedItems ?? [])].find((item: { id: string }) => item.id === id);
       expect(line.matchRules).toEqual([{ description: "Another Invented Supplier" }, { category: "Housing" }]);
-    } finally {
-      await page.request.delete(`/api/plan/lines/${id}?propagation=future`, { headers: MARK });
-    }
+    });
   });
 });
 
@@ -69,7 +80,7 @@ test.describe("drawer fixes (B17, B18)", () => {
     const { id, description } = seeded.uncategorized;
     const excluded = await page.request.patch(`/api/transactions/${id}`, { headers: MARK, data: { excludeFromSpending: true } });
     expect(excluded.ok()).toBe(true);
-    try {
+    await cleaningUp(page, `/api/transactions/${id}/override`, async () => {
       await page.goto("/#activity");
       await page.getByPlaceholder("Search merchant, description, or category").fill(description);
       await page.locator("table tbody tr").first().click();
@@ -80,9 +91,7 @@ test.describe("drawer fixes (B17, B18)", () => {
       const after = await (await page.request.get(`/api/transactions/${id}`)).json();
       expect(after.category).toBe("Shopping");
       expect(after.excludeFromSpending).toBeTruthy();
-    } finally {
-      await page.request.delete(`/api/transactions/${id}/override`, { headers: MARK });
-    }
+    });
   });
 
   test("a transaction opened from Flexible spending offers the reset when it has an override", async ({ page }) => {
@@ -93,14 +102,12 @@ test.describe("drawer fixes (B17, B18)", () => {
     const target = found.rows.find((row: { description: string }) => row.description === description);
     const overridden = await page.request.patch(`/api/transactions/${target.id}`, { headers: MARK, data: { category: "Shopping" } });
     expect(overridden.ok()).toBe(true);
-    try {
+    await cleaningUp(page, `/api/transactions/${target.id}/override`, async () => {
       await page.reload();
       await page.locator(".explorer-table tbody tr").filter({ hasText: description }).first().click();
       await expect(page.locator(".drawer")).toBeVisible();
       await expect(page.getByRole("button", { name: "Reset to imported values" })).toBeVisible();
-    } finally {
-      await page.request.delete(`/api/transactions/${target.id}/override`, { headers: MARK });
-    }
+    });
   });
 });
 

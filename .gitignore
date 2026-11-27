@@ -18,3 +18,6 @@ __pycache__/
 *.tsbuildinfo
 packages/web/frontend/vite.config.js
 packages/web/frontend/vite.config.d.ts
+packages/web/frontend/playwright-report/
+packages/web/frontend/test-results/
+/coverage/

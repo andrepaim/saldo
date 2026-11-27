@@ -10,6 +10,7 @@ const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH
   ?? (fs.existsSync(SNAP_CHROMIUM) ? SNAP_CHROMIUM : undefined);
 
 const PORT = Number(process.env.SALDO_E2E_PORT ?? 4312);
+const CI = Boolean(process.env.CI);
 
 export default defineConfig({
   testDir: "./e2e",
@@ -17,9 +18,15 @@ export default defineConfig({
   // some of them write to it.
   workers: 1,
   fullyParallel: false,
-  outputDir: path.join(os.tmpdir(), "saldo-playwright-results"),
+  // On CI a failed run must leave something to download: the HTML report and
+  // the traces sit inside the workspace (ignored by git) where the workflow
+  // uploads them. Locally the per-test output stays out of the tree.
+  outputDir: CI ? "test-results" : path.join(os.tmpdir(), "saldo-playwright-results"),
+  reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
+  forbidOnly: CI,
   timeout: 30_000,
   use: {
+    trace: CI ? "retain-on-failure" : "off",
     baseURL: `http://127.0.0.1:${PORT}`,
     headless: true,
     launchOptions: executablePath ? { executablePath } : {},
