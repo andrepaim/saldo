@@ -5,6 +5,8 @@ import { FormattedText } from "./FormattedText";
 import type { AssistantAccount, ChatMessage, TurnErrorCode, TurnEvent } from "./host";
 
 const NOTICE_KEY = "saldo-chat-notice";
+// The version of the notice that was accepted. A change to what the notice means gets a new one, so it is shown again.
+const NOTICE_VERSION = "2";
 // The server resends history to the model on every turn, so only the most recent exchanges travel with a question.
 const HISTORY_MESSAGES = 12;
 const HISTORY_CHARS = 24_000;
@@ -86,7 +88,7 @@ function historyFor(entries: Entry[]): ChatMessage[] {
   return kept;
 }
 
-const readNotice = () => { try { return localStorage.getItem(NOTICE_KEY) === "accepted"; } catch { return false; } };
+const readNotice = () => { try { return localStorage.getItem(NOTICE_KEY) === NOTICE_VERSION; } catch { return false; } };
 
 export function ChatPage({ active, onSettings }: { active: boolean; onSettings: () => void }) {
   const [account, setAccount] = useState<AssistantAccount | null>(null);
@@ -183,7 +185,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     const index = entries.findIndex((item) => item.id === entry.id);
     void ask(entry.question, entries.slice(0, Math.max(0, index - 1)));
   };
-  const accept = () => { try { localStorage.setItem(NOTICE_KEY, "accepted"); } catch { /* the notice shows again next time */ } setAccepted(true); };
+  const accept = () => { try { localStorage.setItem(NOTICE_KEY, NOTICE_VERSION); } catch { /* the notice shows again next time */ } setAccepted(true); };
   const submit = (event: FormEvent) => { event.preventDefault(); void ask(draft); };
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void ask(draft); }
@@ -201,8 +203,9 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   if (!accepted) return <section className="card chat-gate chat-notice" aria-labelledby="chat-notice-title">
     <h2 id="chat-notice-title">Before your first question</h2>
     <ul>
-      <li>Your questions, and the figures Saldo needs to answer them, are sent to OpenAI under your own ChatGPT account.</li>
-      <li>Names and identifiers, such as people, account numbers and document numbers, are masked before anything leaves this computer.</li>
+      <li>What you type is sent to OpenAI exactly as you type it, under your own ChatGPT account, with the recent messages of this chat. Nothing you type is masked.</li>
+      <li>The assistant chooses which of Saldo's read-only lookups to use. The figures and transaction details they find are sent to OpenAI with names and identifiers, such as people, account numbers and document numbers, masked by an automatic filter. The filter can miss some.</li>
+      <li>If you ask about a name, OpenAI can learn whether any of your transactions match it, even though the name is masked in what Saldo sends back.</li>
       <li>The assistant can only read. It cannot change anything in Saldo or at your bank.</li>
       <li>Chats are not saved. Quitting Saldo or starting a new chat clears them.</li>
       <li>Answers can be wrong. Check important figures in the other pages.</li>

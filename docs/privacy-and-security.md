@@ -21,9 +21,9 @@ allow. Redaction rules are in
   [the classification design](../packages/engine/docs/ai-classification.md#jev-category-provider).
 - **Your agent's model.** Whatever a `saldo` command or MCP tool returns goes
   to the agent you connected, and from there to its model provider.
-- **OpenAI, only if you use the desktop app's chat.** Your questions and the
-  redacted results of read tools go to OpenAI under your own ChatGPT account
-  ([below](#the-desktop-app)).
+- **OpenAI, only if you use the desktop app's chat.** Your questions, exactly
+  as typed, and the redacted results of read tools go to OpenAI under your own
+  ChatGPT account ([below](#the-desktop-app)).
 
 Nothing else is uploaded. The dashboard and its API listen on `127.0.0.1` by
 default.
@@ -192,7 +192,10 @@ messages are not redacted. Tool results are, with the same rules as the MCP
 server ([agents.md](agents.md#redacted-output)), with raw provider payloads
 removed, paths replaced and each result cut at 24,000 characters. Amounts,
 dates, categories and account names are sent, and the name detection is
-heuristic. Requests ask OpenAI not to store the response; beyond that, OpenAI's
+heuristic. The model chooses which read tools to call and with which
+arguments; a search runs locally, but its result tells OpenAI whether matching
+transactions exist, so a search for a name reveals whether the name appears in
+the ledger even when the result masks it. Requests ask OpenAI not to store the response; beyond that, OpenAI's
 terms and your account's settings apply, not Saldo's. Signing in and listing
 models also contact OpenAI's servers.
 
@@ -201,8 +204,15 @@ tool. Text in transaction descriptions can still try to steer the model, and
 the standing instructions tell it to treat that text as data; what it can do
 as a result is limited to reading the same redacted ledger and answering.
 Conversations are not saved by Saldo: they are kept in memory while the app
-runs, survive a visit to another page and are cleared by **New chat** or by
-quitting the app.
+runs, survive a visit to another page and are cleared by **New chat**, by
+quitting the app, and whenever the ChatGPT account disconnects or changes, so
+one account's conversation is never sent under another's sign-in.
+
+Before the first question the chat shows a notice that says the same in short:
+what you type goes as typed, looked-up figures go through an automatic filter
+that can miss things, and a search for a name can reveal whether it is in your
+records. The acceptance is stored with the notice's version, so a change in
+what the notice says asks again.
 
 ### What the app does not protect against
 

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { connectedAccount, mockDesktopHost, signedOut, sse, streamingTurns } from "./desktop-host";
 
-const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "accepted"));
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "2"));
 const ask = async (page: Page, question: string) => {
   await page.getByLabel("Your question").fill(question);
   await page.getByLabel("Your question").press("Enter");
@@ -23,8 +23,12 @@ test.describe("desktop chat", () => {
     await mockDesktopHost(page, { account: connectedAccount() });
     await page.goto("/#chat");
     await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();
-    await expect(page.getByText("are sent to OpenAI under your own ChatGPT account")).toBeVisible();
-    await expect(page.getByText("Names and identifiers, such as people, account numbers and document numbers, are masked")).toBeVisible();
+    const notice = page.locator(".chat-notice");
+    await expect(notice).toContainText("What you type is sent to OpenAI exactly as you type it, under your own ChatGPT account, with the recent messages of this chat. Nothing you type is masked.");
+    await expect(notice).toContainText("The assistant chooses which of Saldo's read-only lookups to use.");
+    await expect(notice).toContainText("names and identifiers, such as people, account numbers and document numbers, masked by an automatic filter. The filter can miss some.");
+    await expect(notice).toContainText("If you ask about a name, OpenAI can learn whether any of your transactions match it, even though the name is masked in what Saldo sends back.");
+    await expect(notice).not.toContainText("before anything leaves this computer");
     await expect(page.getByText("The assistant can only read.")).toBeVisible();
     await expect(page.getByLabel("Your question")).toHaveCount(0);
     await page.getByRole("button", { name: "I understand, start chatting" }).click();
@@ -32,6 +36,18 @@ test.describe("desktop chat", () => {
     await page.reload();
     await expect(page.getByLabel("Your question")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Before your first question" })).toHaveCount(0);
+  });
+
+  test("shows the notice again to someone who accepted an earlier version of it", async ({ page }) => {
+    await mockDesktopHost(page, { account: connectedAccount() });
+    await page.goto("/#settings");
+    await page.evaluate(() => localStorage.setItem("saldo-chat-notice", "accepted"));
+    await page.goto("/#chat");
+    await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();
+    await expect(page.getByLabel("Your question")).toHaveCount(0);
+    await page.getByRole("button", { name: "I understand, start chatting" }).click();
+    await page.reload();
+    await expect(page.getByLabel("Your question")).toBeVisible();
   });
 
   test("streams an answer with quiet tool activity, then sends it back as history", async ({ page }) => {

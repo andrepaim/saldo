@@ -203,14 +203,22 @@ ChatGPT's own settings.
 Chat shows a notice and waits for you to click **I understand, start
 chatting**. It says:
 
-- Your questions, and the figures Saldo needs to answer them, are sent to
-  OpenAI under your own ChatGPT account.
-- Names and identifiers, such as people, account numbers and document numbers,
-  are masked before anything leaves this computer.
+- What you type is sent to OpenAI exactly as you type it, under your own
+  ChatGPT account, with the recent messages of this chat. Nothing you type is
+  masked.
+- The assistant chooses which of Saldo's read-only lookups to use. The figures
+  and transaction details they find are sent to OpenAI with names and
+  identifiers, such as people, account numbers and document numbers, masked by
+  an automatic filter. The filter can miss some.
+- If you ask about a name, OpenAI can learn whether any of your transactions
+  match it, even though the name is masked in what Saldo sends back.
 - The assistant can only read. It cannot change anything in Saldo or at your
   bank.
 - Chats are not saved. Quitting Saldo or starting a new chat clears them.
 - Answers can be wrong. Check important figures in the other pages.
+
+Saldo remembers that you accepted it. If the notice later changes in meaning,
+it is shown again, once, before your next question.
 
 ### What is sent to OpenAI, and what is masked
 
@@ -226,6 +234,12 @@ Each question sends OpenAI, from your computer:
 - **What the tools return** when the assistant asks for figures: the same data
   the read tools of [Saldo's MCP server](agents.md#mcp-server) return, for
   the period it asked about. Each result is cut at 24,000 characters.
+
+The assistant, not you, decides which tools to call and with what: a period, a
+category, or words to search for. A search runs on your computer, but what it
+finds tells OpenAI whether matching transactions exist, so searching for a
+name shows whether that name is in your records even when it is masked in the
+result.
 
 Everything a tool returns goes through [redaction](agents.md#redacted-output)
 first. It masks:
