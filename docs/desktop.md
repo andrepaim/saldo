@@ -19,7 +19,7 @@ your bank.
 
 The installer is a per-user, one-click Windows installer. It has no pages to
 click through and never asks for an administrator password: it installs for
-your Windows account only, under `%LOCALAPPDATA%\Programs`, adds a **Saldo**
+your Windows account only, in `%LOCALAPPDATA%\Programs\Saldo`, adds a **Saldo**
 shortcut to the Start menu (none on the desktop) and starts Saldo when it
 finishes. The file is named `Saldo-Setup-<version>-x64.exe`.
 
@@ -566,12 +566,16 @@ notifications and the taskbar group under it. The output is in
   architectures are refused.
 
 The installer is NSIS, one click and per user: no administrator prompt, no
-choice of folder, installed under `%LOCALAPPDATA%\Programs`, with a Start menu
-shortcut. It is not code-signed, which is why Windows shows its warning. The
-uninstaller removes the program, the shortcut and the start-at-login entry
-(`packages/desktop/build/installer.nsh` deletes the value under the user's
-`Run` key, except during an update, so an update keeps it). It leaves the
-ledger in `.saldo` and the settings and secrets in `AppData\Roaming\Saldo`
+choice of folder, installed in `%LOCALAPPDATA%\Programs\Saldo`, with a Start
+menu shortcut. electron-builder names that folder after the `name` in the
+staged `package.json`, not after the product name, so
+`packages/desktop/scripts/stage.mjs` writes `"name": "Saldo"` there; the app ID
+(`app.saldo.desktop`) and the settings folder (`main.ts` sets `%APPDATA%\Saldo`
+itself) do not depend on it. It is not code-signed, which is why Windows shows
+its warning. The uninstaller removes the program, the shortcut and the
+start-at-login entry (`packages/desktop/build/installer.nsh` deletes the value
+under the user's `Run` key, except during an update, so an update keeps it). It
+leaves the ledger in `.saldo` and the settings and secrets in `AppData\Roaming\Saldo`
 (`deleteAppDataOnUninstall` is off).
 
 CI builds the installer on a Windows runner for every pull request and for

@@ -306,7 +306,7 @@ jobs:
           compression-level: 0
 
       # The installer as a user runs it, silently: it installs for the current
-      # user under %LOCALAPPDATA%\Programs, the installed Saldo.exe passes the
+      # user in %LOCALAPPDATA%\Programs\Saldo, the installed Saldo.exe passes the
       # self-test, and the uninstaller removes the program, the Start menu
       # shortcut and the start-at-login value while keeping the data folders.
       # The self-test keeps its own data in a temporary folder, so what can be

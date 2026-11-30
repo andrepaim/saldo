@@ -30,7 +30,8 @@ win:
   requestedExecutionLevel: asInvoker
 nsis:
   artifactName: Saldo-Setup-${version}-${arch}.exe
-  # One click, per user, under %LOCALAPPDATA%\Programs: no questions and no administrator prompt.
+  # One click, per user, in %LOCALAPPDATA%\Programs\Saldo: no questions and no administrator prompt. The folder is named
+  # after the staged package.json's name (scripts/stage.mjs), not productName.
   oneClick: true
   perMachine: false
   createStartMenuShortcut: true

@@ -125,7 +125,10 @@ export function stage({ platform = process.platform, arch = process.arch } = {})
     if (WORKSPACE_FILES[key]) {
       const manifest = readJson(path.join(source, "package.json"));
       // The desktop manifest becomes the app's: electron-builder reads the product's name, version and author here.
-      const extra = key === "packages/desktop" ? { name: "saldo", productName: "Saldo", author: "Saldo contributors", exports: undefined } : {};
+      // A one-click per-user installer names its folder (%LOCALAPPDATA%\Programs\<name>) after `name`, not the
+      // product name, so it is "Saldo" too. Electron names the app after productName, and main.ts sets the name and
+      // the userData folder itself, so neither depends on `name`.
+      const extra = key === "packages/desktop" ? { name: "Saldo", productName: "Saldo", author: "Saldo contributors", exports: undefined } : {};
       fs.mkdirSync(destination, { recursive: true });
       fs.writeFileSync(path.join(destination, "package.json"), `${JSON.stringify(workspaceManifest(manifest, extra), null, 2)}\n`);
       for (const part of WORKSPACE_FILES[key]) fs.cpSync(path.join(source, part), path.join(destination, part), { recursive: true, filter: (file) => !BUILD_ONLY.test(file) });

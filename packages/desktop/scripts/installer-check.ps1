@@ -7,7 +7,8 @@
 # Without -Installer it takes the one scripts/dist.mjs left in packages/desktop/out.
 #
 # The paths and names below follow electron-builder.yml (one click, per user, appId app.saldo.desktop, shortcut
-# "Saldo", uninstall display name "Saldo") and main.ts (userData %APPDATA%\Saldo, ledger %USERPROFILE%\.saldo).
+# "Saldo", uninstall display name "Saldo"), scripts/stage.mjs (the staged manifest's name "Saldo", which names the
+# program folder %LOCALAPPDATA%\Programs\Saldo) and main.ts (userData %APPDATA%\Saldo, ledger %USERPROFILE%\.saldo).
 param([string] $Installer = '')
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,7 @@ $AppId = 'app.saldo.desktop'
 $UninstallKeys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $Programs = Join-Path $env:LOCALAPPDATA 'Programs'
+$ProgramFolder = 'Saldo'
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Saldo.lnk'
 $DataFolders = @((Join-Path $env:APPDATA 'Saldo'), (Join-Path $env:USERPROFILE '.saldo'))
 
@@ -76,7 +78,10 @@ if (-not $uninstaller) { Fail "cannot read the uninstaller's path from '$($entry
 $programDir = Split-Path -Parent $uninstaller
 $exe = Join-Path $programDir 'Saldo.exe'
 Step "installed in $programDir"
-if (-not $programDir.StartsWith("$Programs\", [StringComparison]::OrdinalIgnoreCase)) { Fail "installed in $programDir, not under $Programs" }
+if (-not $programDir.Equals((Join-Path $Programs $ProgramFolder), [StringComparison]::OrdinalIgnoreCase)) { Fail "installed in $programDir, not in $(Join-Path $Programs $ProgramFolder)" }
+# Paths compare without case on Windows, so the folder's own name, as listed, is what shows whether a user sees "Saldo".
+$listed = @(Get-ChildItem -LiteralPath $Programs -Directory | Where-Object { $_.Name -ieq $ProgramFolder } | ForEach-Object { $_.Name })
+if ($listed.Count -ne 1 -or $listed[0] -cne $ProgramFolder) { Fail "the program folder is listed as '$($listed -join "', '")', not '$ProgramFolder'" }
 foreach ($file in @($exe, $uninstaller, $Shortcut)) { if (-not (Test-Path -LiteralPath $file)) { Fail "the install left no $file" } }
 # A silent one-click install does not start the app (it would run on this machine's real profile).
 $running = Get-Process -Name 'Saldo' -ErrorAction SilentlyContinue
