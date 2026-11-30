@@ -387,7 +387,7 @@ describe("ChatGPT session: a conversation bound to its account", () => {
   /** A session that switches to the account `connectAs` names the only way one can: Disconnect, then Connect. */
   function accounts(other?: (request: Recorded) => Response | Promise<Response>) {
     let who = "a";
-    const flow = signIn({ verify: async () => ({ subject: `subject-${who}`, email: `${who}@example.test` }), other });
+    const flow = signIn({ verify: async () => ({ subject: `subject-${who}`, email: who === "a" ? "someone@example.test" : "user@example.com" }), other });
     const connectAs = async (name: string) => {
       who = name;
       if ((await flow.session.account()).canDisconnect) await flow.session.disconnect();
@@ -407,7 +407,7 @@ describe("ChatGPT session: a conversation bound to its account", () => {
     await assert.rejects(session.accessToken({ connectionId: "some-other-connection" }), changed);
     const second = await connectAs("b");
     assert.notEqual(second, first);
-    assert.equal((await session.account()).label, "b@example.test");
+    assert.equal((await session.account()).label, "user@example.com");
     await assert.rejects(session.accessToken({ connectionId: first }), changed);
     await assert.rejects(session.accessToken({ connectionId: first, rejected: "secret-access" }), changed, "nor by forcing a refresh");
     assert.equal(await session.accessToken({ connectionId: second }), "secret-access");
@@ -424,7 +424,7 @@ describe("ChatGPT session: a conversation bound to its account", () => {
     const provider = createResponsesClient({ session: flow.session, fetchImpl: flow.network.fetchImpl });
     await assert.rejects((async () => { for await (const _event of provider.stream({ model: "model-a" }, new AbortController().signal, { connectionId: first })) { /* none */ } })(), changed);
     assert.equal(responses, 1, "no second request under the other account");
-    assert.equal((await flow.session.account()).label, "b@example.test");
+    assert.equal((await flow.session.account()).label, "user@example.com");
   });
 
   it("ends a turn with one error, sending nothing more, when the account changes between two tool rounds", async () => {
