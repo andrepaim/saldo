@@ -67,6 +67,23 @@ describe("tool bridge", () => {
     assert.ok(!/payment_data_json|raw_json/.test((await bridge.run(call("transaction_show", { id: "t-pix" }))).output));
   });
 
+  it("matches a search by name against the unmasked descriptions, and masks the name in what it returns", async () => {
+    // Accepted on purpose: the filter runs on the original text, so a search confirms whether matching transactions
+    // exist and returns their amounts. That is how "how much did I pay Zorbina?" gets an answer. The name comes from the
+    // question the user typed, which goes to the model as typed anyway, and the model has no way to send what it learns
+    // anywhere but back to its own provider. What the result shows is still redacted.
+    const bridge = createToolBridge(all, ledger.context());
+    const found = await bridge.run(call("transaction_search", { from: "2026-08-01", to: "2026-08-31", search: "Zorbina" }));
+    assert.equal(found.ok, true, found.output);
+    const result = JSON.parse(found.output) as { total: number; rows: Array<{ id: string; amount: number; description: string }> };
+    assert.equal(result.total, 1);
+    assert.deepEqual(result.rows.map((row) => [row.id, row.amount]), [["t-pix", 150]]);
+    assert.deepEqual(leaks(found.output), [], found.output);
+    assert.match(result.rows[0].description, /\[(?:COUNTERPARTY|PERSON)\]/);
+    const none = JSON.parse((await bridge.run(call("transaction_search", { from: "2026-08-01", to: "2026-08-31", search: "Nobody Invented" }))).output) as { total: number };
+    assert.equal(none.total, 0);
+  });
+
   it("returns readable errors for bad arguments, unknown tools and Saldo errors", async () => {
     const bridge = createToolBridge(all, ledger.context());
     const dates = await bridge.run(call("overview", { from: "October" }));
