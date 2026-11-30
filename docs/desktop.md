@@ -439,7 +439,10 @@ window's session makes to the backend's exact origin and to nothing else
 (`attachTokenHeader`). The page's own script never holds it. With `apiToken` set
 (at least 16 characters), `createApp` answers `401` to any `/api` request
 without it, before a handler runs, comparing SHA-256 digests with
-`timingSafeEqual`. A path that matches no route is also refused. The existing
+`timingSafeEqual`. A path that matches no route is also refused, and so is one
+the router refuses before any hook runs (a path it cannot decode, or a
+parameter longer than 100 characters): those go through the same checks, and
+with the token they get `400` or `414` with `no-store`. The existing
 Host, Origin and `X-Saldo-Request` checks stay. Static files need no token and
 hold no data. See [privacy-and-security.md](privacy-and-security.md#the-desktop-app).
 

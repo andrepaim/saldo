@@ -86,6 +86,28 @@ describe("per-launch API token", () => {
     assert.equal((await app.inject({ method: "GET", url: "/%61pi/transactions/txn" })).statusCode, 401);
   });
 
+  it("answers a path the router refuses, malformed or overlong, through the same checks", async () => {
+    const refusals: Record<string, number> = { "/api/transactions/%E0%A4%A": 400, "/api/cards/%zz": 400, "/%61pi/cards/%zz": 400, [`/api/transactions/${"x".repeat(300)}`]: 414 };
+    for (const [url, status] of Object.entries(refusals)) {
+      for (const method of ["GET", "POST"] as const) {
+        const missing = await app.inject({ method, url, headers: marker });
+        assert.deepEqual([missing.statusCode, missing.body, missing.headers["cache-control"]], [401, '{"error":"Unauthorized"}', "no-store"], `${method} ${url}`);
+        const wrong = await app.inject({ method, url, headers: { ...marker, "x-saldo-token": `${INVENTED_TOKEN}x` } });
+        assert.equal(wrong.statusCode, 401, `${method} ${url}`);
+      }
+      const refused = await app.inject({ method: "GET", url, headers: token });
+      // The path is not echoed back.
+      assert.deepEqual([refused.statusCode, refused.body, refused.headers["cache-control"]], [status, '{"error":"Invalid request"}', "no-store"], url);
+      // The other checks still come first.
+      assert.equal((await app.inject({ method: "GET", url, headers: { ...token, host: "rebind.invalid" } })).statusCode, 403, url);
+      assert.equal((await app.inject({ method: "POST", url, headers: token })).statusCode, 403, url);
+    }
+    // Outside the API no token is asked for, and nothing of the path comes back either.
+    const page = await app.inject({ method: "GET", url: "/%E0%A4%A" });
+    assert.deepEqual([page.statusCode, page.body], [400, '{"error":"Invalid request"}']);
+    assert.notEqual(page.headers["cache-control"], "no-store");
+  });
+
   it("marks every API response no-store however its path is spelled, and leaves the dashboard's files alone", async () => {
     for (const url of ["/api/health", "/%61pi/health", "/%61pi/transactions/txn", "/api%2Fhealth", "/API/health"]) {
       for (const headers of [token, {}]) {

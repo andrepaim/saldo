@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import Fastify, { LogController } from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest, LogController } from "fastify";
 import fastifyStatic from "@fastify/static";
 import { z } from "zod";
 import { config } from "@saldo/core/config";
@@ -79,7 +79,8 @@ function hostnameOf(value: string, kind: "host" | "origin"): string | undefined 
 function isApiRequest(request: { url: string; routeOptions: { url?: string } }) {
   if (request.routeOptions.url?.startsWith("/api/")) return true;
   let target = request.url.split("?")[0];
-  try { target = decodeURIComponent(target); } catch { /* keep the raw path */ }
+  // A path that does not decode as a whole, such as `/%61pi/x/%zz`, is decoded escape by escape: enough to read its start.
+  try { target = decodeURIComponent(target); } catch { target = target.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))); }
   return /^[/\\]+api(?:[/\\;]|$)/i.test(target);
 }
 
@@ -108,7 +109,11 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
   const db = options.db ?? openEngineDatabase(databasePath);
   // Per-request logging would write every URL, with search terms and IDs, to
   // stdout (L6). Only failures are logged, by the error handler below.
-  const app = Fastify({ logger: ownedDatabase, logController: new LogController({ disableRequestLogging: true }), bodyLimit: 15 * 1024 * 1024 });
+  const app = Fastify({ logger: ownedDatabase, logController: new LogController({ disableRequestLogging: true }), bodyLimit: 15 * 1024 * 1024,
+    // The router answers a path it cannot decode (400) or with an overlong parameter (414) before any hook runs. Those go
+    // through the same checks as every other request, so the token, the Host and Origin rules and no-store hold for them
+    // too, and the answer does not echo the path.
+    frameworkErrors: (error, request, reply) => void refuseUnroutable(error, request, reply) });
   const hostnames = allowedHostnames(options.allowedHosts ?? [webConfig.host]);
   const apiToken = options.host?.apiToken;
   if (apiToken !== undefined && apiToken.length < 16) throw new Error("The API token must be at least 16 characters long");
@@ -131,7 +136,7 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
   // The Host and Origin checks cover static files too. They hold nothing
   // private, but a dashboard loaded under a foreign name could not use the API
   // anyway, and one rule for every path leaves nothing to forget.
-  app.addHook("onRequest", async (request, reply) => {
+  const guard = async (request: FastifyRequest, reply: FastifyReply) => {
     const reject = (reason: string) => {
       request.log.warn({ method: request.method, reason }, "Rejected request");
       return reply.code(403).send({ error: `Forbidden: ${reason}`, code: "FORBIDDEN" });
@@ -152,7 +157,16 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     if (MUTATING_METHODS.has(request.method) && request.headers[REQUEST_MARKER_HEADER] !== "1") {
       return reject(`state-changing requests must send the ${REQUEST_MARKER_HEADER} header`);
     }
-  });
+  };
+  app.addHook("onRequest", guard);
+  async function refuseUnroutable(error: Error & { code?: string; statusCode?: number }, request: FastifyRequest, reply: FastifyReply) {
+    if (isApiRequest(request)) reply.header("Cache-Control", "no-store");
+    await guard(request, reply);
+    if (reply.sent) return;
+    const status = error.statusCode === 414 ? 414 : 400;
+    request.log.warn({ method: request.method, route: "unmatched", statusCode: status, code: error.code }, "Request rejected");
+    return reply.code(status).send({ error: "Invalid request" });
+  }
   // Fastify routes, reads, parses and validates a request before its preHandler
   // hooks run, so an error raised before this mark is the framework refusing
   // the request. From here on one of our /api handlers is running, and an error
