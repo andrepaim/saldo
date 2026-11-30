@@ -4,7 +4,8 @@ import type { ChatGptSession } from "./session.js";
 
 /** Sends one Responses request and streams its events. The turn loop talks only to this. */
 export interface ResponsesProvider {
-  stream(body: unknown, signal: AbortSignal): AsyncGenerator<StreamEvent>;
+  /** With `connectionId`, every token it sends is that connection's (see ChatGptSession.accessToken). */
+  stream(body: unknown, signal: AbortSignal, options?: { connectionId?: string }): AsyncGenerator<StreamEvent>;
 }
 
 const REQUEST_TIMEOUT = 5 * 60_000;
@@ -15,12 +16,13 @@ export function createResponsesClient(options: { session: Pick<ChatGptSession, "
   const fetchImpl = options.fetchImpl ?? fetch;
   const cancelled = () => new AssistantError("cancelled");
   return {
-    async *stream(body, signal) {
+    async *stream(body, signal, bound = {}) {
       const payload = JSON.stringify(body);
       let rejected: string | undefined;
       for (let attempt = 0; ; attempt++) {
         if (signal.aborted) throw cancelled();
-        const token = await options.session.accessToken(rejected ? { rejected } : {});
+        // Each attempt fetches its token, so a retry after a refresh is checked against the expected account too.
+        const token = await options.session.accessToken({ ...(rejected ? { rejected } : {}), ...(bound.connectionId === undefined ? {} : { connectionId: bound.connectionId }) });
         if (signal.aborted) throw cancelled();
         let response: Response;
         try {

@@ -48,6 +48,8 @@ export interface TurnOptions {
   replay?: ReplayMode;
   placement?: ToolPlacement;
   maxToolRounds?: number;
+  /** The connection the conversation belongs to; every request of the turn is sent under it or not at all. */
+  connectionId?: string;
   onRound?: (report: RoundReport) => void;
 }
 
@@ -82,7 +84,7 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
         tools: tools.tools, placement: options.placement, replay });
       const output: OutputItem[] = [], calls: FunctionCall[] = [];
       let completed: OutputItem[] | null = null, separated = false;
-      for await (const event of provider.stream(body, signal)) {
+      for await (const event of provider.stream(body, signal, options.connectionId === undefined ? {} : { connectionId: options.connectionId })) {
         if (signal.aborted) throw cancelled();
         if (event.type === "text") {
           // Text from a later request continues the answer as a new paragraph.

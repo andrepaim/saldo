@@ -2,7 +2,7 @@ import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
 import type { SecretStore } from "@saldo/core/secrets";
 import { createResponsesClient } from "./chatgpt/client.js";
 import { createChatGptSession } from "./chatgpt/session.js";
-import { errorEvent } from "./errors.js";
+import { ACCOUNT_CHANGED, AssistantError, errorEvent } from "./errors.js";
 import { buildInstructions } from "./instructions.js";
 import { createToolBridge, ledgerCurrency } from "./tools.js";
 import { runTurn } from "./turn.js";
@@ -35,16 +35,23 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
   // One turn at a time; disconnecting stops it.
   let active: AbortController | null = null;
 
-  async function* turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal }): AsyncGenerator<TurnEvent> {
+  async function* turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string }): AsyncGenerator<TurnEvent> {
     if (active) { yield { type: "error", code: "rejected", message: "Another answer is still in progress. Wait for it to finish or stop it first." }; return; }
     const controller = active = new AbortController(), signal = AbortSignal.any([input.signal, controller.signal]);
     try {
       let model: string, instructions: string;
+      const { connectionId } = input;
       try {
+        if (connectionId !== undefined) {
+          const account = await session.account();
+          // The conversation belongs to the account it was started with; nothing of it may go out under another.
+          if (!account.connected) throw new AssistantError("not_connected");
+          if (account.connectionId !== connectionId) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
+        }
         model = await session.model();
         instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context) });
       } catch (error) { yield errorEvent(error, signal); return; }
-      yield* runTurn({ provider, tools, model, instructions, history: Array.isArray(input.history) ? input.history : [], question: String(input.question ?? ""), signal });
+      yield* runTurn({ provider, tools, model, instructions, history: Array.isArray(input.history) ? input.history : [], question: String(input.question ?? ""), signal, ...(connectionId === undefined ? {} : { connectionId }) });
     } finally {
       if (active === controller) active = null;
     }

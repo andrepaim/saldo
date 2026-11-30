@@ -8,7 +8,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import type { SecretStore } from "@saldo/core/secrets";
-import { AssistantError } from "../errors.js";
+import { ACCOUNT_CHANGED, AssistantError } from "../errors.js";
 import type { AssistantAccount } from "../types.js";
 import {
   AUTH_ORIGIN, authorizationUrl, CALLBACK_PATH, DISCOVERY_URL, JWKS_URL, loopbackRedirect, MODELS_URL, oauthErrorCode, parseCallback, parseModels,
@@ -57,8 +57,9 @@ export interface ChatGptSession {
   selectModel(id: string): Promise<AssistantAccount>;
   refreshModels(): Promise<AssistantAccount>;
   /** A usable access token, refreshed first when it is about to expire. `rejected` is a token the server just
-   * refused: a different current token is returned as it is, otherwise one refresh is forced. */
-  accessToken(options?: { rejected?: string }): Promise<string>;
+   * refused: a different current token is returned as it is, otherwise one refresh is forced. With `connectionId` the
+   * token is only ever one of that connection's: any other signed-in account, before or after a refresh, is refused. */
+  accessToken(options?: { rejected?: string; connectionId?: string }): Promise<string>;
   /** The selected model's ID; loads the list once when none is selected yet. */
   model(): Promise<string>;
 }
@@ -298,13 +299,25 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
     return new AssistantError("not_connected", MESSAGES.expired);
   }
 
-  async function accessToken(input: { rejected?: string } = {}): Promise<string> {
-    const account = await load();
-    if (!hasPlan(account)) throw new AssistantError("not_connected");
+  async function currentToken(account: StoredAccount, rejected: string | undefined): Promise<string> {
     if (refreshing) return refreshing;
     const current = account.accessToken as string;
-    if (input.rejected ? input.rejected !== current : (account.expiresAt ?? 0) - REFRESH_MARGIN > now()) return current;
+    if (rejected ? rejected !== current : (account.expiresAt ?? 0) - REFRESH_MARGIN > now()) return current;
     return refreshing ??= refresh(account).finally(() => { refreshing = null; });
+  }
+
+  async function accessToken(input: { rejected?: string; connectionId?: string } = {}): Promise<string> {
+    const account = await load();
+    if (!hasPlan(account)) throw new AssistantError("not_connected");
+    const expected = input.connectionId;
+    // `data` is whatever account is signed in now; a sign-in or Disconnect replaces it while a refresh is under way.
+    const changed = () => expected !== undefined && data?.connectionId !== expected;
+    if (changed()) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
+    let token: string;
+    try { token = await currentToken(account, input.rejected); } catch (error) { throw changed() ? new AssistantError("not_connected", ACCOUNT_CHANGED) : error; }
+    // Nothing is awaited between this check and the return, so the token is the expected account's.
+    if (changed()) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
+    return token;
   }
 
   async function loadModels(): Promise<void> {

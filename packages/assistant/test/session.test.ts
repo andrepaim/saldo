@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import net, { type AddressInfo } from "node:net";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, describe, it } from "node:test";
 import { memorySecretStore, type SecretStore } from "@saldo/core/secrets";
 import { createResponsesClient } from "../src/chatgpt/client.js";
 import { createChatGptSession, type IdTokenVerifier } from "../src/chatgpt/session.js";
 import { AssistantError } from "../src/errors.js";
-import { connectedAccount, connectedStore, recordingFetch, TOKEN } from "./helpers.js";
+import { z } from "zod";
+import { defineCapability } from "@saldo/core/mcp/registry";
+import { ACCOUNT_CHANGED } from "../src/errors.js";
+import { createToolBridge } from "../src/tools.js";
+import { runTurn } from "../src/turn.js";
+import type { TurnEvent } from "../src/types.js";
+import { answer, callItem, connectedAccount, connectedStore, inventedLedger, type Recorded, recordingFetch, RESPONSES, sseResponse, TOKEN, toolRequest } from "./helpers.js";
 
 const at = new Date("2026-11-28T12:00:00.000Z");
 const PLAN = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
@@ -19,13 +28,14 @@ async function settle(session: { account(): Promise<{ busy: boolean }> }) {
 const CALLBACK = "/auth/callback";
 const stored = async (secrets: SecretStore) => JSON.parse((await secrets.get("chatgpt")) ?? "null");
 
-function signIn(options: { scope?: string | null; verify?: IdTokenVerifier; secrets?: SecretStore; timeoutMs?: number; tokenStatus?: number } = {}) {
+function signIn(options: { scope?: string | null; verify?: IdTokenVerifier; secrets?: SecretStore; timeoutMs?: number; tokenStatus?: number; other?: (request: Recorded) => Response | Promise<Response> } = {}) {
   let opened: URL | null = null;
   const verified: Array<{ clientId: string; nonce: string }> = [];
   const secrets = options.secrets ?? memorySecretStore();
   const network = recordingFetch((request) => {
     if (request.url === TOKEN) return options.tokenStatus ? Response.json({ error: "invalid_grant" }, { status: options.tokenStatus }) : Response.json(tokens(options.scope));
     if (request.url.endsWith("/v1/models")) return Response.json(MODELS);
+    if (options.other) return options.other(request);
     throw new Error(`unexpected request to ${request.url}`);
   });
   const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, signInTimeoutMs: options.timeoutMs,
@@ -369,6 +379,102 @@ describe("ChatGPT session: disconnect", () => {
     const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: (async () => { throw new TypeError("fetch failed"); }) as typeof fetch, now: () => at, openExternal: async () => undefined });
     assert.equal((await session.disconnect()).connected, false);
     assert.equal((await stored(secrets)).refreshToken, undefined);
+  });
+});
+
+describe("ChatGPT session: a conversation bound to its account", () => {
+  const changed = (error: unknown) => error instanceof AssistantError && error.code === "not_connected" && error.message === ACCOUNT_CHANGED;
+  /** A session that switches to the account `connectAs` names the only way one can: Disconnect, then Connect. */
+  function accounts(other?: (request: Recorded) => Response | Promise<Response>) {
+    let who = "a";
+    const flow = signIn({ verify: async () => ({ subject: `subject-${who}`, email: `${who}@example.test` }), other });
+    const connectAs = async (name: string) => {
+      who = name;
+      if ((await flow.session.account()).canDisconnect) await flow.session.disconnect();
+      await flow.session.connect();
+      await flow.callback({ code: `code-${name}`, client_id: `oaiapp_${name}` });
+      await settle(flow.session);
+      return (await flow.session.account()).connectionId as string;
+    };
+    return { ...flow, connectAs };
+  }
+
+  it("hands out a token only for the connection asked for, and none once another account has signed in", async () => {
+    const { session, connectAs } = accounts();
+    const first = await connectAs("a");
+    assert.equal(await session.accessToken({ connectionId: first }), "secret-access");
+    assert.equal(await session.accessToken(), "secret-access", "without one, any signed-in account's");
+    await assert.rejects(session.accessToken({ connectionId: "some-other-connection" }), changed);
+    const second = await connectAs("b");
+    assert.notEqual(second, first);
+    assert.equal((await session.account()).label, "b@example.test");
+    await assert.rejects(session.accessToken({ connectionId: first }), changed);
+    await assert.rejects(session.accessToken({ connectionId: first, rejected: "secret-access" }), changed, "nor by forcing a refresh");
+    assert.equal(await session.accessToken({ connectionId: second }), "secret-access");
+  });
+
+  it("refuses the retry after a refused token when another account signed in meanwhile", async () => {
+    let responses = 0;
+    const flow = accounts((request) => {
+      if (request.url !== RESPONSES) throw new Error(`unexpected request to ${request.url}`);
+      responses++;
+      return flow.connectAs("b").then(() => new Response("", { status: 401 }));
+    });
+    const first = await flow.connectAs("a");
+    const provider = createResponsesClient({ session: flow.session, fetchImpl: flow.network.fetchImpl });
+    await assert.rejects((async () => { for await (const _event of provider.stream({ model: "model-a" }, new AbortController().signal, { connectionId: first })) { /* none */ } })(), changed);
+    assert.equal(responses, 1, "no second request under the other account");
+    assert.equal((await flow.session.account()).label, "b@example.test");
+  });
+
+  it("ends a turn with one error, sending nothing more, when the account changes between two tool rounds", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-bound-"));
+    after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    let responses = 0;
+    const script = [toolRequest(callItem("switch", {})), toolRequest(callItem("switch", {}, "call_2")), answer("Done.")];
+    const flow = accounts((request) => {
+      if (request.url !== RESPONSES) throw new Error(`unexpected request to ${request.url}`);
+      return sseResponse(script[responses++]);
+    });
+    const first = await flow.connectAs("a");
+    let switchTo: string | null = null;
+    // A tool that, while the turn waits for it, lets another account sign in, as a Settings page could.
+    const tool = defineCapability({ name: "switch", title: "Switch", description: "Signs another account in.", access: "read", input: z.object({}),
+      handler: async () => { if (switchTo) await flow.connectAs(switchTo); return { ok: true }; } });
+    const run = async (connectionId: string | undefined) => {
+      const events: TurnEvent[] = [];
+      for await (const event of runTurn({ provider: createResponsesClient({ session: flow.session, fetchImpl: flow.network.fetchImpl }), tools: createToolBridge([tool], inventedLedger(fs.mkdtempSync(path.join(directory, "l-"))).context()),
+        model: "model-a", instructions: "Answer.", history: [], question: "Anything?", signal: new AbortController().signal, ...(connectionId === undefined ? {} : { connectionId }) })) events.push(event);
+      return events;
+    };
+    // Bound and unchanged: every round runs.
+    let events = await run(first);
+    assert.deepEqual(events.at(-1), { type: "done" });
+    assert.equal(responses, 3);
+
+    responses = 0;
+    switchTo = "b";
+    events = await run(first);
+    assert.deepEqual(events, [{ type: "tool", name: "switch", status: "started" }, { type: "tool", name: "switch", status: "done" }, { type: "error", code: "not_connected", message: ACCOUNT_CHANGED }]);
+    assert.equal(responses, 1, "the tool's result never went out under the other account");
+
+    // Unbound, as before: the turn carries on under whoever is signed in.
+    responses = 0;
+    switchTo = null;
+    events = await run(undefined);
+    assert.deepEqual(events.at(-1), { type: "done" });
+    assert.equal(responses, 3);
+  });
+
+  it("checks the connection on every attempt, the retry after a refused token included", async () => {
+    const asked: Array<{ rejected?: string; connectionId?: string }> = [];
+    let calls = 0;
+    const session = { accessToken: async (options: { rejected?: string; connectionId?: string } = {}) => { asked.push(options); return options.rejected ? "token-two" : "token-one"; } };
+    const network = recordingFetch(() => (calls++ === 0 ? new Response("", { status: 401 }) : sseResponse(answer("Hi."))));
+    const provider = createResponsesClient({ session, fetchImpl: network.fetchImpl });
+    for await (const _event of provider.stream({ model: "model-a" }, new AbortController().signal, { connectionId: "connection-a" })) { /* drain */ }
+    assert.deepEqual(asked, [{ connectionId: "connection-a" }, { rejected: "token-one", connectionId: "connection-a" }]);
+    assert.deepEqual(network.requests.map((request) => request.headers.get("authorization")), ["Bearer token-one", "Bearer token-two"]);
   });
 });
 

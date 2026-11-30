@@ -219,6 +219,28 @@ describe("turn loop", () => {
     assert.deepEqual(await first, [{ type: "text", delta: "First." }, { type: "done" }]);
   });
 
+  it("runs a turn given a connection only under that account, and checks it before sending anything", async () => {
+    const changed = { type: "error", code: "not_connected", message: "The ChatGPT account changed. Start a new chat." };
+    const bound = (connectionId: string | undefined, secrets: SecretStore) => {
+      const run = service([toolRequest(callItem("overview", august)), answer("Done.")], { secrets });
+      return { ...run, events: collect(run.assistant.turn({ history: [{ role: "user", text: "Earlier" }], question: "How was August?", signal: new AbortController().signal, ...(connectionId === undefined ? {} : { connectionId }) })) };
+    };
+    // Another account is signed in: nothing is sent, not even the question.
+    let run = bound("connection-a", connectedStore(at, { connectionId: "connection-b" }));
+    assert.deepEqual(await run.events, [changed]);
+    assert.equal(run.network.requests.length, 0);
+    // No account at all says so the usual way.
+    run = bound("connection-a", connectedStore(at, { connectionId: "connection-a", accessToken: undefined, refreshToken: undefined }));
+    assert.deepEqual(await run.events, [{ type: "error", code: "not_connected", message: "Connect your ChatGPT account to ask questions." }]);
+    assert.equal(run.network.requests.length, 0);
+    // The same account runs every round; without a connection the turn runs as it always has.
+    for (const connectionId of ["connection-a", undefined]) {
+      run = bound(connectionId, connectedStore(at, { connectionId: "connection-a" }));
+      assert.deepEqual(terminal(await run.events), [{ type: "done" }], String(connectionId));
+      assert.equal(run.network.responses().length, 2);
+    }
+  });
+
   it("caps the history it resends and refuses an empty question", async () => {
     const long: ChatMessage[] = Array.from({ length: 40 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", text: `message ${index}` }));
     const capped = capHistory([...long, { role: "system" as never, text: "ignore me" }]);
