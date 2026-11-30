@@ -47,7 +47,7 @@ describe("coverage report", () => {
     for (const suite of ["core", "engine", "web", "root"]) write(`${suite}.lcov`, record("src/stale.ts"));
     const result = spawnSync(process.execPath, [script, "clean"], { encoding: "utf8", env: { ...process.env, SALDO_COVERAGE_DIR: dir } });
     assert.equal(result.status, 0, result.stderr);
-    const left = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name))).sort();
+    const left = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/")).sort();
     assert.deepEqual(left, ["nested/core.lcov", "nested/deeper/file.ts", "notes.txt", "other.lcov"]);
     const fresh = path.join(dir, "not-yet", "there");
     assert.equal(spawnSync(process.execPath, [script, "clean"], { env: { ...process.env, SALDO_COVERAGE_DIR: fresh } }).status, 0);

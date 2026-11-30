@@ -19,10 +19,13 @@ export function serializeJevRequest(value: unknown): string {
   return JSON.stringify(sort(value));
 }
 
-export function readJevCredential(file: string): string {
+/** The API key from a regular, owner-only file of one API_KEY entry. On Windows the owner and mode are not checked:
+ * every file reports group and other bits there and has no uid, and NTFS permissions are not inspected. */
+export function readJevCredential(file: string, platform: NodeJS.Platform = process.platform): string {
   try {
     const info = fs.lstatSync(file);
-    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) || info.size > 4096) throw new Error();
+    if (!info.isFile() || info.size > 4096) throw new Error();
+    if (platform !== "win32" && (info.uid !== process.getuid?.() || (info.mode & 0o077))) throw new Error();
     const entries = [...fs.readFileSync(file, "utf8").matchAll(/^\s*API_KEY\s*(?:=|:|\s)\s*["']?([^\s"']+)["']?\s*$/gm)];
     if (entries.length !== 1 || entries[0][1].length < 10) throw new Error();
     return entries[0][1];

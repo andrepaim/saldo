@@ -149,7 +149,7 @@ describe("Jev runtime provider", () => {
     assert.equal(suggestion.classification, null); assert.equal(suggestion.excludeFromSpending, null); assert.equal(suggestion.requiresCorrection, true);
   });
 
-  it("reads credentials as data and requires explicit Jev configuration", () => {
+  it("reads credentials as data and requires explicit Jev configuration", (t) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-jev-key-")), file = path.join(folder, "key");
     try {
       fs.writeFileSync(file, `API_KEY=${secret}\n`, { mode: 0o600 });
@@ -157,9 +157,24 @@ describe("Jev runtime provider", () => {
       assert.equal(loadClassificationProvider().readiness?.mode, "local_evidence");
       const provider = loadClassificationProvider({ mode: "jev", jevConfigFile: file, jevSource: { read: context, isCurrent: () => true } });
       assert.equal(provider.readiness?.mode, "jev_review"); assert.equal(provider.readiness?.modelVersion, JEV_MODEL);
-      fs.chmodSync(file, 0o644); assert.throws(() => readJevCredential(file));
-      assert.throws(() => loadClassificationProvider({ mode: "jev", jevConfigFile: file, jevSource: { read: context, isCurrent: () => true } }));
+      fs.chmodSync(file, 0o644); assert.throws(() => readJevCredential(file, "linux"));
+      if (process.platform === "win32") t.diagnostic("Windows has no POSIX file modes, so a loose credential file is not refused there");
+      else assert.throws(() => loadClassificationProvider({ mode: "jev", jevConfigFile: file, jevSource: { read: context, isCurrent: () => true } }));
+      assert.throws(() => loadClassificationProvider({ mode: "jev", jevConfigFile: path.join(folder, "absent"), jevSource: { read: context, isCurrent: () => true } }));
       assert.throws(() => loadClassificationProvider({ mode: "unknown" }));
+    } finally { fs.rmSync(folder, { recursive: true }); }
+  });
+
+  it("skips the credential file's owner and mode checks on Windows, and keeps the rest", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-jev-key-"));
+    const write = (name: string, text: string) => { const file = path.join(folder, name); fs.writeFileSync(file, text); fs.chmodSync(file, 0o644); return file; };
+    try {
+      const loose = write("loose", `API_KEY=${secret}\n`);
+      assert.throws(() => readJevCredential(loose, "linux"), /owner-only credential file/);
+      assert.equal(readJevCredential(loose, "win32"), secret);
+      for (const file of [folder, path.join(folder, "absent"), write("two", `API_KEY=${secret}\nAPI_KEY=${secret}\n`), write("short", "API_KEY=short\n"), write("large", `API_KEY=${secret}\n${"#".repeat(5000)}\n`)]) {
+        assert.throws(() => readJevCredential(file, "win32"), /owner-only credential file/, file);
+      }
     } finally { fs.rmSync(folder, { recursive: true }); }
   });
 });

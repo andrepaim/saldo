@@ -15,7 +15,8 @@ describe("built-artifact smoke script", () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-smoke-script-"));
     fs.mkdirSync(path.join(root, "scripts/dev"), { recursive: true });
     fs.copyFileSync(path.resolve("scripts/dev/smoke-built.mjs"), path.join(root, "scripts/dev/smoke-built.mjs"));
-    fs.symlinkSync(path.resolve("dist"), path.join(root, "dist"));
+    // A junction on Windows, which needs no privilege; the type is ignored elsewhere.
+    fs.symlinkSync(path.resolve("dist"), path.join(root, "dist"), "junction");
     fs.mkdirSync(path.join(root, "packages/web/frontend/dist"), { recursive: true });
     fs.writeFileSync(path.join(root, "packages/web/frontend/dist/index.html"), '<div id="root"></div>\n');
   });

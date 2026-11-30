@@ -592,11 +592,13 @@ describe("backups (B12)", () => {
     const db = legacyLedger(scratchFile("finance.db"));
     const directory = path.join(scratch, `backups-${Math.random().toString(36).slice(2)}`);
     fs.mkdirSync(directory, { mode: 0o700 });
-    // Only the backup file reports loose modes: the directory passes, the file does not.
+    // Only the backup file reports loose modes: the directory passes, the file does not. The directory is reported
+    // private whatever the file system says, so the file's check is reached on Windows as well.
     const statSync = fs.statSync;
     const stat = mock.method(fs, "statSync", ((target: fs.PathLike, ...rest: unknown[]) => {
       const stats = (statSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
-      return String(target).endsWith(".bak") ? Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { mode: stats.mode | 0o044 }) : stats;
+      const mode = String(target).endsWith(".bak") ? stats.mode | 0o044 : stats.mode & ~0o077;
+      return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { mode });
     }) as typeof fs.statSync);
     try {
       await assert.rejects(backupLedger(db, { directory, itemIds: [], platform: "linux" }), /could not be made private \(mode 600\)/);

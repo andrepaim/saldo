@@ -92,8 +92,9 @@ by group or others, and prints the commands to fix it:
 The check is skipped for in-memory databases and on Windows, where the modes
 do not exist. The credential file is checked separately whenever it is read: it
 must be a regular file owned by you with no group or other access, or Saldo
-refuses it. On Windows only the regular-file check applies, and the backup
-`saldo sync --full` writes is not checked for modes either.
+refuses it. On Windows only the regular-file check applies, to this file and to
+the optional `jev_config`, and the backup `saldo sync --full` writes is not
+checked for modes either.
 
 ## Pluggy credentials
 

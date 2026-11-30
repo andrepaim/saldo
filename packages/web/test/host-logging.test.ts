@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import { openEngineDatabase } from "@saldo/engine/database";
 import { INVENTED_SECRET, INVENTED_TOKEN } from "./host-fakes.js";
@@ -13,6 +13,7 @@ import { INVENTED_SECRET, INVENTED_TOKEN } from "./host-fakes.js";
 // either. The server logs only when it owns its database file, so it runs in a child process whose stdout is read.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// The child scripts import by file URL: in a bare Windows path the drive letter would be read as a URL scheme.
 const QUESTION = "InventedQuestionQx", ANSWER = "InventedAnswerQx", THROWN = "InventedThrownQx", EVENT_ERROR = "InventedEventErrorQx", HISTORY = "InventedHistoryQx";
 
 describe("host routes: secrets and logging", () => {
@@ -24,8 +25,8 @@ describe("host routes: secrets and logging", () => {
       const script = path.join(dir, "run.mts");
       fs.writeFileSync(script, `
 import http from "node:http";
-const { createApp } = await import(${JSON.stringify(path.join(repoRoot, "src", "app.ts"))});
-const { fakeHost, INVENTED_CLIENT_ID, INVENTED_SECRET, INVENTED_TOKEN } = await import(${JSON.stringify(path.join(repoRoot, "test", "host-fakes.ts"))});
+const { createApp } = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "src", "app.ts")).href)});
+const { fakeHost, INVENTED_CLIENT_ID, INVENTED_SECRET, INVENTED_TOKEN } = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "test", "host-fakes.ts")).href)});
 const fakes = fakeHost();
 let aborted;
 const cancelled = new Promise((resolve) => { aborted = resolve; });

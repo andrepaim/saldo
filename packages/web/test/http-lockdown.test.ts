@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, describe, it } from "node:test";
 import type Database from "better-sqlite3";
 import { errorCodes, type FastifyInstance } from "fastify";
@@ -15,6 +15,7 @@ import type { ClassificationProvider } from "@saldo/engine/classification-provid
 // "simple" cross-site POSTs that need no CORS preflight.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// The child scripts import by file URL: in a bare Windows path the drive letter would be read as a URL scheme.
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-http-lockdown-"));
 // Keep every config path away from the owner's real ledger.
 process.env.SALDO_HOME = workDir;
@@ -172,7 +173,7 @@ describe("server logging", () => {
       // a child process and read what it writes to stdout.
       const script = path.join(dir, "run.mts");
       fs.writeFileSync(script, `
-const { createApp } = await import(${JSON.stringify(path.join(repoRoot, "src", "app.ts"))});
+const { createApp } = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "src", "app.ts")).href)});
 const app = await createApp({ databasePath: ${JSON.stringify(databasePath)}, frontend: false });
 const headers = { "x-saldo-request": "1" };
 const responses = [
@@ -236,9 +237,9 @@ process.stderr.write("BODIES " + JSON.stringify([3, 4, 5].map((index) => respons
       fs.writeFileSync(path.join(frontend, "index.html"), "<!doctype html><title>Invented</title>\n");
       const script = path.join(dir, "run.mts");
       fs.writeFileSync(script, `
-const { webConfig } = await import(${JSON.stringify(path.join(repoRoot, "src", "config.ts"))});
+const { webConfig } = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "src", "config.ts")).href)});
 webConfig.frontendPath = ${JSON.stringify(frontend)};
-const { createApp } = await import(${JSON.stringify(path.join(repoRoot, "src", "app.ts"))});
+const { createApp } = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "src", "app.ts")).href)});
 const app = await createApp({ databasePath: ${JSON.stringify(databasePath)} });
 const responses = [
   await app.inject({ method: "GET", url: "/index.html" }),
@@ -284,7 +285,7 @@ process.stderr.write("CONTENT-RANGE " + JSON.stringify(responses.map((response) 
       // is valid, so its 401 and code must not reach the client as a refusal.
       const script = path.join(dir, "run.mts");
       fs.writeFileSync(script, `
-const { createApp } = await import(${JSON.stringify(path.join(repoRoot, "src", "app.ts"))});
+const { createApp } = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "src", "app.ts")).href)});
 const classificationProvider = { id: "invented-upstream", version: "1",
   get readiness() { throw Object.assign(new Error("Upstream credentials refused"), { statusCode: 401, code: "INVENTED_UPSTREAM_AUTH" }); },
   classify: async () => { throw new Error("not used"); } };

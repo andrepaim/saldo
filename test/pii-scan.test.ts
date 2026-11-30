@@ -12,7 +12,8 @@ const realAllowlist = path.resolve("scripts/dev/pii-allowlist.txt");
 const plantedCpf = ["987", "654", "321"].join(".") + "-00";
 const plantedTerm = "Zzyzx Invented Tester";
 
-describe("scripts/dev/pii-scan.sh", () => {
+// A bash script that hands its scan to python3, run by contributors and by CI on Linux.
+describe("scripts/dev/pii-scan.sh", { skip: process.platform === "win32" ? "the PII scan is a bash script that runs python3" : false }, () => {
   let tempDir: string;
   let repo: string;
   let saldoHome: string;

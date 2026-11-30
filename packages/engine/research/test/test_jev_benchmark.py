@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
@@ -141,7 +142,12 @@ class TransportAndMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(jev.summarize(observations, "category")["macroF1"], .3333)
 
 
+POSIX_ONLY = "the credential checks use POSIX owners and modes"
+NO_SYMLINKS = "creating a symlink on Windows needs a privilege a test cannot count on"
+
+
 class ResearchScriptSafetyTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", POSIX_ONLY)
     def test_credential_mode_is_never_changed(self):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "config"
@@ -160,11 +166,16 @@ class ResearchScriptSafetyTests(unittest.TestCase):
             with self.assertRaises(jev.ExperimentError):
                 jev.check_output_directory(inside)
         with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(jev.check_output_directory(Path(folder) / "new-output"), (Path(folder) / "new-output").resolve())
+
+    @unittest.skipIf(sys.platform == "win32", NO_SYMLINKS)
+    def test_output_through_a_link_into_the_repository_is_refused(self):
+        root = jev.repository_root()
+        with tempfile.TemporaryDirectory() as folder:
             link = Path(folder) / "link"
             link.symlink_to(root)
             with self.assertRaises(jev.ExperimentError):
                 jev.check_output_directory(link / "new-output")
-            self.assertEqual(jev.check_output_directory(Path(folder) / "new-output"), (Path(folder) / "new-output").resolve())
 
     def test_redaction_names_come_from_a_separate_file(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -5,9 +5,14 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
+// The installer and the wrapper are bash scripts built on POSIX symlinks and tools (ln, readlink, dirname on PATH).
+// On Windows the wrapper does not follow a linked skill directory back to its package, and the tools are .exe files
+// of Git for Windows, so neither script is supported, or tested, there.
+const posixShell = process.platform === "win32" ? "the skill installer and its wrapper are bash scripts that rely on POSIX symlinks" : false;
+
 // The skill installer links ~/.claude/skills/saldo-cli to <package>/skills/saldo-cli.
 // The wrapper must follow that link back to the package's built `saldo sync`.
-describe("installed skill sync wrapper", () => {
+describe("installed skill sync wrapper", { skip: posixShell }, () => {
   const skillSource = path.resolve("skills/saldo-cli");
   let tempDir: string;
   before(() => { tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-skill-wrapper-test-")); });
@@ -43,7 +48,7 @@ describe("installed skill sync wrapper", () => {
 });
 
 // The installer writes into the user's skill directories, so it must only ever replace or remove its own link.
-describe("skill installer", () => {
+describe("skill installer", { skip: posixShell }, () => {
   const installer = path.resolve("scripts/install-skill.sh");
   const skillSource = fs.realpathSync(path.resolve("skills/saldo-cli"));
   // PATH holds only the tools the installer needs, so it cannot lean on realpath or readlink -f

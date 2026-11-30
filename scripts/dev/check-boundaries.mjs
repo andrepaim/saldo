@@ -79,6 +79,9 @@ function walkAll(dir, files = []) {
   return files;
 }
 
+/** A file's path from the root, with / between its parts on every platform, as findings and the self-test name it. */
+const fromRoot = (root, file) => path.relative(root, file).split(path.sep).join("/");
+
 /** Every engine table name under CORE_DATABASE_DIRS. A name counts only as a
  * whole identifier (any case): `plan_month` (no such table), an index such as
  * `idx_plan_series_active` and a `classification` column are not findings. */
@@ -92,7 +95,7 @@ export function checkDatabaseTables(root) {
     const text = fs.readFileSync(file, "utf8");
     for (const match of text.matchAll(pattern)) {
       const line = text.slice(0, match.index).split("\n").length;
-      violations.push(`${path.relative(root, file)}:${line}: core must not name engine table "${match[0]}"`);
+      violations.push(`${fromRoot(root, file)}:${line}: core must not name engine table "${match[0]}"`);
     }
   }
   return { files: files.length, tables: tables.length, violations };
@@ -152,7 +155,7 @@ export function checkTree(root) {
     const owner = packages.find((pkg) => inside(pkg.dir, file));
     const text = fs.readFileSync(file, "utf8");
     for (const { specifier, line } of specifiers(text)) {
-      const where = `${path.relative(root, file)}:${line}`;
+      const where = `${fromRoot(root, file)}:${line}`;
       if (specifier.startsWith("./") || specifier.startsWith("../")) {
         const target = path.resolve(path.dirname(file), specifier);
         if (owner && !inside(owner.dir, target)) {

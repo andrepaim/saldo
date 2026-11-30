@@ -47,15 +47,18 @@ describe("exact-merchant rules survive export and training (B13)", () => {
     assert.equal(prediction.classification.scoreKind, "exact_merchant");
   });
 
-  it("trains from a file produced by the export command and predicts exact_merchant on the same database", async () => {
+  it("trains from a file produced by the export command and predicts exact_merchant on the same database", async (t) => {
     await review();
     db.prepare("INSERT INTO identities(id,item_id,full_name,social_name,raw_json,synced_at) VALUES ('owner','item','Invented Legal Name','Invented Social Name','{}','2026-01-01')").run();
     db.close();
     const out = path.join(directory, "export");
     const receipt = exportReviewedTrainingDataset({ databasePath, outputDirectory: out, includeContext: true });
     assert.equal(receipt.eligibleExamples, 1);
-    assert.equal(fs.statSync(out).mode & 0o777, 0o700);
-    for (const name of ["examples.json", "receipt.json", "redaction-names.json"]) assert.equal(fs.statSync(path.join(out, name)).mode & 0o777, 0o600, name);
+    if (process.platform === "win32") t.diagnostic("Windows has no POSIX file modes, so the export's modes are not asserted there");
+    else {
+      assert.equal(fs.statSync(out).mode & 0o777, 0o700);
+      for (const name of ["examples.json", "receipt.json", "redaction-names.json"]) assert.equal(fs.statSync(path.join(out, name)).mode & 0o777, 0o600, name);
+    }
     const text = fs.readFileSync(path.join(out, "examples.json"), "utf8");
     assert.doesNotMatch(text, /Invented Legal|Invented Social|invented-account/);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, "redaction-names.json"), "utf8")).names.sort(), ["Invented Legal Name", "Invented Social Name"]);

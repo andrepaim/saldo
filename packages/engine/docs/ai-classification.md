@@ -420,8 +420,10 @@ establish any automatic-assignment threshold (see the results report).
 
 - **Credential:** an owner-only regular file (no group or other access, no
   symbolic link, at most 4,096 bytes) with exactly one `API_KEY` entry, at
-  `SALDO_JEV_CONFIG_FILE` (default `jev_config` under `SALDO_HOME`). Invalid
-  explicit configuration fails at start-up; a transient API failure keeps the
+  `SALDO_JEV_CONFIG_FILE` (default `jev_config` under `SALDO_HOME`). On
+  Windows, which has no POSIX owner or mode, only the owner and mode checks are
+  skipped, as for the Pluggy credential file. Invalid explicit configuration
+  fails at start-up; a transient API failure keeps the
   local evidence and says so in Review.
 - **What reviewers see:** the best category plus up to two alternatives, with an
   ambiguity message when Jev flags the evidence. Choosing one only fills the
