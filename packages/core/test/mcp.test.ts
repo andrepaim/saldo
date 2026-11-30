@@ -170,19 +170,85 @@ describe("saldo mcp over stdio", () => {
 });
 
 describe("tool output sanitizer", () => {
-  it("replaces Windows drive-letter and UNC paths, with or without spaces, and leaves ordinary text alone", () => {
-    const cases: Array<[string, string]> = [
+  const masked = (cases: Array<[string, string]>) => { for (const [input, expected] of cases) assert.equal(sanitizeToolValue(input), expected, input); };
+
+  it("masks every form of path whole, prefix included", () => {
+    masked([
       ["saved in C:\\Users\\Quillon\\Documents\\finance.db", "saved in [PATH]"],
-      ["saved in C:\\Users\\Quillon Vantorp\\My Documents\\finance.db, then copied", "saved in [PATH], then copied"],
       ["the folder D:/Backups/Zorbina Quuxwell/2026", "the folder [PATH]"],
-      ["profile C:\\Users\\Quillon Vantorp", "profile [PATH]"],
-      ["share \\\\nas-vantorp\\home\\quillon\\ledger.xlsx.", "share [PATH]"],
-      ["share \\\\NAS\\Zorbina Quuxwell\\Notas fiscais\\2026; paid", "share [PATH]; paid"],
-      ["long \\\\?\\C:\\Users\\Quillon\\x.txt", "long \\\\?\\[PATH]"],
+      ["mixed C:\\Users/Quillon\\x.txt", "mixed [PATH]"],
+      ["share \\\\nas-vantorp\\home\\quillon\\ledger.xlsx", "share [PATH]"],
+      ["share //nas/Vantorp/2026", "share [PATH]"],
+      ["long \\\\?\\C:\\Users\\Quillon\\x.txt", "long [PATH]"],
+      ["archive \\\\?\\UNC\\archive\\share\\ledger.db", "archive [PATH]"],
+      ["device \\\\.\\C:\\Users\\Quillon\\x.txt and \\\\.\\pipe\\vantorp-sync", "device [PATH] and [PATH]"],
+      ["volume \\\\?\\Volume{0f3a}\\Users\\Quillon", "volume [PATH]"],
+      ["link file:///C:/Users/Quillon%20Vantorp/x.pdf and file:///home/quillon/x.pdf", "link [PATH] and [PATH]"],
       ["mac /Users/Quillon Vantorp/Library/finance.db", "mac [PATH]"],
-      ["PIX/TED at 10:30, 1/2 paid; see https://example.test/a/b and R$ 1.234,56", "PIX/TED at 10:30, 1/2 paid; see https://example.test/a/b and R$ 1.234,56"],
-    ];
-    for (const [input, expected] of cases) assert.equal(sanitizeToolValue(input), expected, input);
+      ["home ~/Documents/Zorbina/finance.db", "home [PATH]"],
+      ["profile C:\\Users\\Quillon Vantorp\\", "profile [PATH]"],
+    ]);
+  });
+
+  it("keeps commas, parentheses, dots, hyphens and accents inside a name", () => {
+    masked([
+      ["C:\\Users\\archive,west\\personal\\ledger.db", "[PATH]"],
+      ["C:\\Program Files (x86)\\Vantorp-Plimth\\São João\\a.b.c.txt", "[PATH]"],
+      ["/home/zé.quillon/notas (2026)/recibo-1.pdf", "[PATH]"],
+      ["\\\\NAS\\Zorbina Quuxwell\\Notas fiscais\\2026; paid", "[PATH]; paid"],
+    ]);
+  });
+
+  it("ends a path at the last name, so the text after it survives", () => {
+    masked([
+      ["receipt C:\\docs\\bill.pdf paid BRL 230", "receipt [PATH] paid BRL 230"],
+      ["receipt /home/quillon/bill.pdf paid BRL 230", "receipt [PATH] paid BRL 230"],
+      ["C:\\docs\\bill.pdf R$ 1.234,56 on 12/11/2026", "[PATH] R$ 1.234,56 on 12/11/2026"],
+      ["BRL 230 for C:\\docs\\bill.pdf", "BRL 230 for [PATH]"],
+      ["saved in C:\\Users\\Quillon Vantorp\\My Documents\\finance.db, then copied", "saved in [PATH], then copied"],
+      ["share \\\\nas-vantorp\\home\\quillon\\ledger.xlsx.", "share [PATH]."],
+      ["(see /home/quillon/x.pdf)", "(see [PATH])"],
+      ["\"C:\\Users\\Quillon\\x.pdf\"", "\"[PATH]\""],
+      ["first C:\\a\\b.txt then D:\\c\\d.txt", "first [PATH] then [PATH]"],
+      ["first /a/b.txt then ~/c/d.txt", "first [PATH] then [PATH]"],
+      ["C:\\a\\b.txt\nBRL 230", "[PATH]\nBRL 230"],
+    ]);
+  });
+
+  it("masks names with spaces whole when they are folders, files with an extension or capitalised names", () => {
+    masked([
+      ["C:\\Users\\Quillon Vantorp\\Annual Report.pdf", "[PATH]"],
+      ["/Users/Quillon Vantorp/Annual Report.pdf, kept", "[PATH], kept"],
+      ["copy at C:\\Users\\Quillon Vantorp\\My Documents\\Zorbina Plimth.xlsx, kept", "copy at [PATH], kept"],
+      ["profile C:\\Users\\Quillon Vantorp", "profile [PATH]"],
+      ["profile C:\\Users\\Quillon Vantorp, then BRL 230", "profile [PATH], then BRL 230"],
+      ["home /home/Zé Quuxwell Ávila", "home [PATH]"],
+    ]);
+  });
+
+  it("pins where the rule hides more text, or shows more of a name, than it should", () => {
+    masked([
+      // A last name with spaces, no extension and lower-case words shows its tail.
+      ["C:\\docs\\notas fiscais", "[PATH] fiscais"],
+      // Capitalised words after a last folder, and prose up to four words before a later separator, join the path.
+      ["C:\\Users\\Quillon BRL 230", "[PATH] 230"],
+      // Prose up to four words before a later separator joins the path: more is hidden, never less.
+      ["/tmp/x and PIX/TED", "[PATH]"],
+      ["/tmp/x paid BRL 230 via PIX/TED", "[PATH] paid BRL 230 via PIX/TED"],
+    ]);
+  });
+
+  it("leaves text that only looks like a path alone", () => {
+    masked([
+      ["PIX/TED at 10:30, 1/2 paid on 12/11/2026 and R$ 1.234,56", "PIX/TED at 10:30, 1/2 paid on 12/11/2026 and R$ 1.234,56"],
+      ["see https://example.test/a/b and http://host:8080/x/y", "see https://example.test/a/b and http://host:8080/x/y"],
+      ["category Food\\Drinks and and/or", "category Food\\Drinks and and/or"],
+      ["Nota: 3/4 // comment", "Nota: 3/4 // comment"],
+      ["drive C:\\ only", "drive C:\\ only"],
+    ]);
+  });
+
+  it("does the same inside structured values and error bodies", () => {
     assert.deepEqual(sanitizeToolValue({ error: { code: "NOT_FOUND", message: "No file at C:\\Users\\Quillon Vantorp\\.saldo\\finance.db" } }),
       { error: { code: "NOT_FOUND", message: "No file at [PATH]" } });
   });

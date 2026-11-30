@@ -45,18 +45,53 @@ export function openForWriteTool(databasePath: string, migrations: MigrationSet[
 }
 
 const RAW_KEY = /^(?:raw_?json|payment_?data_?json|rawPayload)$/i;
-// An absolute or home-relative path with at least one directory, not glued to a word (so "PIX/TED" stays). A
-// directory name may hold single spaces ("/Users/Jane Doe/...").
-const PATH = /(?<![\w.~:/])(?:~\/|\/)(?:[\w.@+-]+(?: [\w.@+-]+)*\/)+[\w.@+-]*/g;
-// A Windows drive ("C:\", "D:/") or UNC ("\\host\share", "//host/share") path. Its names may hold spaces, so where it
-// ends is a guess: it takes the rest of its words with it rather than leave half of "C:\Users\Jane Doe" behind, and
-// stops at a comma, a semicolon, a quote or a line break.
-const NAME = String.raw`[^\s\\/:*?"<>|,;]+(?: [^\s\\/:*?"<>|,;]+)*`;
-const WINDOWS_PATH = new RegExp(String.raw`(?<![A-Za-z0-9_])[A-Za-z]:[\\/]+${NAME}(?:[\\/]+${NAME})*[\\/]?|(?<![\w\\/:])(?:\\\\|//)${NAME}(?:[\\/]+${NAME})*[\\/]?`, "g");
+// What a file or folder name may hold, as text quotes it: anything but whitespace, a separator and the characters
+// Windows forbids in names (so commas, parentheses, dots, hyphens and accented letters all count).
+const NAME_CHAR = String.raw`[^\s\\/:*?"<>|]`;
+// A folder: a name of up to four words joined by single spaces, then its separator(s). A word starting with "~" is the
+// next path, not more of this name.
+const folder = (separator: string) => String.raw`${NAME_CHAR}+(?: (?!~)${NAME_CHAR}+){0,3}${separator}+`;
+// The last name, as the doc comment below explains. A word never ends in sentence punctuation, and one starting with
+// "~" is the next path.
+const WORD = String.raw`${NAME_CHAR}+`, NEXT = String.raw` (?!~)`;
+const WORD_END = String.raw`${NAME_CHAR}*[^\s\\/:*?"<>|.,;!)\]}'’”]`;
+const ENDS = String.raw`(?=[.,;!)\]}'’”]*(?![^\s\\/:*?"<>|]))`;
+const EXTENSION = String.raw`\.(?=[A-Za-z0-9]{0,4}[A-Za-z])[A-Za-z0-9]{1,5}${ENDS}`;
+const LAST = String.raw`(?:${WORD}(?:${NEXT}${WORD}){0,2}${NEXT}${NAME_CHAR}*${EXTENSION}|${NAME_CHAR}*${EXTENSION}|${WORD}(?:${NEXT}(?=\p{Lu})${WORD}){0,2}${NEXT}(?=\p{Lu})${WORD_END}|${WORD_END})?`;
+const ANY = String.raw`[\\/]`;
+const PATH = new RegExp([
+  // file:// URLs, which percent-encode their spaces.
+  String.raw`(?<![\w])file://(?:\S*[^\s.,;:!?)\]}'’”])?`,
+  // Extended-length and device paths: \\?\C:\..., \\?\UNC\server\share\..., \\.\C:\..., \\.\pipe\...
+  String.raw`(?<![\w\\/:])${ANY}{2}[?.]${ANY}(?:[A-Za-z]:${ANY}+)?(?=${NAME_CHAR})(?:${folder(ANY)})*${LAST}`,
+  // UNC: \\server\share\... or //server/share/..., never the // of a URL.
+  String.raw`(?<![\w\\/:])${ANY}{2}(?=${NAME_CHAR})(?:${folder(ANY)})*${LAST}`,
+  // A drive letter with either slash.
+  String.raw`(?<![A-Za-z0-9_])[A-Za-z]:${ANY}+(?=${NAME_CHAR})(?:${folder(ANY)})*${LAST}`,
+  // POSIX absolute or home-relative, with at least one folder, not glued to a word (so "PIX/TED" and "12/11/2026" stay).
+  String.raw`(?<![\w.~:/\\])~?/(?:${folder("/")})+${LAST}`,
+].join("|"), "gu");
 
-/** Drop raw provider payloads and replace file-system paths, whatever a handler returns. */
+/** Drop raw provider payloads and replace file-system paths, whatever a handler returns.
+ *
+ * A path is a drive letter (`C:\`, `C:/`), a UNC share (`\\server\share`, `//server/share`), an extended-length or
+ * device path (`\\?\`, `\\?\UNC\`, `\\.\`), a `file://` URL, or a POSIX absolute or `~/` path with at least one folder.
+ * Where it ends: a folder's name runs across single spaces only while a separator still follows within four words, so
+ * every folder is masked whole ("Jane Doe\", "My Documents\"). The last name is one word, or up to four when they end
+ * in a file extension ("Annual Report.pdf") or, without one, when the words after the first are capitalised
+ * ("C:\Users\Jane Doe"). Sentence punctuation after it stays outside the mask. Known limits:
+ * - Otherwise a last name with spaces keeps its tail visible ("notas fiscais" becomes "[PATH] fiscais"). Masking on to
+ *   the end of the line instead would swallow what follows the path, such as an amount or a date the answer needs, and
+ *   the names that identify someone, the profile and folder names, are masked by the rules above. Redacted output
+ *   masks the names the ledger knows again after this.
+ * - Capitalised words right after a last folder join it ("C:\Users\Jane BRL 230" keeps only "230"), and up to four
+ *   words of prose before a later separator or a file extension join the path ("/tmp/x and PIX/TED" is masked whole):
+ *   more text is hidden, never more of the path shown.
+ * - Text that only looks like a path stays: dates and fractions ("12/11/2026", "1/2"), web URLs, and a backslash
+ *   between two words with no drive or share ("Food\Drinks").
+ */
 export function sanitizeToolValue(value: unknown): unknown {
-  if (typeof value === "string") return value.replace(WINDOWS_PATH, "[PATH]").replace(PATH, "[PATH]");
+  if (typeof value === "string") return value.replace(PATH, "[PATH]");
   if (Array.isArray(value)) return value.map(sanitizeToolValue);
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).filter(([key]) => !RAW_KEY.test(key)).map(([key, item]) => [key, sanitizeToolValue(item)]));
