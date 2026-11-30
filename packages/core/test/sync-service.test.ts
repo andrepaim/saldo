@@ -216,13 +216,102 @@ describe("sync service", () => {
     assert.match(kept, /^\{"fingerprint":"[0-9a-f]{64}","at":"2026-08-17T12:00:00.000Z"\}$/);
     for (const value of [CLIENT_ID, CLIENT_SECRET]) assert.ok(!kept.includes(value), `${value} is kept`);
 
-    // New access is tried at once, and once it works nothing is suspended after the next restart either.
+    // New keys are tried at once, and once they work nothing is suspended after the next restart either. The refusal
+    // of the old keys stays on record: nothing has shown them to work.
     await run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item"], "the-real-secret")));
     await restart().runIfDue();
     assert.equal(run.pluggy.state.authCalls, 2);
-    assert.equal(await run.secrets.get("pluggy.refused"), null);
+    assert.equal(await run.secrets.get("pluggy.refused"), kept);
     run.advance(25 * HOUR);
     assert.equal((await restart().status()).nextRunAt, "2026-08-20T12:00:00.000Z");
+    // Back to the refused keys: stopped again, without trying them.
+    await run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item"])));
+    const back = restart();
+    await back.runIfDue();
+    assert.deepEqual([(await back.status()).nextRunAt, (await back.status()).lastRun?.kind, run.pluggy.state.authCalls], [null, "credentials", 2]);
+  });
+
+  it("decides a refusal only on Pluggy's answers about those exact keys", async () => {
+    const run = harness();
+    run.pluggy.state.secret = "the-real-secret";
+    await rejection(run.service.runNow());
+    const refusal = await run.secrets.get("pluggy.refused");
+    assert.ok(refusal);
+    const stopped = async () => { const status = await run.service.status(); return [status.nextRunAt, status.lastRun?.kind]; };
+    assert.deepEqual(await stopped(), [null, "credentials"]);
+
+    // Another process syncs later with its own keys: the refusal of these still stands, and is still what is shown.
+    const outside = await runTypeScript(run.file, { ...scenario.runs[0], responses: firstRun });
+    assert.ok(outside.ok);
+    run.advance(3 * 24 * HOUR);
+    assert.equal((await run.service.status()).lastSuccessAt, "2026-08-17T12:00:05.500Z");
+    assert.deepEqual(await stopped(), [null, "credentials"]);
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 1);
+    // The same keys with other Item IDs are the same keys.
+    await run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item", "item-two"])));
+    assert.deepEqual(await stopped(), [null, "credentials"]);
+    await run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item"])));
+
+    // Testing other keys, refused or accepted, says nothing about these.
+    assert.equal((await run.service.testConnection(access(["item"], "a-third-secret"))).ok, false);
+    assert.equal(await run.secrets.get("pluggy.refused"), refusal);
+    assert.equal((await run.service.testConnection(access(["item"], "the-real-secret"))).ok, true);
+    assert.equal(await run.secrets.get("pluggy.refused"), refusal);
+    assert.deepEqual(await stopped(), [null, "credentials"]);
+
+    // Pluggy now accepts these very keys, and a test proves it: the refusal is over and the schedule resumes.
+    run.pluggy.state.secret = CLIENT_SECRET;
+    const changes = run.changes.length;
+    assert.deepEqual(await run.service.testConnection(access(["item"])), { ok: true, items: 1 });
+    assert.equal(await run.secrets.get("pluggy.refused"), null);
+    assert.equal(run.changes.length, changes + 1, "the app hears of it");
+    let status = await run.service.status();
+    // Due since a day after the other process's sync.
+    assert.deepEqual([status.nextRunAt, status.lastRun?.ok], ["2026-08-18T12:00:05.500Z", true]);
+
+    // And a test that the stored keys fail sets it, as a sync would.
+    run.pluggy.state.secret = "rotated-again";
+    assert.equal((await run.service.testConnection(access(["item"]))).ok, false);
+    assert.match(String(await run.secrets.get("pluggy.refused")), /"at":"2026-08-20T12:00:00.000Z"/);
+    status = await run.service.status();
+    assert.deepEqual([status.nextRunAt, status.lastRun?.kind], [null, "credentials"]);
+  });
+
+  it("keeps the backoff of a failure that never reached the ledger across a restart, holding no error text", async () => {
+    const run = harness();
+    const restart = () => createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined },
+      fetchImpl: run.pluggy.fetchImpl, now: () => run.clock.now });
+    let attempts = 0;
+    const fetchImpl = run.pluggy.fetchImpl;
+    const counting = (async (input: string | URL | Request, init?: RequestInit) => { attempts++; return fetchImpl(input, init); }) as typeof fetch;
+    const restartCounting = () => createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined }, fetchImpl: counting, now: () => run.clock.now });
+    run.pluggy.state.down = true;
+    await run.service.runIfDue();
+    assert.equal(run.rows("SELECT id FROM sync_runs").length, 0, "it never reached the ledger");
+    const kept = String(await run.secrets.get("pluggy.failures"));
+    assert.deepEqual(JSON.parse(kept), [{ at: "2026-08-17T12:00:00.000Z", error: "Could not reach Pluggy. Check the internet connection and try again.", kind: "network" }]);
+    for (const value of [CLIENT_ID, CLIENT_SECRET, "fetch failed"]) assert.ok(!kept.includes(value), `${value} is kept`);
+
+    run.advance(HOUR / 2);
+    let again = restartCounting();
+    let status = await again.status();
+    assert.deepEqual([status.lastRun?.kind, status.lastRun?.at, status.nextRunAt], ["network", "2026-08-17T12:00:00.000Z", "2026-08-17T13:00:00.000Z"]);
+    await again.runIfDue();
+    assert.equal(attempts, 0, "no attempt inside the hour, restart or not");
+    run.advance(HOUR / 2);
+    again = restartCounting();
+    await again.runIfDue();
+    assert.equal(attempts, 1, "the retry after an hour");
+    // Two failures in a row: the normal interval, also after a restart.
+    assert.equal((await restart().status()).nextRunAt, "2026-08-18T13:00:00.000Z");
+
+    run.pluggy.state.down = false;
+    run.advance(24 * HOUR);
+    await restart().runIfDue();
+    status = await restart().status();
+    assert.deepEqual([status.lastRun?.ok, status.lastSuccessAt], [true, "2026-08-18T13:00:00.000Z"]);
+    assert.equal(await run.secrets.get("pluggy.failures"), null, "a success clears them");
   });
 
   it("syncs at once when the last success is in the future, as after a clock correction, and backs off after a failure", async () => {

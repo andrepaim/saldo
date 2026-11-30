@@ -26,7 +26,8 @@ export const credible = (date: Date | null, now: Date): Date | null => date && d
 
 /** Due when the last success is older than the interval, or there has never been one (or it lies in the future). After a failure the first retry
  * waits an hour and later ones the normal interval, never earlier than the success-based time; an authentication
- * failure stops automatic runs (the caller drops it once the access changes); `off` never runs on its own.
+ * failure stops automatic runs whatever came after it (the caller drops it once those keys change or are accepted);
+ * `off` never runs on its own.
  * A failure stamped implausibly far ahead says nothing about when it happened, so it delays nothing: taking it as now
  * would move the retry an hour ahead on every poll, forever. If the run it lets through fails too, that failure,
  * stamped by this clock, sets the backoff. */
@@ -34,10 +35,12 @@ export function syncSchedulePolicy(input: SchedulePolicyInput): { due: boolean; 
   const { schedule, now } = input, lastSuccessAt = credible(input.lastSuccessAt, now);
   if (schedule.kind === "off") return { due: false, nextRunAt: null };
   const interval = schedule.hours * HOUR_MS;
-  const lastFailure = input.lastFailure && (input.lastFailure.auth || credible(input.lastFailure.at, now)) ? input.lastFailure : null;
+  // Refused credentials are refused until the caller says otherwise, whenever they were refused and whatever succeeded
+  // since (another process's sync used its own keys).
+  if (input.lastFailure?.auth) return { due: false, nextRunAt: null };
+  const lastFailure = input.lastFailure && credible(input.lastFailure.at, now) ? input.lastFailure : null;
   // A failure older than the last success no longer says anything about the next run.
   const failure = lastFailure && (!lastSuccessAt || lastFailure.at > lastSuccessAt) ? lastFailure : null;
-  if (failure?.auth) return { due: false, nextRunAt: null };
   let next = lastSuccessAt ? lastSuccessAt.valueOf() + interval : now.valueOf();
   if (failure) next = Math.max(next, failure.at.valueOf() + (failure.count > 1 ? interval : FAILURE_RETRY_MS));
   return { due: next <= now.valueOf(), nextRunAt: new Date(next) };

@@ -69,8 +69,11 @@ describe("sync schedule policy", () => {
     assert.deepEqual(policy({ lastFailure: { at: at("02T00:00:00"), auth: true, count: 3 } }), { due: false, nextRunAt: null });
   });
 
-  it("ignores a failure older than the last success", () => {
-    assert.deepEqual(policy({ lastSuccessAt: at("20T01:00:00"), lastFailure: { at: at("19T00:00:00"), auth: true, count: 1 } }), { due: false, nextRunAt: "2026-08-21T01:00:00.000Z" });
+  it("ignores a failure older than the last success, but not a refusal of the credentials", () => {
+    assert.deepEqual(policy({ lastSuccessAt: at("20T01:00:00"), lastFailure: { at: at("19T00:00:00"), auth: false, count: 1 } }), { due: false, nextRunAt: "2026-08-21T01:00:00.000Z" });
+    assert.deepEqual(policy({ lastSuccessAt: at("19T11:00:00"), lastFailure: { at: at("19T00:00:00"), auth: false, count: 2 } }), { due: true, nextRunAt: "2026-08-20T11:00:00.000Z" });
+    // Another process's later success used its own keys; it says nothing about the ones that were refused.
+    assert.deepEqual(policy({ lastSuccessAt: at("20T01:00:00"), lastFailure: { at: at("19T00:00:00"), auth: true, count: 1 } }), { due: false, nextRunAt: null });
   });
 });
 

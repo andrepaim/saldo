@@ -56,17 +56,25 @@ export interface SyncServiceOptions {
   onChange?: (status: SyncStatus) => void;
 }
 
-/** Where a refusal of the stored access is remembered between launches, so a restart does not retry it: the access's
- * fingerprint and when, never the access. It sits beside the access in the same store, which a host keeps encrypted;
- * a host's settings store holds only the schedule. */
+/** Where a refusal of the stored keys is remembered between launches, so a restart does not retry them: the keys'
+ * fingerprint and when, never the keys. It means "Pluggy rejected exactly these keys", so only an answer from Pluggy
+ * to these keys sets or clears it: a refusal sets it, an accepted authentication (a sync or a connection test) clears
+ * it, and other keys being stored set it aside without clearing it. Time and another process's successful sync, made
+ * with keys this service cannot see, change nothing. It sits beside the access in the same store, which a host keeps
+ * encrypted; a host's settings store holds only the schedule. */
 const REFUSED_SECRET = "pluggy.refused";
+/** Failures that never reached sync_runs (reaching Pluggy, opening the ledger, the lock), kept between launches so a
+ * restart keeps their backoff: each one's time and what the status said, never an error's text. */
+const FAILURES_SECRET = "pluggy.failures";
+const KEPT_FAILURES = 20;
 
 /** The CLI's default `--lookback-days`. */
 const LOOKBACK_DAYS = 7;
 
 /** A failed run as the status shows it. */
 interface FailureView { error: string; kind: NonNullable<NonNullable<SyncStatus["lastRun"]>["kind"]> }
-interface LocalFailure { at: Date; view: FailureView; auth: boolean; fingerprint: string }
+interface LocalFailure { at: Date; view: FailureView }
+const FAILURE_KINDS = new Set(["item", "network", "busy", "other"]);
 interface LedgerRuns {
   lastRun: { id: number; at: string; date: Date | null; ok: boolean; error: string | null } | null;
   lastSuccess: Date | null;
@@ -91,8 +99,9 @@ function parseAccess(value: unknown): PluggyAccess | null {
   return ids.length ? { clientId: clientId.trim(), clientSecret: clientSecret.trim(), itemIds: ids } : null;
 }
 
-/** Tells one access from another without keeping it: only this hash is remembered after an authentication failure. */
-const fingerprintOf = (access: PluggyAccess) => createHash("sha256").update(JSON.stringify([access.clientId, access.clientSecret, [...access.itemIds].sort()])).digest("hex");
+/** Tells one pair of keys from another without keeping them: only this hash is remembered after a refusal. The Item
+ * IDs are not part of it, since /auth never sees them. */
+const keysFingerprint = (access: Pick<PluggyAccess, "clientId" | "clientSecret">) => createHash("sha256").update(JSON.stringify([access.clientId, access.clientSecret])).digest("hex");
 
 /** Pluggy refused the credentials: a 401 or 403 from /auth (or none at all to send). Only this stops automatic sync, so
  * a stored code from older builds, which used it for any /auth failure, counts only with one of those statuses. */
@@ -156,18 +165,32 @@ const latestRunId = (db: SqliteDatabase) => Number((db.prepare("SELECT COALESCE(
 export function createSyncService(options: SyncServiceOptions): SyncService {
   const now = options.now ?? (() => new Date());
   const fetchImpl = options.fetchImpl;
-  // Failures that never reached sync_runs (authentication, opening the ledger, the lock), newest last. In memory,
-  // except a refusal of the credentials, which is also stored under REFUSED_SECRET.
+  // Failures that never reached sync_runs, newest last, also kept under FAILURES_SECRET; and the stored refusal.
   const localFailures: LocalFailure[] = [];
-  let refused: string | null = null, restored: Promise<void> | null = null;
+  let refused: { fingerprint: string; at: Date } | null = null, restored: Promise<void> | null = null;
+  const read = async (name: string): Promise<unknown> => { try { return JSON.parse((await options.secrets.get(name)) ?? "null"); } catch { return null; } };
   const restore = () => restored ??= (async () => {
-    let value: { fingerprint?: unknown; at?: unknown } | null;
-    try { value = JSON.parse((await options.secrets.get(REFUSED_SECRET)) ?? "null"); } catch { return; }
-    const at = isoDate(value?.at), fingerprint = value?.fingerprint;
-    if (!at || typeof fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(fingerprint)) return;
-    refused = fingerprint;
-    localFailures.push({ at, view: viewFailure(new PluggyError("PLUGGY_AUTH_FAILED", "PLUGGY_AUTH_FAILED", 401)), auth: true, fingerprint });
+    const [refusal, failures] = await Promise.all([read(REFUSED_SECRET), read(FAILURES_SECRET)]) as [{ fingerprint?: unknown; at?: unknown } | null, unknown];
+    const at = isoDate(refusal?.at), fingerprint = refusal?.fingerprint;
+    if (at && typeof fingerprint === "string" && /^[0-9a-f]{64}$/.test(fingerprint)) refused = { fingerprint, at };
+    for (const entry of Array.isArray(failures) ? failures.slice(-KEPT_FAILURES) as Array<{ at?: unknown; error?: unknown; kind?: unknown }> : []) {
+      const when = isoDate(entry?.at);
+      if (when && typeof entry.error === "string" && entry.error.length <= 200 && typeof entry.kind === "string" && FAILURE_KINDS.has(entry.kind)) localFailures.push({ at: when, view: { error: entry.error, kind: entry.kind as FailureView["kind"] } });
+    }
   })();
+  // Writes to the store go out in order, and a failed write only costs the state after a restart.
+  let writes: Promise<unknown> = Promise.resolve();
+  const write = (action: () => Promise<void>) => writes = writes.then(action).catch(() => undefined);
+  const keepFailures = () => write(() => localFailures.length
+    ? options.secrets.set(FAILURES_SECRET, JSON.stringify(localFailures.map((failure) => ({ at: failure.at.toISOString(), ...failure.view }))))
+    : options.secrets.delete(FAILURES_SECRET));
+  const refuse = (fingerprint: string) => { const at = now(); refused = { fingerprint, at }; return write(() => options.secrets.set(REFUSED_SECRET, JSON.stringify({ fingerprint, at: at.toISOString() }))); };
+  /** Pluggy accepted these keys: a refusal of exactly these is over. */
+  const accepted = (fingerprint: string) => {
+    if (refused?.fingerprint !== fingerprint) return;
+    refused = null;
+    return write(() => options.secrets.delete(REFUSED_SECRET));
+  };
   let ownRun: { runId: number; counts: SyncCounts } | null = null;
   // The cause of this service's last recorded failure, which the ledger row alone cannot always tell.
   let ownFailure: { runId: number; view: FailureView } | null = null;
@@ -189,22 +212,24 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
     try { ledger = readLedger(db); } finally { db.close(); }
     // A success stamped in the future (the clock was corrected since) is not one that later failures come after.
     const lastSuccess = credible(ledger.lastSuccess, now());
-    const local = localFailures.filter((failure) => !lastSuccess || failure.at > lastSuccess);
-    localFailures.splice(0, localFailures.length, ...local.slice(-20));
+    const local = localFailures.filter((failure) => !lastSuccess || failure.at > lastSuccess).slice(-KEPT_FAILURES);
+    if (local.length !== localFailures.length) { localFailures.splice(0, localFailures.length, ...local); void keepFailures(); }
+    // The stored keys are the ones Pluggy refused: nothing runs on its own until they change or are accepted.
+    const refusal = access && refused?.fingerprint === keysFingerprint(access) ? refused : null;
     const latestLedgerFailure = ledger.failures.at(-1) ?? null, latestLocal = local.at(-1) ?? null;
     // Another writer's time from implausibly far ahead ranks below this clock's, or it would hide every failure since.
     const rank = (date: Date) => credible(date, now()) ? date.valueOf() : Number.NEGATIVE_INFINITY;
     const localIsLatest = latestLocal !== null && (!latestLedgerFailure || rank(latestLocal.at) >= rank(latestLedgerFailure));
-    let lastFailure: SyncFailure | null = null;
-    if (localIsLatest) {
-      // A refused access stops the schedule only while it is still the stored one.
-      const stale = latestLocal.auth && (!access || fingerprintOf(access) !== latestLocal.fingerprint);
-      if (!stale) lastFailure = { at: latestLocal.at, auth: latestLocal.auth, count: local.length + ledger.failures.length };
-    } else if (latestLedgerFailure) lastFailure = { at: latestLedgerFailure, auth: false, count: local.length + ledger.failures.length };
+    const count = local.length + ledger.failures.length;
+    const lastFailure: SyncFailure | null = refusal ? { at: refusal.at, auth: true, count }
+      : localIsLatest ? { at: latestLocal.at, auth: false, count } : latestLedgerFailure ? { at: latestLedgerFailure, auth: false, count } : null;
     const policy = access ? syncSchedulePolicy({ lastSuccessAt: lastSuccess, lastFailure, schedule, now: now() }) : { due: false, nextRunAt: null };
 
     let lastRun: SyncStatus["lastRun"] = null;
-    if (latestLocal && (!ledger.lastRun?.date || rank(latestLocal.at) >= rank(ledger.lastRun.date))) lastRun = { at: latestLocal.at.toISOString(), ok: false, ...latestLocal.view };
+    // While it stands, the refusal is what the app must show, being why nothing runs: even after a later sync by
+    // another process with its own keys.
+    if (refusal) lastRun = { at: refusal.at.toISOString(), ok: false, ...viewFailure(new PluggyError("PLUGGY_AUTH_FAILED", "PLUGGY_AUTH_FAILED", 401)) };
+    else if (latestLocal && (!ledger.lastRun?.date || rank(latestLocal.at) >= rank(ledger.lastRun.date))) lastRun = { at: latestLocal.at.toISOString(), ok: false, ...latestLocal.view };
     else if (ledger.lastRun) {
       const { at, ok, error, id } = ledger.lastRun;
       const failure = ok ? null : ownFailure?.runId === id ? ownFailure.view : viewStoredFailure(error ?? "");
@@ -227,30 +252,27 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
 
   async function syncOnce(access: PluggyAccess) {
     await restore();
-    const fingerprint = fingerprintOf(access);
+    const fingerprint = keysFingerprint(access);
     const remember = (error: unknown) => {
-      const at = now(), auth = isAuthFailure(error);
-      localFailures.push({ at, view: viewFailure(error), auth, fingerprint });
-      if (!auth) return;
-      refused = fingerprint;
-      return options.secrets.set(REFUSED_SECRET, JSON.stringify({ fingerprint, at: at.toISOString() })).catch(() => undefined);
+      if (isAuthFailure(error)) return refuse(fingerprint);
+      localFailures.push({ at: now(), view: viewFailure(error) });
+      return keepFailures();
     };
     let apiKey: string;
     try { apiKey = await authenticate({ clientId: access.clientId, clientSecret: access.clientSecret }, { fetchImpl }); } catch (error) { await remember(error); throw error; }
-    // Pluggy took this access, so no refusal stands any more.
-    if (refused !== null) { refused = null; await options.secrets.delete(REFUSED_SECRET).catch(() => undefined); }
+    await accepted(fingerprint);
     let db: SqliteDatabase;
-    try { db = options.openDatabase(); } catch (error) { remember(error); throw error; }
+    try { db = options.openDatabase(); } catch (error) { await remember(error); throw error; }
     try {
       const before = latestRunId(db);
       try {
         const client = new PluggyClient({ apiKey, fetchImpl, parseJson: parsePythonJson });
         const result = await runSync({ db, client, itemIds: access.itemIds, incremental: true, lookbackDays: LOOKBACK_DAYS, timestamp: () => syncTimestamp(now()) });
         ownRun = { runId: result.runId, counts: result.counts };
-        localFailures.length = 0;
+        if (localFailures.length) { localFailures.length = 0; void keepFailures(); }
       } catch (error) {
         const runId = recordedFailure(db, before);
-        if (runId === null) remember(error);
+        if (runId === null) await remember(error);
         else ownFailure = { runId, view: viewFailure(error) };
         throw error;
       }
@@ -280,8 +302,15 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
     async testConnection(given) {
       const access = parseAccess(given);
       if (!access) return { ok: false, error: "Enter the Client ID, the Client Secret and at least one Item ID." };
+      // An answer about the stored keys is evidence about them, the same as a sync's.
+      await restore();
+      const fingerprint = keysFingerprint(access), stored = await readAccess();
       let apiKey: string;
-      try { apiKey = await authenticate({ clientId: access.clientId, clientSecret: access.clientSecret }, { fetchImpl }); } catch (error) { return { ok: false, error: describeFailure(error) }; }
+      try { apiKey = await authenticate({ clientId: access.clientId, clientSecret: access.clientSecret }, { fetchImpl }); } catch (error) {
+        if (isAuthFailure(error) && stored && keysFingerprint(stored) === fingerprint && refused?.fingerprint !== fingerprint) { await refuse(fingerprint); await notify(); }
+        return { ok: false, error: describeFailure(error) };
+      }
+      if (refused?.fingerprint === fingerprint) { await accepted(fingerprint); await notify(); }
       const client = new PluggyClient({ apiKey, fetchImpl });
       for (const [index, itemId] of access.itemIds.entries()) {
         try { await client.get(`/items/${encodeURIComponent(itemId)}`); } catch (error) { return { ok: false, error: describeFailure(error, { index, total: access.itemIds.length }) }; }
