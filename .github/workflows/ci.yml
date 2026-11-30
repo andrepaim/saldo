@@ -198,11 +198,8 @@ jobs:
         run: npm run build
 
       # The suites of npm test on Windows, one step each, each run after the
-      # build whatever the others did. Two still fail there, so they cannot
-      # fail the job yet: core's (a test file's cleanup cannot remove a ledger
-      # that is still open) and the root's (a migration test reads a schema
-      # checked out with CRLF line endings). Every other suite is required.
-      # The summary below has the counts per suite and the failing tests.
+      # build whatever the others did, and every one required. The summary
+      # below has the counts per suite and the failing tests.
       - name: Unit tests, engine
         id: unit_engine
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -233,19 +230,17 @@ jobs:
         timeout-minutes: 10
         run: npm run test:classification-benchmarks 2>&1 | tee "$RUNNER_TEMP/unit-python.log"
 
-      - name: Unit tests, core (not blocking yet)
+      - name: Unit tests, core
         id: unit_core
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        continue-on-error: true
         timeout-minutes: 10
         run: npm run test:unit --workspace @saldo/core 2>&1 | tee "$RUNNER_TEMP/unit-core.log"
 
       # The root suite, as npm test runs it (the glob is Node's, as under npm
       # on Windows).
-      - name: Unit tests, root (not blocking yet)
+      - name: Unit tests, root
         id: unit_root
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        continue-on-error: true
         timeout-minutes: 10
         run: npx tsx --conditions=@saldo/source --test 'test/*.test.ts' 2>&1 | tee "$RUNNER_TEMP/unit-root.log"
 
@@ -258,8 +253,8 @@ jobs:
             web:${{ steps.unit_web.outcome }}:yes
             desktop:${{ steps.unit_desktop.outcome }}:yes
             python:${{ steps.unit_python.outcome }}:yes
-            core:${{ steps.unit_core.outcome }}:no
-            root:${{ steps.unit_root.outcome }}:no
+            core:${{ steps.unit_core.outcome }}:yes
+            root:${{ steps.unit_root.outcome }}:yes
         run: |
           # Per suite: whether it fails the job, its outcome, then the
           # node:test totals (TAP's "# tests N" lines) or unittest's "Ran N
