@@ -42,6 +42,15 @@ The first screen is "Welcome to Saldo". It asks for three things from Pluggy
 and takes about ten minutes the first time. All of the Pluggy steps happen in a
 browser, at Pluggy.
 
+This screen appears only while no keys are stored and the ledger has never
+held any data. If the ledger already has data, for example because the
+command-line `saldo sync` filled it or because you removed the keys, Saldo
+opens the dashboard instead and the top bar says "Not syncing, no keys". To
+look around first, or if you sync with the command-line tool, click **Open
+Saldo without keys** at the bottom of the screen; you can add keys later in
+Settings. Until the ledger holds data or keys are stored, the screen comes back
+the next time Saldo starts.
+
 1. Sign up at <https://dashboard.pluggy.ai>. A team workspace is created for
    you.
 2. Open **Applications** and create one. Note the **Client ID** and **Client
@@ -169,7 +178,8 @@ A sync that fails changes nothing in the ledger; your data stays as it was.
   keys**. Saldo then stays on Settings: the Pluggy connection says "No keys
   stored yet", the top bar says "Not syncing, no keys" with **Sync now** grey,
   and the tray says the same. Everything already downloaded, including Chat's
-  access to it, keeps working. To start again, click **Add keys**, paste the
+  access to it, keeps working, and the next time Saldo starts it opens the
+  dashboard as usual. To start again, click **Add keys**, paste the
   Client ID, Client Secret and Item IDs, and click **Save keys**; this time
   every field is needed.
 - **Automatic sync** is the schedule above.
@@ -415,7 +425,11 @@ new epoch whenever the account changes or disconnects; the conversation, the
 draft and any turn in progress belong to one epoch and are dropped when it
 ends. Chat also asks for the account each time it is shown and sends nothing
 until that answer arrives. Settings and the sync indicator read
-`SyncStatus.configured` to show the not-syncing state.
+`SyncStatus.configured` to show the not-syncing state. First-run setup opens
+only when `configured` is false, `lastSuccessAt` is null (no completed run in
+`sync_runs`, whoever ran it) and `GET /api/meta` reports no `items` row and no
+`synced_at` on any account, transaction or investment; a failed `/api/meta`
+also opens it, since setup can be left with **Open Saldo without keys**.
 
 ### The per-launch token
 

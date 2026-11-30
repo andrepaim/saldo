@@ -1,9 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { mockDesktopHost, syncStatus } from "./desktop-host";
 
+// No keys, and a ledger that has never held data.
 const unconfigured = () => ({
   sync: syncStatus({ configured: false, lastRun: null, lastSuccessAt: null, nextRunAt: null }),
   pluggy: { configured: false, clientIdHint: null, itemIds: [] },
+  meta: { lastSyncedAt: null, itemCount: 0 },
 });
 
 test.describe("desktop first-run setup", () => {
@@ -84,6 +86,34 @@ test.describe("desktop first-run setup", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
     await expect(page.locator(".sync-banner")).toContainText("Pluggy could not find the Item ID.");
     await expect(page.locator(".sync-banner").getByRole("button", { name: "Open Settings" })).toBeVisible();
+  });
+
+  test("can be left without keys, to look around or to sync with the command-line tool", async ({ page }) => {
+    const mock = await mockDesktopHost(page, unconfigured());
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1, name: "Welcome to Saldo" })).toBeVisible();
+    await expect(page.getByText("Only looking around, or syncing with the saldo command-line tool?")).toBeVisible();
+    await page.getByRole("button", { name: "Open Saldo without keys" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.locator(".sync-indicator")).toContainText("Not syncing, no keys");
+    await expect(page.locator(".sync-indicator").getByRole("button", { name: "Sync now" })).toBeDisabled();
+    expect(mock.sent("PUT", "/api/settings/pluggy")).toHaveLength(0);
+    expect(mock.sent("POST", "/api/sync/run")).toHaveLength(0);
+  });
+
+  test("is only for a ledger that has never held data", async ({ page }) => {
+    // Data the command-line tool synced, or any other rows in the ledger, open the dashboard without keys.
+    const mock = await mockDesktopHost(page, { ...unconfigured(), sync: syncStatus({ configured: false, nextRunAt: null }) });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.locator(".sync-indicator")).toContainText("Not syncing, no keys. Updated");
+    mock.sync = syncStatus({ configured: false, lastRun: null, lastSuccessAt: null, nextRunAt: null });
+    mock.meta = { lastSyncedAt: "2026-08-01T10:00:00.000Z", itemCount: 1 };
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    mock.meta = { lastSyncedAt: null, itemCount: 0 };
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1, name: "Welcome to Saldo" })).toBeVisible();
   });
 
   test("keys that cannot be saved are reported and nothing syncs", async ({ page }) => {

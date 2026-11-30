@@ -4,7 +4,7 @@ import type { Page, Route } from "@playwright/test";
 
 // A fake desktop host for the dashboard. The e2e server is plain `saldo serve`, which has no host routes, so every
 // /api/host, /api/settings/*, /api/sync* and /api/assistant* request is answered here; the rest still reach the
-// seeded server. Each request is recorded so a spec can check exactly what the page sent.
+// seeded server, except /api/meta when a spec gives `meta` to stand for a ledger that holds nothing. Each request is recorded so a spec can check exactly what the page sent.
 
 type SyncSchedule = { kind: "off" } | { kind: "interval"; hours: 6 | 12 | 24 };
 export type SyncStatus = {
@@ -32,6 +32,8 @@ export type HostMock = {
   version: string; assistant: boolean; startAtLogin: boolean | null; sync: SyncStatus;
   pluggy: { configured: boolean; clientIdHint: string | null; itemIds: string[] };
   account: Account;
+  /** What /api/meta answers; unset, the seeded server answers, and its ledger holds data. */
+  meta?: { lastSyncedAt: string | null; itemCount: number };
   requests: Recorded[];
   /** Overrides, consulted before the default behaviour of each route. */
   on: Partial<Record<string, (body: any, mock: HostMock) => Reply | Promise<Reply>>>;
@@ -65,6 +67,7 @@ export async function mockDesktopHost(page: Page, initial: Partial<Omit<HostMock
     if (override) return answer(route, await override(body, mock));
     return answer(route, defaults(key, body, mock));
   });
+  await page.route(/\/api\/meta(\?|$)/, (route) => mock.meta ? route.fulfill({ json: mock.meta }) : route.fallback());
   return mock;
 }
 

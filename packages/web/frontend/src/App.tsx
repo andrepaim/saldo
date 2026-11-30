@@ -8,7 +8,7 @@ import { ClassificationReviewPage } from "./ClassificationReviewPage";
 import { ActivityPage, type ActivityFilters, type ActivityPreset } from "./ActivityPage";
 import { CardsPage } from "./CardsPage";
 import { ChatPage } from "./ChatPage";
-import { loadHost, type HostInfo } from "./host";
+import { loadHost, type HostInfo, type SyncStatus } from "./host";
 import { SettingsPage } from "./SettingsPage";
 import { SetupPage } from "./SetupPage";
 import { SyncIndicator, SyncProblem, useSync } from "./SyncIndicator";
@@ -55,6 +55,17 @@ function periodForMonth(month: string): Period {
   return { from: `${month}-01`, to: `${month}-${String(lastDay).padStart(2, "0")}` };
 }
 
+type LedgerMeta = { lastSyncedAt: string | null; itemCount: number };
+
+// First-run setup is for a ledger that has never held data. Keys removed on purpose, or a ledger the command-line tool
+// syncs, open the dashboard, where the top bar says it is not syncing. A successful sync by either is recorded in the
+// ledger; rows that arrived any other way still carry their sync time.
+async function needsSetup(sync: SyncStatus) {
+  if (sync.configured || sync.lastSuccessAt) return false;
+  const meta = await api<LedgerMeta>("/api/meta").catch(() => null);
+  return !meta || (!meta.lastSyncedAt && !meta.itemCount);
+}
+
 function Icon({ page }: { page: Page }) { return <svg viewBox="0 0 24 24" aria-hidden="true">{icons[page]}</svg>; }
 
 function RailToggle({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
@@ -88,7 +99,7 @@ function App() {
   const [period, setPeriod] = useState(initialPeriod);
   const [planMonth, setPlanMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [reviewMonth, setReviewMonth] = useState<string | null>(null);
-  const [meta, setMeta] = useState<{ lastSyncedAt: string; itemCount: number } | null>(null);
+  const [meta, setMeta] = useState<LedgerMeta | null>(null);
   const changePeriod = (value: Period) => setPeriod(value);
   const [activityPreset, setActivityPreset] = useState<ActivityPreset | null>(null);
   const openActivity = (filters: ActivityFilters, selectedMonth?: string) => {
@@ -111,9 +122,9 @@ function App() {
   }, []);
   const askHost = () => {
     setHostError("");
-    loadHost().then((info) => {
+    loadHost().then(async (info) => {
+      if (info) { sync.setStatus(info.sync); setSetupOpen(await needsSetup(info.sync)); }
       setHost(info);
-      if (info) { sync.setStatus(info.sync); setSetupOpen(!info.sync.configured); }
     }).catch((error) => setHostError(error instanceof Error ? error.message : "unknown error"));
   };
   useEffect(askHost, []);
@@ -153,7 +164,7 @@ function App() {
   if (host === undefined) return <div className="boot"><Loading /></div>;
   if (host && setupOpen) return <SetupPage runSync={sync.runNow} themeToggle={themeToggle} onDone={(status) => { if (status) sync.setStatus(status); setSetupOpen(false); goTo("plan"); }} />;
   const title = PAGE_TITLES[page];
-  const dataVersion = host ? `${meta?.lastSyncedAt ?? ""}|${lastSuccessAt ?? ""}` : meta?.lastSyncedAt;
+  const dataVersion = host ? `${meta?.lastSyncedAt ?? ""}|${lastSuccessAt ?? ""}` : meta?.lastSyncedAt ?? undefined;
   const navButton = (item: Page) => {
     const label = PAGE_LABELS[item];
     return <button key={item} className={page === item ? "active" : ""} aria-current={page === item ? "page" : undefined} onClick={() => { if (item === "review" && (page === "plan" || page === "flexible")) setReviewMonth(planMonth); setPage(item); }} title={label}><Icon page={item} /><span className="nav-label">{label}</span></button>;

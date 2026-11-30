@@ -3,8 +3,9 @@ import { api } from "./api";
 import type { SyncFailureKind, SyncStatus } from "./host";
 import { locateProblem, PluggyForm, type FormProblem, type PluggyAccessInput } from "./PluggyForm";
 
-/** The first screen of the desktop app while no Pluggy access is stored: what Saldo is, then the keys, then the
- * first sync. It hands over to the dashboard once that sync has finished. */
+/** The first screen of the desktop app while no Pluggy access is stored and the ledger has never held data: what Saldo
+ * is, then the keys, then the first sync. It hands over to the dashboard once that sync has finished, or at once for
+ * someone who goes on without keys. */
 export function SetupPage({ runSync, onDone, themeToggle }: {
   runSync: () => Promise<{ status: SyncStatus | null; error: string; kind?: SyncFailureKind }>; onDone: (status: SyncStatus | null) => void; themeToggle: ReactNode;
 }) {
@@ -55,6 +56,10 @@ export function SetupPage({ runSync, onDone, themeToggle }: {
         {phase === "failed" && <div className="setup-skip">
           <p>Your keys are stored. You can fix the problem above and try again, or open Saldo now and choose <b>Sync now</b> later.</p>
           <button type="button" className="secondary" onClick={() => onDone(null)}>Open Saldo now</button>
+        </div>}
+        {phase === "form" && <div className="setup-skip">
+          <p>Only looking around, or syncing with the <code>saldo</code> command-line tool? Open Saldo without keys and add them later in Settings.</p>
+          <button type="button" className="secondary" onClick={() => onDone(null)}>Open Saldo without keys</button>
         </div>}
       </section>
     </main>

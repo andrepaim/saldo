@@ -124,6 +124,21 @@ test.describe("desktop settings", () => {
     await expect(page.locator(".sync-indicator").getByRole("button", { name: "Sync now" })).toBeEnabled();
   });
 
+  test("after the keys are removed, the next launch opens the dashboard, not first-run setup", async ({ page }) => {
+    await mockDesktopHost(page);
+    await page.goto("/#settings");
+    await page.getByRole("button", { name: "Remove these keys" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove keys" }).click();
+    await expect(page.getByText("No keys stored yet")).toBeVisible();
+    await page.goto("/#plan");
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.getByRole("heading", { name: "Welcome to Saldo" })).toHaveCount(0);
+    await expect(page.locator(".sync-indicator")).toContainText("Not syncing, no keys. Updated");
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Connect ChatGPT to start chatting" })).toBeVisible();
+  });
+
   test("says so when the keys could not be removed", async ({ page }) => {
     const mock = await mockDesktopHost(page, { on: { "DELETE /api/settings/pluggy": () => ({ status: 500, json: { error: "disk is full" } }) } });
     await page.goto("/#settings");
