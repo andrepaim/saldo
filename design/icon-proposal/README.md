@@ -1,5 +1,8 @@
 # Saldo icon proposal: Running line
 
+> **Decided on 30 November 2026.** The owner selected Running line and the teal `#0B7D7B`. The masters now live in
+> [`branding/`](../../branding/). This page is kept as the record of the exploration.
+
 30 November 2026. A design proposal for the owner to choose Saldo's icon. Nothing outside this directory has changed.
 
 ## The decision proposed
