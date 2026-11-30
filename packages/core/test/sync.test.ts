@@ -396,7 +396,8 @@ describe("sync runs", () => {
   });
 
   it("decides ownership only by the operating system's lock, so nothing on disk can hand a held lock to another process", async () => {
-    const { file } = ledger();
+    // Only the path is needed: the connection is closed at once, because Windows cannot remove a ledger that is open.
+    const { file, db: unused } = ledger(); unused.close();
     const lock = syncLockPath(file)!;
     const other = await lockProcess(file);
     assert.equal(other.first, "held");
@@ -423,7 +424,8 @@ describe("sync runs", () => {
   });
 
   it("admits exactly one of several processes that start at the same instant", async () => {
-    const { file } = ledger();
+    // Only the path is needed: the connection is closed at once, because Windows cannot remove a ledger that is open.
+    const { file, db: unused } = ledger(); unused.close();
     for (let round = 0; round < 3; round += 1) {
       const contenders = await Promise.all([1, 2, 3, 4].map(() => lockProcess(file)));
       const winners = contenders.filter((contender) => contender.first === "held");
@@ -433,7 +435,8 @@ describe("sync runs", () => {
   });
 
   it("refuses a second holder in the same process, and releases once and at once", () => {
-    const { file } = ledger();
+    // Only the path is needed: the connection is closed at once, because Windows cannot remove a ledger that is open.
+    const { file, db: unused } = ledger(); unused.close();
     const release = acquireSyncLock(file);
     assert.equal(liveSyncLockHolder(file)?.pid, process.pid);
     assert.throws(() => acquireSyncLock(file), (error: SaldoError) => error.code === "CONFLICT" && error.message === `Another sync of this database is running (process ${process.pid}).`);
