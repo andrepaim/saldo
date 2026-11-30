@@ -52,10 +52,11 @@ export function truncate(text: string, max = MAX_TOOL_RESULT_CHARS, advice = "As
 
 const failure = (code: string, message: string) => ({ error: { code, message } });
 const STOPPED = Symbol("stopped");
-/** The work's result, or STOPPED thrown as soon as the signal fires; the work itself is told through the context. */
+/** The work's result, or STOPPED thrown as soon as the signal fires; the work itself is told through the context.
+ * The work keeps its handlers either way, so a rejection after the turn stopped waiting is never unhandled. */
 function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
-  if (signal.aborted) return Promise.reject(STOPPED);
+  if (signal.aborted) { work.catch(() => undefined); return Promise.reject(STOPPED); }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(STOPPED);
     signal.addEventListener("abort", onAbort, { once: true });
@@ -75,6 +76,8 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
   };
 
   async function run(call: FunctionCall, signal?: AbortSignal): Promise<ToolResult> {
+    // A stopped answer starts nothing: no ledger is opened and no handler runs.
+    if (signal?.aborted) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
     const name = resolve(call), capability = name ? offered.get(name) : undefined;
     const ledgerContext = signal ? () => ({ ...context(), signal }) : context;
     return withLedger(ledgerContext, async (ledger, opened): Promise<ToolResult> => {
@@ -91,6 +94,8 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
       try { args = call.arguments.trim() ? JSON.parse(call.arguments) : {}; } catch { return finish(failure("VALIDATION_ERROR", "The arguments are not valid JSON."), false); }
       const parsed = capability.input.safeParse(args);
       if (!parsed.success) return finish(failure("VALIDATION_ERROR", `Invalid arguments. ${issues(parsed.error)}`), false);
+      // Opening the ledger or parsing may have taken long enough for the answer to be stopped.
+      if (signal?.aborted) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
       try {
         return finish(await untilAborted(Promise.resolve(capability.handler(parsed.data as never, ledger)), signal), true);
       } catch (error) {

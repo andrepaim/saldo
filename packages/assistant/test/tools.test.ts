@@ -126,6 +126,37 @@ describe("tool bridge", () => {
     assert.deepEqual(JSON.parse(result.output).notes, ["receipt in [PATH]", "copy at [PATH], kept", "share [PATH]", "share [PATH]", "[PATH]"]);
   });
 
+  it("starts no handler once the answer is stopped, and leaves no rejection unhandled", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let started = 0;
+      const failing = defineCapability({ name: "failing", title: "Failing", description: "Rejects.", access: "read", input: z.object({}),
+        handler: () => { started++; return new Promise((_resolve, reject) => setTimeout(() => reject(new SaldoError("UNEXPECTED_ERROR", "safe query failed")), 20)); } });
+      const interrupted = { ok: false, output: JSON.stringify({ error: { code: "INTERRUPTED", message: "The tool was stopped." } }) };
+      // Already stopped when the call is dispatched.
+      const stopped = new AbortController();
+      stopped.abort();
+      const opened = ledger.opened();
+      assert.deepEqual(await createToolBridge([failing], ledger.context()).run(call("failing"), stopped.signal), interrupted);
+      assert.equal(started, 0);
+      assert.equal(ledger.opened(), opened, "nor is the ledger opened");
+      // Stopped while the ledger is being opened, before the handler would start.
+      const opening = new AbortController();
+      const context = ledger.context();
+      assert.deepEqual(await createToolBridge([failing], () => { opening.abort(); return context(); }).run(call("failing"), opening.signal), interrupted);
+      assert.equal(started, 0);
+      // Stopped while the handler runs: it rejects later, and that rejection is handled.
+      const running = new AbortController();
+      setTimeout(() => running.abort(), 5);
+      assert.deepEqual(await createToolBridge([failing], ledger.context()).run(call("failing"), running.signal), interrupted);
+      assert.equal(started, 1);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.deepEqual(unhandled, []);
+    } finally { process.off("unhandledRejection", onUnhandled); }
+  });
+
   it("reports a missing ledger without its path", async () => {
     const absent = "C:\\Users\\Quillon Vantorp\\.saldo\\finance.db";
     const context = () => ({ databasePath: absent, redact: false, readOnly: null, db: () => openForReadTool(absent, []) });

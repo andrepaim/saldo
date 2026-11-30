@@ -15,12 +15,17 @@ import type { ChatMessage, TurnEvent } from "./types.js";
 export const MAX_TOOL_ROUNDS = 8;
 /** Calls beyond this in one response get an error result instead of running. */
 export const MAX_CALLS_PER_ROUND = 8;
+/** A response asking for more calls than this ends the turn: each call needs an output, even a refusal, and so many
+ * would add up to more than the question's budget. */
+export const MAX_CALLS_PER_RESPONSE = 32;
 export const MAX_QUESTION_CHARS = 8_000;
 export const MAX_HISTORY_MESSAGES = 20;
 export const MAX_HISTORY_CHARS = 40_000;
 /** Characters of tool output one question may gather, across every round: four full results. */
 export const MAX_TURN_TOOL_CHARS = 96_000;
 const OUTPUT_LIMIT = "The tool results for this question have reached the limit for one question. Answer with what the results so far show.";
+const TOO_MANY_CALLS = JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "Too many tool calls at once. Make fewer calls." } });
+const OVER_BUDGET = JSON.stringify({ error: { code: "TOOL_OUTPUT_LIMIT", message: OUTPUT_LIMIT } });
 
 const FINAL_ROUND = "You have used every tool call this question allows. Do not call tools again. Answer now with what the results so far show, and say what is missing.";
 
@@ -118,26 +123,21 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
         if (wrote) { yield { type: "done" }; return; }
         throw new AssistantError("rejected", "This question needed more lookups than one answer allows. Try a narrower question.");
       }
+      if (calls.length > MAX_CALLS_PER_RESPONSE) throw new AssistantError("rejected", "This question needed more lookups than one answer allows. Try a narrower question.");
       toolRounds++;
       input.push(...replayItems(output, replay));
+      // Every output counts against the budget, refusals included, since each one is sent with every later request.
+      const send = (callId: string, text: string) => { budget -= text.length; input.push(functionCallOutput(callId, text)); };
       for (const [index, call] of calls.entries()) {
         if (signal.aborted) throw cancelled();
-        if (index >= MAX_CALLS_PER_ROUND) {
-          input.push(functionCallOutput(call.callId, JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "Too many tool calls at once. Make fewer calls." } })));
-          continue;
-        }
-        if (budget <= 0) {
-          input.push(functionCallOutput(call.callId, JSON.stringify({ error: { code: "TOOL_OUTPUT_LIMIT", message: OUTPUT_LIMIT } })));
-          continue;
-        }
+        if (index >= MAX_CALLS_PER_ROUND) { send(call.callId, TOO_MANY_CALLS); continue; }
+        if (budget <= 0) { send(call.callId, OVER_BUDGET); continue; }
         const name = tools.resolve(call) ?? cleanCode(call.name) ?? "unknown";
         yield { type: "tool", name, status: "started" };
         const result = await tools.run(call, signal);
         if (signal.aborted) throw cancelled();
         yield { type: "tool", name, status: result.ok ? "done" : "failed" };
-        const output = truncate(result.output, budget, OUTPUT_LIMIT);
-        budget -= result.output.length;
-        input.push(functionCallOutput(call.callId, output));
+        send(call.callId, truncate(result.output, budget, OUTPUT_LIMIT));
       }
     }
   } catch (error) {

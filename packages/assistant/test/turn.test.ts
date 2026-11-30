@@ -9,7 +9,7 @@ import { memorySecretStore, type SecretStore } from "@saldo/core/secrets";
 import { engineCapabilities } from "@saldo/engine/mcp";
 // Through the package export, as hosts import it.
 import { createAssistantService } from "@saldo/assistant/service";
-import { capHistory, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, MAX_TURN_TOOL_CHARS, type RoundReport, runTurn } from "../src/turn.js";
+import { capHistory, MAX_CALLS_PER_RESPONSE, MAX_CALLS_PER_ROUND, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, MAX_TURN_TOOL_CHARS, type RoundReport, runTurn } from "../src/turn.js";
 import { readResponseStream } from "../src/chatgpt/protocol.js";
 import { createToolBridge } from "../src/tools.js";
 import type { ChatMessage, TurnEvent } from "@saldo/assistant/types";
@@ -135,6 +135,32 @@ describe("turn loop", () => {
     // The next request may not call tools again.
     assert.match(bodies[1].input.at(-1)?.content ?? "", /Do not call tools again/);
     assert.equal(bodies.length, 2);
+  });
+
+  it("counts every output against the budget, the refusals of calls past the limit included", async () => {
+    // Eight results that leave a little of the budget, then refusals that use up the rest.
+    const sized = defineCapability({ name: "sized", title: "Sized", description: "Sized.", access: "read", input: z.object({}), handler: () => ({ text: "x".repeat(Math.floor(MAX_TURN_TOOL_CHARS / 8) - 120) }) });
+    const calls = Array.from({ length: MAX_CALLS_PER_RESPONSE }, (_, index) => callItem("sized", {}, `call_${index}`));
+    const scripted = [toolRequest(...calls), answer("Done.")], bodies: Array<{ input: Array<Record<string, string>> }> = [];
+    let index = 0;
+    const provider = { stream: (body: unknown, _signal: AbortSignal) => { bodies.push(body as never); return readResponseStream(new Response(frames(scripted[index++])).body); } };
+    const events = await collect(runTurn({ provider, tools: createToolBridge([sized], ledger.context()), model: "m", instructions: "i", history: [], question: "Many?", signal: new AbortController().signal }));
+    assert.deepEqual(terminal(events), [{ type: "done" }]);
+    const outputs = bodies[1].input.filter((item) => item.type === "function_call_output").map((item) => item.output);
+    assert.equal(outputs.length, MAX_CALLS_PER_RESPONSE, "every call is answered");
+    assert.equal(events.filter((event) => event.type === "tool" && event.status === "started").length, MAX_CALLS_PER_ROUND);
+    assert.ok(outputs.slice(0, 8).join("").length < MAX_TURN_TOOL_CHARS, "the results fit");
+    assert.ok(outputs.join("").length > MAX_TURN_TOOL_CHARS, "the refusals do not");
+    // So the next request is the last, as it would be for results that size.
+    assert.match(bodies[1].input.at(-1)?.content ?? "", /Do not call tools again/);
+  });
+
+  it("ends the turn on a response that asks for more calls than can be answered", async () => {
+    const calls = Array.from({ length: MAX_CALLS_PER_RESPONSE + 1 }, (_, index) => callItem("status", {}, `call_${index}`));
+    const { assistant, network } = service([toolRequest(...calls), answer("Never sent.")]);
+    const events = await ask(assistant, "Everything at once?");
+    assert.deepEqual(events, [{ type: "error", code: "rejected", message: "This question needed more lookups than one answer allows. Try a narrower question." }]);
+    assert.equal(network.responses().length, 1);
   });
 
   it("stops waiting on a tool that is running when the answer is stopped, and tells the tool", async () => {
