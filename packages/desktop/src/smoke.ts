@@ -11,17 +11,13 @@ import { createWindow } from "./window.js";
 // passed. Main has already pointed userData and SALDO_HOME at a temporary directory.
 
 export const SMOKE_DEADLINE_MS = 90_000;
-/** What the dashboard rendered, read in the page: its stable hooks first, then (fallback, for a dashboard built
- * without them) the headings of the setup screen and of the page shown when it could not start. Empty while it has
- * rendered none of these. */
+/** What the dashboard rendered, read in the page from the hooks it marks its setup screen, its main view and its
+ * start failure with. Empty while it has rendered none of these. */
 const RENDERED = `(() => {
   const has = (selector) => document.querySelector(selector) !== null;
-  const heading = (selector) => document.querySelector(selector)?.textContent ?? "";
   if (has('[data-testid="saldo-start-failed"]')) return "start-failed";
   if (has('[data-testid="saldo-setup"]')) return "setup";
   if (has('[data-testid="saldo-dashboard"]')) return "dashboard";
-  if (heading("#root h2") === "Saldo could not start") return "start-failed (by its heading)";
-  if (heading("#root h1") === "Welcome to Saldo") return "setup (by its heading)";
   return "";
 })()`;
 
@@ -111,7 +107,7 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
         await window.loadURL(`${origin}/`);
         const rendered: string = await until(() => window.webContents.executeJavaScript(RENDERED), (seen: string) => seen !== "", 30_000);
         expect(rendered !== "", "the dashboard rendered nothing within 30 s");
-        expect(!rendered.startsWith("start-failed"), `the dashboard could not start: it shows ${rendered}`);
+        expect(rendered !== "start-failed", `the dashboard could not start: it shows ${rendered}`);
         console.log(`     the window shows: ${rendered}`);
       } },
       { name: "window requests carry the token", run: async () => {
