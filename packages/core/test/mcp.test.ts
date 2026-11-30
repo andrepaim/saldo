@@ -235,6 +235,61 @@ describe("tool output sanitizer", () => {
       // Prose up to four words before a later separator joins the path: more is hidden, never less.
       ["/tmp/x and PIX/TED", "[PATH]"],
       ["/tmp/x paid BRL 230 via PIX/TED", "[PATH] paid BRL 230 via PIX/TED"],
+      // Text between a backslash path and a later backslash on the line is masked with it.
+      ["C:\\a\\b.txt then Food\\Drinks", "[PATH]"],
+      ["C:\\Users\\Quillon. See Food\\Drinks", "[PATH]"],
+      // So does a last file name of more than four words with an extension.
+      ["C:\\docs\\notas fiscais de agosto do ano.pdf", "[PATH] fiscais de agosto do ano.pdf"],
+      // A forward-slash folder name of more than five words shows its tail.
+      ["/Users/Maria da Silva e Costa Plimth/x.db", "[PATH] da Silva e Costa Plimth/x.db"],
+    ]);
+  });
+
+  it("carries a backslash path across spaces to its last backslash, however many words a folder name has", () => {
+    masked([
+      ["C:\\Users\\Maria da Silva e Costa\\Documents\\ledger.db", "[PATH]"],
+      ["saved in C:\\Users\\Maria da Silva e Costa\\Documents\\ledger.db, then copied", "saved in [PATH], then copied"],
+      // A long name in the first, a middle and the last-but-one folder.
+      ["D:\\Fotos da Família Quuxwell e Vantorp 2026\\Viagem\\a.jpg", "[PATH]"],
+      ["C:\\Users\\Quillon\\Notas Fiscais de Zorbina da Silva e Costa Plimth\\2026\\recibo.pdf", "[PATH]"],
+      ["C:\\Users\\Quillon\\Documents\\Notas Fiscais de Zorbina da Silva e Costa\\recibo.pdf BRL 230", "[PATH] BRL 230"],
+      ["\\\\nas-vantorp\\Maria da Silva e Costa Quuxwell\\ledger.db", "[PATH]"],
+      ["\\\\?\\C:\\Users\\Maria da Silva e Costa\\ledger.db", "[PATH]"],
+      // An initial or an abbreviation inside a folder name does not end it.
+      ["C:\\Users\\Maria J. Silva\\Documents\\x.db", "[PATH]"],
+      ["C:\\Users\\Dr. Zorbina Plimth\\x.db", "[PATH]"],
+      ["C:\\Users\\Silva, Maria\\x.db", "[PATH]"],
+    ]);
+  });
+
+  it("never carries a backslash path over a forward slash, a date, a URL or another path", () => {
+    masked([
+      ["receipt C:\\docs\\bill.pdf BRL 230 12/11/2026", "receipt [PATH] BRL 230 12/11/2026"],
+      ["C:\\docs\\bill.pdf 12/11/2026 Food\\Drinks", "[PATH] 12/11/2026 Food\\Drinks"],
+      ["C:\\Users\\Quillon\\bill.pdf from https://example.test/a/b", "[PATH] from https://example.test/a/b"],
+      ["C:\\docs\\bill.pdf via https://example.test/a and Food\\Drinks", "[PATH] via https://example.test/a and Food\\Drinks"],
+      ["C:\\docs\\bill.pdf at 10:30 and Food\\Drinks", "[PATH] at 10:30 and Food\\Drinks"],
+      ["C:\\a\\b.txt and \\\\nas\\share\\c.txt", "[PATH] and [PATH]"],
+      ["C:\\a\\b.txt and /home/quillon/c.txt", "[PATH] and [PATH]"],
+      ["C:\\Users\\Maria da Silva\\a.txt, D:\\Zorbina Plimth\\b.txt", "[PATH], [PATH]"],
+      // A sentence that ends after a file name ends the path.
+      ["Saved to C:\\a\\b.txt. Category Food\\Drinks", "Saved to [PATH]. Category Food\\Drinks"],
+      ["Saved to C:\\a\\b.txt; category Food\\Drinks", "Saved to [PATH]; category Food\\Drinks"],
+      ["Saved to C:\\a\\b.txt\ncategory Food\\Drinks", "Saved to [PATH]\ncategory Food\\Drinks"],
+    ]);
+  });
+
+  it("carries a forward-slash path only to a later word that is itself path-like", () => {
+    masked([
+      ["C:/docs/bill.pdf 12/11/2026", "[PATH] 12/11/2026"],
+      ["C:/Users/Maria Silva/bill.pdf paid BRL 230 on 12/11/2026", "[PATH] paid BRL 230 on 12/11/2026"],
+      ["C:/Users/Maria da Silva e Costa/bill.pdf 1/2 paid", "[PATH] 1/2 paid"],
+      ["//nas/Maria da Silva/ledger.db on 12/11/2026", "[PATH] on 12/11/2026"],
+      ["/home/Maria da Silva/Documents/ledger.db", "[PATH]"],
+      ["/Users/Maria da Silva e Costa/Documents/ledger.db, kept", "[PATH], kept"],
+      ["~/Notas Fiscais/2026/recibo.pdf paid 12/11/2026", "[PATH] paid 12/11/2026"],
+      ["/home/quillon/bill.pdf see https://example.test/a/b", "[PATH] see https://example.test/a/b"],
+      ["/home/quillon/bill.pdf and C:\\docs\\b.txt", "[PATH] and [PATH]"],
     ]);
   });
 
