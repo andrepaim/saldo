@@ -332,6 +332,24 @@ describe("sync service", () => {
     assert.equal(JSON.parse(String(await run.secrets.get("pluggy.refused"))).length, 10);
   });
 
+  it("does not try refused keys that replaced the stored ones after a scheduled run was found due", async () => {
+    const run = harness();
+    run.pluggy.state.secret = "the-real-secret";
+    // Keys B are refused; then keys A are stored, never tried, and due.
+    await run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item"], "secret-b")));
+    await rejection(run.service.runNow());
+    assert.equal(run.pluggy.state.authCalls, 1);
+    const keysA = JSON.stringify(access(["item"])), keysB = JSON.stringify(access(["item"], "secret-b"));
+    // Settings saves B again between the scheduler's look at the stored keys and the run reading them.
+    let reads = 0;
+    const secrets: SecretStore = { ...run.secrets, get: async (name) => name === PLUGGY_SECRET ? (reads++ === 0 ? keysA : keysB) : run.secrets.get(name) };
+    const service = createSyncService({ secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined },
+      fetchImpl: run.pluggy.fetchImpl, now: () => run.clock.now });
+    await service.runIfDue();
+    assert.ok(reads >= 2, "the run read the keys again");
+    assert.equal(run.pluggy.state.authCalls, 1, "the refused keys were not sent to Pluggy");
+  });
+
   it("reads a refusal kept on its own, as before there could be several", async () => {
     const run = harness();
     run.pluggy.state.secret = "the-real-secret";

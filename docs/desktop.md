@@ -458,8 +458,8 @@ Only a `401` or `403` from Pluggy's `POST /auth` is a `credentials` failure,
 and only that one stops the schedule (`isAuthFailure`); a timeout, a rate limit
 or an outage at `/auth` is `network` or `other` and is retried. The refusal is
 also written to the `SecretStore` as `pluggy.refused`: for each of the last ten
-refused accesses, a SHA-256 fingerprint of the Client ID, the secret and the
-sorted Item IDs, and the time, never the access itself. After a restart the
+refused accesses, a SHA-256 fingerprint of the Client ID and the secret, and
+the time, never the access itself. After a restart the
 service reads them back, so a refused access is not tried again; each entry is
 removed only when Pluggy accepts those exact keys. A read of the store that
 fails is retried on the next use and never taken for "nothing stored", so

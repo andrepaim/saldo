@@ -298,11 +298,14 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
     } finally { db.close(); }
   }
 
-  function runNow(): Promise<SyncStatus> {
+  /** `scheduled` is a run nobody asked for: it was found due for the keys stored a moment ago, and keys saved since that
+   * Pluggy has already refused are not tried on its account. */
+  function runNow(scheduled = false): Promise<SyncStatus> {
     if (current) return current;
     const run = (async () => {
       const access = await readAccess();
       if (!access) throw new SaldoError("VALIDATION_ERROR", "Pluggy is not set up yet. Add the Client ID, Client Secret and Item IDs in Settings.", 2, 400, { code: "NOT_CONFIGURED" });
+      if (scheduled && refused.has(keysFingerprint(access))) return status();
       active = true;
       await notify();
       let failure: { error: unknown } | null = null;
@@ -317,7 +320,7 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
 
   return {
     status,
-    runNow,
+    runNow: () => runNow(),
     async testConnection(given) {
       const access = parseAccess(given);
       if (!access) return { ok: false, error: "Enter the Client ID, the Client Secret and at least one Item ID." };
@@ -349,7 +352,7 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
         const state = await snapshot();
         // A sync another process holds (the CLI) counts as this one's turn.
         if (!state.status.configured || state.status.running || !state.due) return;
-        await runNow();
+        await runNow(true);
       } catch { /* recorded, and reported through status() and onChange */ }
     },
   };
