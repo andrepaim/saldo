@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { Loading } from "./components";
 import { day } from "./format";
 import { FlexibleSpendingPage } from "./FlexibleSpendingPage";
 import { PlanPage } from "./PlanPage";
 import { ClassificationReviewPage } from "./ClassificationReviewPage";
 import { ActivityPage, type ActivityFilters, type ActivityPreset } from "./ActivityPage";
 import { CardsPage } from "./CardsPage";
+import { ChatPage } from "./ChatPage";
+import { loadHost, type HostInfo } from "./host";
+import { SettingsPage } from "./SettingsPage";
+import { SetupPage } from "./SetupPage";
+import { SyncIndicator, SyncProblem, useSync } from "./SyncIndicator";
 import type { Period } from "./types";
 
-type Page = "activity" | "cards" | "plan" | "flexible" | "review";
+type Page = "activity" | "cards" | "plan" | "flexible" | "review" | "chat" | "settings";
 
 function initialPeriod(): Period {
   const to = new Date().toISOString().slice(0, 10);
@@ -23,15 +29,19 @@ const icons: Record<Page, ReactNode> = {
   plan: <><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></>,
   flexible: <><path d="M4 7h16v12H4z"/><path d="M7 4h10v3M7 11h5M16 14h2"/></>,
   review: <><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></>,
+  chat: <><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/><path d="M8 10h8M8 13h5"/></>,
+  settings: <><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></>,
 };
 
-const ALL_PAGES: Page[] = ["activity", "cards", "plan", "flexible", "review"];
+const ALL_PAGES: Page[] = ["activity", "cards", "plan", "flexible", "review", "chat", "settings"];
 const VISIBLE_PAGES: Page[] = ["plan", "flexible", "cards", "activity", "review"];
+// Chat and Settings exist only inside the desktop app; plain `saldo serve` has no host to drive them.
+const DESKTOP_PAGES: Page[] = ["chat", "settings"];
 const PAGE_LABELS: Record<Page, string> = {
-  activity: "Activity", cards: "Cards", plan: "Plan", flexible: "Flexible spending", review: "Review",
+  activity: "Activity", cards: "Cards", plan: "Plan", flexible: "Flexible spending", review: "Review", chat: "Chat", settings: "Settings",
 };
 const PAGE_TITLES: Record<Page, string> = {
-  activity: "Activity", cards: "Cards", plan: "Plan vs actual", flexible: "Flexible spending", review: "Transaction review",
+  activity: "Activity", cards: "Cards", plan: "Plan vs actual", flexible: "Flexible spending", review: "Transaction review", chat: "Chat", settings: "Settings",
 };
 
 function pageFromHash(): Page {
@@ -65,6 +75,16 @@ function ThemeToggle({ isDark, onToggle }: { isDark: boolean; onToggle: () => vo
 
 function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
+  // undefined while asking, null for plain `saldo serve`, the description inside the desktop app.
+  const [host, setHost] = useState<HostInfo | null | undefined>(undefined);
+  const [hostError, setHostError] = useState("");
+  const [setupOpen, setSetupOpen] = useState(false);
+  // Chat stays mounted (hidden) once opened, so its conversation, and any answer still arriving, survive a visit to another page.
+  const [chatOpened, setChatOpened] = useState(false);
+  useEffect(() => { if (page === "chat") setChatOpened(true); }, [page]);
+  const sync = useSync(Boolean(host));
+  const [focusRequest, setFocusRequest] = useState(0);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const [period, setPeriod] = useState(initialPeriod);
   const [planMonth, setPlanMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [reviewMonth, setReviewMonth] = useState<string | null>(null);
@@ -89,6 +109,22 @@ function App() {
     window.addEventListener("focus", refreshMeta);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refreshMeta); };
   }, []);
+  const askHost = () => {
+    setHostError("");
+    loadHost().then((info) => {
+      setHost(info);
+      if (info) { sync.setStatus(info.sync); setSetupOpen(!info.sync.configured); }
+    }).catch((error) => setHostError(error instanceof Error ? error.message : "unknown error"));
+  };
+  useEffect(askHost, []);
+  const desktopPages = host ? DESKTOP_PAGES.filter((item) => item !== "chat" || host.features.assistant) : [];
+  useEffect(() => { if (host !== undefined && DESKTOP_PAGES.includes(page) && !desktopPages.includes(page)) setPage("plan"); }, [host, page]);
+  // A finished sync changes what every page shows: re-read the ledger's own sync time straight away.
+  const lastSuccessAt = sync.status?.lastSuccessAt;
+  useEffect(() => { if (lastSuccessAt) api<NonNullable<typeof meta>>("/api/meta").then(setMeta).catch(() => undefined); }, [lastSuccessAt]);
+  // Arriving from a link inside a page (not the sidebar) puts focus on the new page's title.
+  const goTo = (target: Page) => { setPage(target); setFocusRequest((value) => value + 1); };
+  useEffect(() => { if (focusRequest) titleRef.current?.focus(); }, [focusRequest]);
   useEffect(() => {
     const followHash = () => setPage(pageFromHash());
     window.addEventListener("hashchange", followHash);
@@ -112,36 +148,50 @@ function App() {
     return () => mq.removeEventListener("change", compute);
   }, [theme]);
 
+  const themeToggle = <ThemeToggle isDark={isDark} onToggle={() => setTheme(isDark ? "light" : "dark")} />;
+  if (hostError) return <div className="boot"><div className="empty error"><h2>Saldo could not start</h2><p>{hostError}</p><button type="button" className="secondary" onClick={askHost}>Try again</button></div></div>;
+  if (host === undefined) return <div className="boot"><Loading /></div>;
+  if (host && setupOpen) return <SetupPage runSync={sync.runNow} themeToggle={themeToggle} onDone={(status) => { if (status) sync.setStatus(status); setSetupOpen(false); goTo("plan"); }} />;
   const title = PAGE_TITLES[page];
-  return <div className={`shell${railCollapsed ? " rail-collapsed" : ""}`}>
+  const dataVersion = host ? `${meta?.lastSyncedAt ?? ""}|${lastSuccessAt ?? ""}` : meta?.lastSyncedAt;
+  const navButton = (item: Page) => {
+    const label = PAGE_LABELS[item];
+    return <button key={item} className={page === item ? "active" : ""} aria-current={page === item ? "page" : undefined} onClick={() => { if (item === "review" && (page === "plan" || page === "flexible")) setReviewMonth(planMonth); setPage(item); }} title={label}><Icon page={item} /><span className="nav-label">{label}</span></button>;
+  };
+  return <div className={`shell${host ? " desktop" : ""}${railCollapsed ? " rail-collapsed" : ""}`}>
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">S</div><div className="nav-label"><strong>Saldo</strong><span>Personal finance</span></div></div>
       <nav>
-        {VISIBLE_PAGES.map((item) => {
-          const label = PAGE_LABELS[item];
-          return <button key={item} className={page === item ? "active" : ""} onClick={() => { if (item === "review" && (page === "plan" || page === "flexible")) setReviewMonth(planMonth); setPage(item); }} title={label}><Icon page={item} /><span className="nav-label">{label}</span></button>;
-        })}
+        {VISIBLE_PAGES.map(navButton)}
+        {desktopPages.includes("chat") && navButton("chat")}
       </nav>
+      {desktopPages.includes("settings") && <div className="sidebar-end">{navButton("settings")}</div>}
       <div className="sidebar-foot">
         <div className="privacy-note"><span className="privacy-dot" />Local & private<div>Your database stays on this machine.</div></div>
         <RailToggle collapsed={railCollapsed} onToggle={() => setRailCollapsed((value) => !value)} />
       </div>
     </aside>
-    <main className={page === "review" ? "review-main" : undefined}>
+    <main className={page === "review" ? "review-main" : page === "chat" ? "chat-main" : undefined}>
       <header className="topbar">
-        <div><p className="eyebrow">MY FINANCES</p><h1>{title}</h1></div>
+        <div><p className="eyebrow">MY FINANCES</p><h1 ref={titleRef} tabIndex={-1}>{title}</h1></div>
         <div className="header-actions">
-          <div className="sync"><span />{meta?.lastSyncedAt ? `Synced ${day(meta.lastSyncedAt)}` : "Local data"}</div>
-          <ThemeToggle isDark={isDark} onToggle={() => setTheme(isDark ? "light" : "dark")} />
+          {host && sync.status
+            ? <SyncIndicator status={sync.status} busy={sync.busy} onSync={() => void sync.runNow()} />
+            : <div className="sync"><span />{meta?.lastSyncedAt ? `Synced ${day(meta.lastSyncedAt)}` : "Local data"}</div>}
+          {themeToggle}
           {(page === "activity" || page === "cards" || (page === "review" && !reviewMonth)) && <DateRange period={period} onChange={changePeriod} />}
         </div>
       </header>
+      {host && sync.status && <SyncProblem status={sync.status} actionError={sync.actionError} onSettings={page === "settings" ? undefined : () => goTo("settings")} />}
       <div className="content">
-        {page === "activity" && <ActivityPage period={period} dataVersion={meta?.lastSyncedAt} preset={activityPreset} />}
-        {page === "cards" && <CardsPage period={period} dataVersion={meta?.lastSyncedAt} onActivity={openActivity} />}
-        {page === "plan" && <PlanPage month={planMonth} onMonthChange={setPlanMonth} dataVersion={meta?.lastSyncedAt} onActivity={(filters) => openActivity(filters, planMonth)} />}
-        {page === "flexible" && <FlexibleSpendingPage month={planMonth} onMonthChange={setPlanMonth} dataVersion={meta?.lastSyncedAt} onActivity={(filters) => openActivity(filters, planMonth)} />}
+        {page === "activity" && <ActivityPage period={period} dataVersion={dataVersion} preset={activityPreset} />}
+        {page === "cards" && <CardsPage period={period} dataVersion={dataVersion} onActivity={openActivity} />}
+        {page === "plan" && <PlanPage month={planMonth} onMonthChange={setPlanMonth} dataVersion={dataVersion} onActivity={(filters) => openActivity(filters, planMonth)} />}
+        {page === "flexible" && <FlexibleSpendingPage month={planMonth} onMonthChange={setPlanMonth} dataVersion={dataVersion} onActivity={(filters) => openActivity(filters, planMonth)} />}
         {page === "review" && <ClassificationReviewPage period={period} planMonth={planMonth} month={reviewMonth} onMonthChange={setReviewMonth} />}
+        {chatOpened && host?.features.assistant && <div className="chat-host" hidden={page !== "chat"}><ChatPage active={page === "chat"} onSettings={() => goTo("settings")} /></div>}
+        {page === "settings" && host && sync.status && <SettingsPage host={host} sync={sync.status} syncBusy={sync.busy} onSyncNow={() => void sync.runNow()}
+          onSyncStatus={sync.setStatus} onStartAtLogin={(on) => setHost({ ...host, startAtLogin: on })} />}
       </div>
     </main>
   </div>;

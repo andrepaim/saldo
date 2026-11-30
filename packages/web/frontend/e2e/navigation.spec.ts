@@ -23,6 +23,19 @@ test.describe("shell navigation", () => {
     }
   });
 
+  test("plain saldo serve has no Settings, Chat or sync controls", async ({ page }) => {
+    const host = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/host");
+    await page.goto("/");
+    expect((await host).status()).toBe(404);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.locator(".sync")).toBeVisible();
+    for (const name of ["Settings", "Chat", "Sync now"]) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+    await page.goto("/#settings");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await page.goto("/#chat");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+  });
+
   test("toggles the theme and remembers the choice across a reload", async ({ page }) => {
     await page.goto("/");
     const toggle = page.getByRole("button", { name: /Switch to (light|dark) theme/ });

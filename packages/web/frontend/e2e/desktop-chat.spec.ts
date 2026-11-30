@@ -1,0 +1,238 @@
+import { expect, test, type Page } from "@playwright/test";
+import { connectedAccount, mockDesktopHost, signedOut, sse, streamingTurns } from "./desktop-host";
+
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "accepted"));
+const ask = async (page: Page, question: string) => {
+  await page.getByLabel("Your question").fill(question);
+  await page.getByLabel("Your question").press("Enter");
+};
+
+test.describe("desktop chat", () => {
+  test("without a ChatGPT account it explains and links to Settings", async ({ page }) => {
+    await mockDesktopHost(page, { account: signedOut() });
+    await page.goto("/#chat");
+    await expect(page.getByRole("heading", { name: "Connect ChatGPT to start chatting" })).toBeVisible();
+    await expect(page.getByText("using your own ChatGPT Plus or Pro plan")).toBeVisible();
+    await expect(page.getByLabel("Your question")).toHaveCount(0);
+    await page.getByRole("button", { name: "Open Settings" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
+    await expect(page.getByRole("button", { name: "Continue with ChatGPT" })).toBeVisible();
+  });
+
+  test("asks once for the privacy notice and remembers the answer", async ({ page }) => {
+    await mockDesktopHost(page, { account: connectedAccount() });
+    await page.goto("/#chat");
+    await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();
+    await expect(page.getByText("are sent to OpenAI under your own ChatGPT account")).toBeVisible();
+    await expect(page.getByText("Names and identifiers, such as people, account numbers and document numbers, are masked")).toBeVisible();
+    await expect(page.getByText("The assistant can only read.")).toBeVisible();
+    await expect(page.getByLabel("Your question")).toHaveCount(0);
+    await page.getByRole("button", { name: "I understand, start chatting" }).click();
+    await expect(page.getByLabel("Your question")).toBeFocused();
+    await page.reload();
+    await expect(page.getByLabel("Your question")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Before your first question" })).toHaveCount(0);
+  });
+
+  test("streams an answer with quiet tool activity, then sends it back as history", async ({ page }) => {
+    await acceptNotice(page);
+    await mockDesktopHost(page, { account: connectedAccount() });
+    const stream = await streamingTurns(page);
+    try {
+      await page.goto("/#chat");
+      await expect(page.getByText("Answering with Invented Model A on your ChatGPT plan.")).toBeVisible();
+      await ask(page, "How much did I spend on groceries?");
+      await stream.opened();
+      expect(stream.state.bodies[0]).toEqual({ history: [], question: "How much did I spend on groceries?" });
+      const answer = page.getByRole("article", { name: "Answer" });
+      await expect(answer).toHaveAttribute("aria-busy", "true");
+      await expect(page.getByRole("button", { name: "Stop the answer" })).toBeVisible();
+
+      stream.send({ type: "tool", name: "saldo.transaction_search", status: "started" });
+      await expect(answer.getByText("Looking at your transactions…")).toBeVisible();
+      stream.send({ type: "tool", name: "saldo.transaction_search", status: "done" });
+      stream.send({ type: "tool", name: "card_spending", status: "failed" });
+      await expect(answer.getByText("Looked at your transactions")).toBeVisible();
+      await expect(answer.getByText("Could not read your credit cards")).toBeVisible();
+      stream.send({ type: "text", delta: "You spent " });
+      await expect(answer).toContainText("You spent");
+      stream.send({ type: "text", delta: "**R$ 1.234** on groceries." });
+      stream.send({ type: "done" });
+      stream.end();
+      await expect(answer.locator("strong")).toHaveText("R$ 1.234");
+      await expect(answer).toHaveAttribute("aria-busy", "false");
+      await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+      await expect(page.getByText(/transaction_search|card_spending/)).toHaveCount(0);
+      await expect(page.getByLabel("Your question")).toBeFocused();
+
+      await ask(page, "And last month?");
+      await stream.opened();
+      expect(stream.state.bodies[1]).toEqual({ history: [
+        { role: "user", text: "How much did I spend on groceries?" },
+        { role: "assistant", text: "You spent **R$ 1.234** on groceries." },
+      ], question: "And last month?" });
+      stream.send({ type: "done" });
+      stream.end();
+    } finally { await stream.close(); }
+  });
+
+  test("Stop ends the request and keeps what was already written", async ({ page }) => {
+    await acceptNotice(page);
+    await mockDesktopHost(page, { account: connectedAccount() });
+    const stream = await streamingTurns(page);
+    try {
+      await page.goto("/#chat");
+      await ask(page, "What did I spend this week?");
+      await stream.opened();
+      stream.send({ type: "text", delta: "So far this week you" });
+      const answer = page.getByRole("article", { name: "Answer" });
+      await expect(answer).toContainText("So far this week you");
+      await page.getByRole("button", { name: "Stop the answer" }).click();
+      await expect(answer.getByText("Stopped.")).toBeVisible();
+      await expect(answer).toContainText("So far this week you");
+      await expect(answer.getByRole("alert")).toHaveCount(0);
+      await expect.poll(() => stream.state.closed).toBe(true);
+      await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+    } finally { await stream.close(); }
+  });
+
+  test("each error gets its own plain sentence", async ({ page }) => {
+    await acceptNotice(page);
+    let reply: unknown[] = [];
+    const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse(reply) }) } });
+    const cases: Array<{ code: string; text: string; action?: string }> = [
+      { code: "quota", text: "You have reached your ChatGPT plan's usage limit for now. Try again later." },
+      { code: "not_connected", text: "Saldo is no longer signed in to ChatGPT. Sign in again in Settings.", action: "Open Settings" },
+      { code: "entitlement", text: "Your ChatGPT plan does not include this. Chat needs a ChatGPT Plus or Pro plan.", action: "Open Settings" },
+      { code: "unavailable", text: "ChatGPT could not answer just now. Try again.", action: "Try again" },
+      { code: "rejected", text: "Something went wrong and the answer could not be finished. Try again.", action: "Try again" },
+      { code: "internal", text: "Something went wrong and the answer could not be finished. Try again.", action: "Try again" },
+    ];
+    await page.goto("/#chat");
+    const answer = page.getByRole("article", { name: "Answer" });
+    for (const item of cases) {
+      reply = [{ type: "text", delta: "Partial " }, { type: "error", code: item.code, message: "Upstream detail that is never shown" }];
+      await ask(page, `Question for ${item.code}`);
+      await expect(answer.getByRole("alert")).toContainText(item.text);
+      if (item.action) await expect(answer.getByRole("alert").getByRole("button", { name: item.action })).toBeVisible();
+      else await expect(answer.getByRole("alert").getByRole("button")).toHaveCount(0);
+      await expect(page.getByText("Upstream detail that is never shown")).toHaveCount(0);
+      await page.getByRole("button", { name: "New chat" }).click();
+      await expect(answer).toHaveCount(0);
+    }
+
+    // Cancelled is not an error to the user.
+    reply = [{ type: "error", code: "cancelled", message: "cancelled" }];
+    await ask(page, "Question that is cancelled");
+    await expect(answer.getByText("Stopped.")).toBeVisible();
+    await expect(answer.getByRole("alert")).toHaveCount(0);
+
+    // Try again asks the same question once more, in place of the failed answer.
+    await page.getByRole("button", { name: "New chat" }).click();
+    reply = [{ type: "error", code: "unavailable", message: "busy" }];
+    await ask(page, "Question asked twice");
+    await expect(answer.getByRole("alert")).toBeVisible();
+    reply = [{ type: "text", delta: "Second time lucky." }, { type: "done" }];
+    await answer.getByRole("button", { name: "Try again" }).click();
+    await expect(answer).toHaveText("Second time lucky.");
+    await expect(page.locator(".chat-message.user")).toHaveCount(1);
+    const turns = mock.sent("POST", "/api/assistant/turns");
+    expect(turns.at(-1)?.body).toEqual({ history: [], question: "Question asked twice" });
+
+    // A turn the server refuses before streaming: a refused question says why in the server's words, anything else
+    // is a plain failure to answer.
+    await page.getByRole("button", { name: "New chat" }).click();
+    mock.on["POST /api/assistant/turns"] = () => ({ status: 400, json: { error: "This conversation is too long to continue. Start a new one.", code: "VALIDATION_ERROR" } });
+    await ask(page, "Question refused");
+    await expect(answer.getByRole("alert")).toHaveText("This conversation is too long to continue. Start a new one.");
+    await page.getByRole("button", { name: "New chat" }).click();
+    mock.on["POST /api/assistant/turns"] = () => ({ status: 404, json: { error: "Not found" } });
+    await ask(page, "Question with no assistant");
+    await expect(answer.getByRole("alert")).toContainText("ChatGPT could not answer just now. Try again.");
+    await expect(page.getByLabel("Your question")).toHaveAttribute("maxlength", "4000");
+  });
+
+  test("shows markup in an answer as text and formats lists and tables", async ({ page }) => {
+    await acceptNotice(page);
+    const text = [
+      "<img src=x onerror=\"window.injected=1\"><script>window.injected=2</script> <b>not bold</b> and **bold**",
+      "",
+      "- First item with `code`",
+      "- Second item",
+      "",
+      "1. One",
+      "2. Two",
+      "",
+      "| Month | Total |",
+      "| --- | ---: |",
+      "| Jan | R$ 10,00 |",
+      "| Feb | R$ 20,00 |",
+    ].join("\n");
+    await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "text", delta: text }, { type: "done" }]) }) } });
+    await page.goto("/#chat");
+    await page.getByRole("button", { name: "Where did most of my money go last month?" }).click();
+    const answer = page.getByRole("article", { name: "Answer" });
+    await expect(answer).toContainText("<b>not bold</b>");
+    await expect(answer).toContainText("<img src=x onerror=\"window.injected=1\"><script>window.injected=2</script>");
+    await expect(page.locator(".chat-log img, .chat-log script, .chat-log b")).toHaveCount(0);
+    expect(await page.evaluate(() => (window as { injected?: number }).injected)).toBeUndefined();
+    await expect(answer.locator("strong")).toHaveText("bold");
+    await expect(answer.locator("ul > li")).toHaveText(["First item with code", "Second item"]);
+    await expect(answer.locator("ul code")).toHaveText("code");
+    await expect(answer.locator("ol > li")).toHaveText(["One", "Two"]);
+    await expect(answer.getByRole("columnheader")).toHaveText(["Month", "Total"]);
+    await expect(answer.getByRole("row")).toHaveCount(3);
+    await expect(answer.getByRole("cell", { name: "R$ 20,00" })).toHaveClass("amount");
+    await expect(page.locator(".chat-message.user")).toHaveText("You asked: Where did most of my money go last month?");
+
+    await page.getByRole("button", { name: "New chat" }).click();
+    await expect(page.locator(".chat-message")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Where did most of my money go last month?" })).toBeVisible();
+  });
+
+  test("keeps the conversation when the user visits another page and comes back", async ({ page }) => {
+    await acceptNotice(page);
+    await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "text", delta: "Invented answer." }, { type: "done" }]) }) } });
+    await page.goto("/#chat");
+    await ask(page, "What did I spend this week?");
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
+    await page.getByLabel("Your question").fill("A half-typed follow-up");
+    await page.getByRole("button", { name: "Activity", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Activity");
+    await expect(page.getByLabel("Your question")).toBeHidden();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(page.locator(".chat-message.user")).toHaveText("You asked: What did I spend this week?");
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
+    await expect(page.getByLabel("Your question")).toHaveValue("A half-typed follow-up");
+    await page.getByRole("button", { name: "New chat" }).click();
+    await expect(page.locator(".chat-message")).toHaveCount(0);
+    await page.getByRole("button", { name: "Activity", exact: true }).click();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(page.locator(".chat-message")).toHaveCount(0);
+  });
+
+  test("an answer still arriving when the user leaves keeps arriving and is there on return", async ({ page }) => {
+    await acceptNotice(page);
+    await mockDesktopHost(page, { account: connectedAccount() });
+    const stream = await streamingTurns(page);
+    try {
+      await page.goto("/#chat");
+      await ask(page, "What did I spend this week?");
+      await stream.opened();
+      stream.send({ type: "text", delta: "So far " });
+      await expect(page.getByRole("article", { name: "Answer" })).toContainText("So far");
+      await page.getByRole("button", { name: "Cards", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Cards");
+      expect(stream.state.closed).toBe(false);
+      stream.send({ type: "text", delta: "this week you spent **R$ 10**." });
+      stream.send({ type: "done" });
+      stream.end();
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
+      const answer = page.getByRole("article", { name: "Answer" });
+      await expect(answer).toContainText("So far this week you spent R$ 10.");
+      await expect(answer).toHaveAttribute("aria-busy", "false");
+      await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+      expect(stream.state.bodies).toHaveLength(1);
+    } finally { await stream.close(); }
+  });
+});
