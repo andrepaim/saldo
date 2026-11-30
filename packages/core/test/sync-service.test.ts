@@ -7,8 +7,9 @@ import { connectDatabase, openDatabase } from "../src/database.js";
 import { SaldoError } from "../src/errors.js";
 import { memorySecretStore, type SecretStore } from "../src/secrets.js";
 import { createSyncService, PLUGGY_SECRET, type PluggyAccess, type SyncSchedule, type SyncServiceOptions, type SyncStatus } from "../src/sync-service.js";
-import { syncLockPath } from "../src/sync.js";
+import { liveSyncLockHolder } from "../src/sync.js";
 import { encodeResponses, runTypeScript, stubFetch, type RecordedRequest } from "./fixtures/sync-harness.js";
+import { lockProcess } from "./fixtures/sync-lock.js";
 import { SYNC_SCENARIOS, type RecordedResponse, type SyncRunSpec } from "./fixtures/sync-scenarios.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-sync-service-test-"));
@@ -92,7 +93,7 @@ describe("sync service", () => {
     assert.equal(run.rows<{ n: number }>("SELECT COUNT(*) AS n FROM transactions")[0].n, 5);
     // A first sync of an Item asks for everything Pluggy serves.
     assert.ok(run.pluggy.state.requests.filter((request) => request.key.startsWith("/v2/transactions")).every((request) => request.dateFrom === null));
-    assert.ok(!fs.existsSync(syncLockPath(run.file)!), "the lock is released");
+    assert.equal(liveSyncLockHolder(run.file), null, "the lock is released");
   });
 
   it("runs the next sync incrementally once it is due, and not before", async () => {
@@ -305,42 +306,26 @@ describe("sync service", () => {
     assert.deepEqual(status.lastRun, { at: "2026-08-17T13:00:01.000Z", ok: false, error: "The sync failed; nothing was imported.", kind: "other" });
     assert.equal(status.nextRunAt, "2026-08-18T12:00:05.500Z");
 
-    fs.writeFileSync(syncLockPath(run.file)!, JSON.stringify({ pid: process.pid, startedAt: "2026-08-17T14:00:00.000Z" }));
+    const other = await lockProcess(run.file);
+    assert.equal(other.first, "held");
     run.advance(2 * 24 * HOUR);
     status = await run.service.status();
     assert.equal(status.running, true);
     await run.service.runIfDue();
     assert.equal(run.pluggy.state.authCalls, 0, "the other process's sync counts as this one's turn");
-    await assert.rejects(run.service.runNow(), (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT");
-    fs.rmSync(syncLockPath(run.file)!);
+    await assert.rejects(run.service.runNow(), (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT" && error.message === `Another sync of this database is running (process ${other.pid}).`);
+    assert.equal(run.rows("SELECT id FROM sync_runs WHERE status='running'").length, 0, "the refused run marked nothing");
+    assert.equal(liveSyncLockHolder(run.file)?.pid, other.pid, "and left the other process's lock alone");
+    await other.kill();
     status = await run.service.status();
-    assert.equal(status.running, false);
+    assert.equal(status.running, false, "a holder that died holds nothing");
     assert.deepEqual([status.lastRun?.ok, status.lastRun?.kind, status.lastRun?.error], [false, "busy", "Another sync of this ledger was running. Saldo will try again later."]);
-  });
-
-  it("leaves a lock another process is still writing alone, and never releases one it does not own", async () => {
-    const run = harness();
-    const lock = syncLockPath(run.file)!;
     await run.service.runNow();
-    fs.writeFileSync(lock, "");
-    run.advance(24 * HOUR);
-    assert.equal((await run.service.status()).running, true, "a half-written lock is a sync starting up");
-    await assert.rejects(run.service.runNow(), (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT");
-    assert.equal(fs.readFileSync(lock, "utf8"), "");
-    assert.equal(run.rows("SELECT id FROM sync_runs WHERE status='running'").length, 0);
-    fs.rmSync(lock);
-
-    // Another process takes the lock over while this run fetches; this run's release must not remove it.
-    const successor = JSON.stringify({ pid: process.pid, startedAt: "later", token: "successor" });
-    const fetchImpl = run.pluggy.fetchImpl;
-    const service = createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined }, now: () => run.clock.now,
-      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
-        if (String(input).includes("/accounts/account")) { fs.rmSync(lock, { force: true }); fs.writeFileSync(lock, successor); }
-        return fetchImpl(input, init);
-      }) as typeof fetch });
-    await service.runNow();
-    assert.equal(fs.readFileSync(lock, "utf8"), successor);
-    fs.rmSync(lock);
+    assert.equal((await run.service.status()).lastRun?.ok, true);
+    // Its own run released the lock as it ended.
+    const next = await lockProcess(run.file);
+    assert.equal(next.first, "held");
+    await next.kill();
   });
 
   it("says why a run failed, and maps what a run recorded outside the service still tells", async () => {

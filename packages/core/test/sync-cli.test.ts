@@ -8,6 +8,7 @@ import { syncCommand, type SyncCommandDeps } from "../src/cli/sync-commands.js";
 import { openDatabase, type SqliteDatabase } from "../src/database.js";
 import { SaldoError } from "../src/errors.js";
 import { encodeResponses, stubFetch, type RecordedRequest } from "./fixtures/sync-harness.js";
+import { lockProcess } from "./fixtures/sync-lock.js";
 import type { RecordedResponse } from "./fixtures/sync-scenarios.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-sync-cli-test-"));
@@ -137,6 +138,20 @@ describe("saldo sync", () => {
       });
     assert.deepEqual(run.context.db().prepare("SELECT status, error FROM sync_runs").all(), [{ status: "failed", error: "INTERRUPTED" }]);
     assert.equal((run.context.db().prepare("SELECT COUNT(*) AS count FROM transactions").get() as { count: number }).count, 0);
+    run.close();
+  });
+
+  it("refuses with exit code 4 while another process syncs the same ledger, and syncs once it has stopped", async () => {
+    const run = harness({ environment: { PLUGGY_API_KEY: "k" } });
+    run.context.db();
+    const other = await lockProcess(run.file);
+    assert.equal(other.first, "held");
+    await assert.rejects(syncCommand(run.context, { itemIds: ["item"], lookbackDays: 7, yes: true, configFile: path.join(scratch, "absent") }),
+      (error: SaldoError) => error.code === "CONFLICT" && error.exitCode === 4 && error.message === `Another sync of this database is running (process ${other.pid}).`);
+    assert.equal(run.requests.length, 0, "nothing was fetched");
+    await other.kill();
+    const result = await syncCommand(run.context, { itemIds: ["item"], lookbackDays: 7, yes: true, configFile: path.join(scratch, "absent") });
+    assert.equal(result?.counts.transactions, 1);
     run.close();
   });
 });

@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { comparePluggyTransactions, diagnoseSaldo } from "../src/doctor.js";
 import { openDatabase } from "../src/database.js";
+import { acquireSyncLock } from "../src/sync.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -291,7 +292,7 @@ describe("saldo doctor", () => {
     const db = openDatabase(databasePath);
     db.prepare("INSERT INTO sync_runs (started_at,status,item_ids_json) VALUES ('2026-08-21T12:59:00.000Z','running','[\"item\"]')").run();
     db.close();
-    fs.writeFileSync(`${databasePath}.sync-lock`, JSON.stringify({ pid: process.pid, startedAt: "2026-08-21T12:59:00.000Z" }), { mode: 0o600 });
+    const release = acquireSyncLock(databasePath);
     let result = await localDoctor(databasePath);
     let latest = result.checks.find((entry) => entry.id === "sync.latest");
     assert.equal(latest?.status, "warning");
@@ -299,14 +300,11 @@ describe("saldo doctor", () => {
     assert.equal(result.healthy, true);
 
     // The holder is gone: the run was interrupted.
-    fs.writeFileSync(`${databasePath}.sync-lock`, JSON.stringify({ pid: 2 ** 22 + 12345, startedAt: "2026-08-21T12:59:00.000Z" }), { mode: 0o600 });
+    release();
     result = await localDoctor(databasePath);
     latest = result.checks.find((entry) => entry.id === "sync.latest");
     assert.equal(latest?.status, "fail");
     assert.match(latest!.summary, /interrupted/);
-    fs.rmSync(`${databasePath}.sync-lock`);
-    result = await localDoctor(databasePath);
-    assert.equal(result.checks.find((entry) => entry.id === "sync.latest")?.status, "fail");
   });
 
   it("runs registered local checks after their anchor, last without one, and reports a check that throws", async () => {

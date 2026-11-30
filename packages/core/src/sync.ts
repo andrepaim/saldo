@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { seedCategories } from "./categories.js";
 import type { SqliteDatabase } from "./database.js";
 import { SaldoError } from "./errors.js";
@@ -433,117 +434,95 @@ function shiftedDate(text: string, days: number): string {
 // Lock and run bookkeeping
 // ---------------------------------------------------------------------------
 
-/** The lock file a running sync holds next to the database. */
+/* A sync holds an exclusive transaction open on a small, always empty SQLite database beside the ledger for as long as
+ * it runs. The lock is SQLite's: fcntl byte-range locks on POSIX and LockFileEx on Windows, which the operating system
+ * drops the moment the holding process ends, however it ends. So there is no stale lock to take over and nothing to
+ * clean up after a crash: ownership is never decided from a file's contents, a PID or a time, and taking the lock is
+ * one call that either succeeds or reports SQLITE_BUSY.
+ *
+ * - The lock database uses an in-memory rollback journal and is never written, so it stays empty and a crash leaves
+ *   nothing beside it but the file itself. Not WAL: a WAL writer does not block readers, so a reader could not tell
+ *   whether the lock is held, and WAL needs shared memory.
+ * - Nothing ever removes the lock database: a process still holding a removed file would hold nothing anyone else
+ *   could see.
+ * - On POSIX, closing any descriptor of a file drops every fcntl lock the process holds on it. SQLite keeps its own
+ *   connections from doing that, but nothing else in this process may open the lock database.
+ * - On a network file system the guarantee is only as good as its lock forwarding (NFS often has none, SMB does). The
+ *   ledger itself is in WAL mode, which needs a local disk anyway.
+ * - Who holds it, for messages and status only, sits in a separate file the holder writes after taking the lock and
+ *   removes before releasing it. A crash can leave that file behind; it is ignored whenever the lock is free. */
+
+/** The lock database a running sync holds next to the database. */
 export function syncLockPath(databasePath: string): string | null {
-  return !databasePath || databasePath === ":memory:" ? null : `${databasePath}.sync-lock`;
+  return !databasePath || databasePath === ":memory:" ? null : `${databasePath}.sync.lock`;
 }
 
-function processAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+/** The informational file naming the process that holds the lock. */
+const holderPath = (lockPath: string) => `${lockPath}.holder`;
+
+/** How long taking the lock waits out another connection. The holder keeps the lock for its whole run, so this only
+ * absorbs a status check reading the lock database, or another sync starting at the same instant (without it both
+ * could lose). */
+const CONTENDED_MS = 250;
+
+const isBusy = (error: unknown) => /^SQLITE_(BUSY|LOCKED)/.test(String((error as { code?: unknown })?.code ?? ""));
+
+function readHolder(lockPath: string): { pid: number | null; startedAt?: string } {
+  try {
+    const value = JSON.parse(fs.readFileSync(holderPath(lockPath), "utf8")) as { pid?: unknown; startedAt?: unknown };
+    const pid = Number(value?.pid);
+    if (Number.isInteger(pid) && pid > 0) return { pid, ...(typeof value.startedAt === "string" ? { startedAt: value.startedAt } : {}) };
+  } catch { /* not written yet, or left by a holder that crashed */ }
+  return { pid: null };
 }
 
-/** A lock that cannot be read whole is a sync still writing it (an older build writes in two steps, as does this one
- * on a file system without hard links), or one that died doing so: it counts as held until it is this old. */
-const UNFINISHED_LOCK_MS = 2 * 60_000;
-/** The guard a process holds for the instant it removes a dead holder's lock; one this old was left by a crash. */
-const GUARD_STALE_MS = 30_000;
-
-/** `stamp` tells one file from another that replaced it with the same text. */
-interface LockFile { holder: { pid: number | null; startedAt?: string }; live: boolean; body: string | null; stamp: string | null; modified: number }
-
-/** The lock as another process sees it, or null when there is none. */
-function readLock(file: string, alive: (pid: number) => boolean, now: number, staleAfter = UNFINISHED_LOCK_MS): LockFile | null {
-  let body: string, stat: fs.Stats;
-  try { body = fs.readFileSync(file, "utf8"); stat = fs.statSync(file); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    return { holder: { pid: null }, live: true, body: null, stamp: null, modified: now };
-  }
-  const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-  let value: { pid?: unknown; startedAt?: unknown } | null = null;
-  try { value = JSON.parse(body); } catch { /* unfinished */ }
-  const pid = Number(value?.pid);
-  const modified = stat.mtimeMs;
-  if (!value || !Number.isInteger(pid) || pid <= 0) return { holder: { pid: null }, live: now - modified < staleAfter, body, stamp, modified };
-  return { holder: { pid, ...(typeof value.startedAt === "string" ? { startedAt: value.startedAt } : {}) }, live: alive(pid), body, stamp, modified };
-}
-
-/** The live process holding this database's sync lock, or null when none is. `pid` is null for a lock that is held but
- * cannot be read whole yet. */
+/** The process holding this database's sync lock, or null when none is. `pid` is null while the holder has not yet
+ * said who it is. It reads the lock database, so it takes SQLite's shared lock for an instant. */
 export function liveSyncLockHolder(databasePath: string): { pid: number | null; startedAt?: string } | null {
   const file = syncLockPath(databasePath);
-  const lock = file ? readLock(file, processAlive, Date.now()) : null;
-  return lock?.live ? lock.holder : null;
-}
-
-/** Create `file` holding `body`, or return false when it exists. The body goes into a private temporary file that is
- * then hard-linked into place: link() fails on an existing target and is atomic on POSIX file systems and on NTFS, so
- * no reader ever sees the lock empty. Without hard links (FAT, some network shares) it falls back to an exclusive
- * create and write, whose empty moment readers take for a lock being written. */
-function createExclusive(file: string, body: string): boolean {
-  const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  fs.writeFileSync(temporary, body, { flag: "wx", mode: 0o600 });
+  if (!file || !fs.existsSync(file)) return null;
+  let probe: SqliteDatabase | undefined;
   try {
-    try { fs.linkSync(temporary, file); return true; } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-    }
-    try { fs.writeFileSync(file, body, { flag: "wx", mode: 0o600 }); return true; } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-      throw error;
-    }
-  } finally { fs.rmSync(temporary, { force: true }); }
+    probe = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+    probe.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    return null;
+  } catch (error) {
+    // Anything but busy is a lock database no sync could hold either.
+    return isBusy(error) ? readHolder(file) : null;
+  } finally { probe?.close(); }
 }
 
-/** Remove `file` only while it still holds `body`. Nothing else may replace a lock its live owner holds, so between
- * the read and the unlink it cannot change. */
-function removeOwned(file: string, body: string) {
-  try { if (fs.readFileSync(file, "utf8") === body) fs.unlinkSync(file); } catch { /* gone, or never ours */ }
-}
-
-export interface SyncLockOptions {
-  pid?: number;
-  alive?: (pid: number) => boolean;
-  now?: () => number;
-  /** Runs between finding a dead holder's lock and removing it, where another process may get in first. */
-  beforeTakeover?: () => void;
-}
-
-/** Take this database's sync lock, or fail with CONFLICT while another process holds it. The returned function
- * releases it, and only it: a lock that has since been replaced is someone else's. */
-export function acquireSyncLock(databasePath: string, options: SyncLockOptions = {}): () => void {
+/** Take this database's sync lock, or fail with CONFLICT while another connection, in this process or another, holds
+ * it. The returned function releases it at once; until then the caller must keep it reachable, because a collected
+ * connection closes and lets the lock go. */
+export function acquireSyncLock(databasePath: string): () => void {
   const file = syncLockPath(databasePath);
   if (!file) return () => undefined;
-  const alive = options.alive ?? processAlive, now = options.now ?? Date.now, pid = options.pid ?? process.pid;
-  const body = JSON.stringify({ pid, startedAt: new Date(now()).toISOString(), token: randomBytes(16).toString("hex") });
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (createExclusive(file, body)) return () => removeOwned(file, body);
-    const lock = readLock(file, alive, now());
-    if (!lock) continue;
-    if (lock.live) {
-      throw new SaldoError("CONFLICT", lock.holder.pid === null ? "Another sync of this database is starting." : `Another sync of this database is running (process ${lock.holder.pid}).`);
-    }
-    // Left by a sync that died without cleaning up.
-    options.beforeTakeover?.();
-    removeDeadLock(file, lock, { pid, alive, now: now() });
-  }
-  throw new SaldoError("CONFLICT", "Could not take the sync lock for this database.");
-}
-
-/** Two processes can find the same dead lock, and the first to remove it may already have replaced it with its own by
- * the time the second gets there. So the removal happens under a guard file, and only while the lock is still the
- * very file that was found dead. */
-function removeDeadLock(file: string, dead: LockFile, options: { pid: number; alive: (pid: number) => boolean; now: number }) {
-  const guard = `${file}.takeover`, guardBody = JSON.stringify({ pid: options.pid, startedAt: new Date(options.now).toISOString(), token: randomBytes(16).toString("hex") });
-  if (!createExclusive(guard, guardBody)) {
-    // Another process is removing it right now; a guard whose holder died is cleared for the next attempt.
-    const held = readLock(guard, options.alive, options.now, GUARD_STALE_MS);
-    if (held && held.body !== null && (!held.live || options.now - held.modified >= GUARD_STALE_MS)) removeOwned(guard, held.body);
-    return;
-  }
+  // Exclusive creation never opens a file that already exists, so it cannot disturb a holder's POSIX locks.
+  try { fs.writeFileSync(file, "", { flag: "wx", mode: PRIVATE_FILE_MODE }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  const lock = new Database(file, { timeout: CONTENDED_MS });
   try {
-    const current = readLock(file, options.alive, options.now);
-    if (current && !current.live && current.body === dead.body && current.stamp === dead.stamp) fs.rmSync(file, { force: true });
-  } finally { removeOwned(guard, guardBody); }
+    lock.pragma("journal_mode = MEMORY");
+    lock.exec("BEGIN EXCLUSIVE");
+  } catch (error) {
+    lock.close();
+    if (!isBusy(error)) throw error;
+    const holder = readHolder(file);
+    throw new SaldoError("CONFLICT", holder.pid === null ? "Another sync of this database is starting." : `Another sync of this database is running (process ${holder.pid}).`);
+  }
+  const holder = holderPath(file), temporary = `${holder}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { flag: "wx", mode: PRIVATE_FILE_MODE });
+    fs.renameSync(temporary, holder);
+  } catch { fs.rmSync(temporary, { force: true }); }
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    try { fs.rmSync(holder, { force: true }); } catch { /* only a name for messages; the lock decides */ }
+    try { lock.exec("ROLLBACK"); } catch { /* closing releases it regardless */ }
+    lock.close();
+  };
 }
 
 /** What sync_runs.error stores: a code and, for HTTP failures, the status.
