@@ -38,12 +38,13 @@ export function fakeSync() {
   return { service, calls, end };
 }
 
-export type TurnScript = (input: { history: ChatMessage[]; question: string; signal: AbortSignal }) => AsyncIterable<TurnEvent>;
+export type TurnInput = { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string };
+export type TurnScript = (input: TurnInput) => AsyncIterable<TurnEvent>;
 
 export function fakeAssistant(script: TurnScript = async function* () { yield { type: "text", delta: "Invented answer." }; yield { type: "done" }; }) {
   let account: AssistantAccount = { connected: false, busy: false, label: null, models: [{ id: "invented-model-a", label: "Model A" }, { id: "invented-model-b", label: "Model B" }], model: null, message: null,
     canDisconnect: false, connectionId: null };
-  const turns: Array<{ history: ChatMessage[]; question: string; signal: AbortSignal }> = [];
+  const turns: TurnInput[] = [];
   const state = { script };
   const update = (patch: Partial<AssistantAccount>) => { account = { ...account, ...patch }; return structuredClone(account); };
   const service: AssistantService = {

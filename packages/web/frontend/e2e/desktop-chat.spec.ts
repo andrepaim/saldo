@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { connectedAccount, mockDesktopHost, signedOut, sse, streamingTurns } from "./desktop-host";
+import { connectedAccount, MODELS, mockDesktopHost, signedOut, sse, streamingTurns, type Account } from "./desktop-host";
 
 const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "2"));
 const ask = async (page: Page, question: string) => {
@@ -59,7 +59,7 @@ test.describe("desktop chat", () => {
       await expect(page.getByText("Answering with Invented Model A on your ChatGPT plan.")).toBeVisible();
       await ask(page, "How much did I spend on groceries?");
       await stream.opened();
-      expect(stream.state.bodies[0]).toEqual({ history: [], question: "How much did I spend on groceries?" });
+      expect(stream.state.bodies[0]).toEqual({ history: [], question: "How much did I spend on groceries?", connectionId: "invented-connection-1" });
       const answer = page.getByRole("article", { name: "Answer" });
       await expect(answer).toHaveAttribute("aria-busy", "true");
       await expect(page.getByRole("button", { name: "Stop the answer" })).toBeVisible();
@@ -86,7 +86,7 @@ test.describe("desktop chat", () => {
       expect(stream.state.bodies[1]).toEqual({ history: [
         { role: "user", text: "How much did I spend on groceries?" },
         { role: "assistant", text: "You spent **R$ 1.234** on groceries." },
-      ], question: "And last month?" });
+      ], question: "And last month?", connectionId: "invented-connection-1" });
       stream.send({ type: "done" });
       stream.end();
     } finally { await stream.close(); }
@@ -152,7 +152,7 @@ test.describe("desktop chat", () => {
     await expect(answer).toHaveText("Second time lucky.");
     await expect(page.locator(".chat-message.user")).toHaveCount(1);
     const turns = mock.sent("POST", "/api/assistant/turns");
-    expect(turns.at(-1)?.body).toEqual({ history: [], question: "Question asked twice" });
+    expect(turns.at(-1)?.body).toEqual({ history: [], question: "Question asked twice", connectionId: "invented-connection-1" });
 
     // A turn the server refuses before streaming for something other than the question is a plain failure to answer.
     await page.getByRole("button", { name: "New chat", exact: true }).click();
@@ -203,7 +203,7 @@ test.describe("desktop chat", () => {
     reply = [{ type: "text", delta: "Invented answer." }, { type: "done" }];
     await page.getByLabel("Your question").press("Enter");
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
-    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Follow-up that does not fit" });
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Follow-up that does not fit", connectionId: "invented-connection-1" });
 
     // The server's own refusal of an overlong conversation, before the stream opens, offers the same.
     await page.getByRole("button", { name: "New chat", exact: true }).click();
@@ -303,7 +303,7 @@ test.describe("desktop chat", () => {
       await expect(page.getByLabel("Your question")).toHaveValue("");
       await ask(page, `Question asked as ${account.label}`);
       await expect(answer).toHaveText("Invented answer.");
-      expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: `Question asked as ${account.label}` });
+      expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: `Question asked as ${account.label}`, connectionId: account.connectionId });
       await page.getByLabel("Your question").fill(`Draft typed as ${account.label}`);
     }
   });
@@ -329,7 +329,7 @@ test.describe("desktop chat", () => {
     await expect(page.locator(".chat-message")).toHaveCount(0);
     await ask(page, "Question asked as the second account");
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
-    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question asked as the second account" });
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question asked as the second account", connectionId: "invented-connection-2" });
   });
 
   test("an answer still arriving ends when the account is disconnected, and nothing is sent until the account is checked again", async ({ page }) => {
@@ -367,7 +367,7 @@ test.describe("desktop chat", () => {
       await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
       await page.getByLabel("Your question").press("Enter");
       await stream.opened();
-      expect(stream.state.bodies[1]).toEqual({ history: [], question: "Question asked before the account is checked" });
+      expect(stream.state.bodies[1]).toEqual({ history: [], question: "Question asked before the account is checked", connectionId: "invented-connection-1" });
       stream.send({ type: "done" });
       stream.end();
     } finally { await stream.close(); }
@@ -396,5 +396,132 @@ test.describe("desktop chat", () => {
       await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
       expect(stream.state.bodies).toHaveLength(1);
     } finally { await stream.close(); }
+  });
+
+  // The account check of an earlier visit may still be out when the user returns, perhaps as another account. Only
+  // the latest check may enable Send; `warm` is a page that had already shown the chat before.
+  for (const warm of [false, true]) {
+    test.describe(`two account checks in flight (${warm ? "the chat was shown before" : "first visit"})`, () => {
+      const first = connectedAccount();
+      const second = connectedAccount({ connectionId: "invented-connection-2", label: "user@example.com", model: MODELS[1].id });
+      const checking = (page: Page) => page.getByText("Checking your ChatGPT account…");
+      const failure = (page: Page) => page.getByRole("heading", { name: "Couldn’t check the ChatGPT account" });
+      const setup = async (page: Page) => {
+        await acceptNotice(page);
+        const mock = await mockDesktopHost(page, { account: first });
+        const calls: Array<{ send: (account: Account) => void; fail: () => void }> = [];
+        mock.on["GET /api/assistant"] = () => new Promise((resolve) => calls.push({ send: (account) => resolve({ json: account }), fail: () => resolve({ status: 500, json: { error: "The host did not answer" } }) }));
+        const settled = (count: number) => expect.poll(() => calls.length).toBe(count);
+        const back = async () => { await page.getByRole("button", { name: "Activity", exact: true }).click(); await page.getByRole("button", { name: "Chat", exact: true }).click(); };
+        await page.goto("/#chat");
+        await settled(1);
+        if (warm) { calls[0].send(first); await expect(page.getByLabel("Your question")).toBeVisible(); await back(); await settled(2); }
+        // The visit that will be superseded, then the one that supersedes it, now that another account is signed in.
+        const old = calls[warm ? 1 : 0];
+        mock.account = second;
+        await page.getByRole("button", { name: "Activity", exact: true }).click(); await page.getByRole("button", { name: "Chat", exact: true }).click();
+        await settled(warm ? 3 : 2);
+        const fresh = calls[warm ? 2 : 1];
+        if (warm) await page.getByLabel("Your question").fill("A question typed while the account is being checked");
+        /** Send cannot be used, and the page says neither that it is ready nor that the check failed. */
+        const blocked = async () => {
+          await expect(failure(page)).toHaveCount(0);
+          if (warm) {
+            await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+            await page.getByLabel("Your question").press("Enter");
+            expect(mock.sent("POST", "/api/assistant/turns")).toHaveLength(0);
+          } else { await expect(checking(page)).toBeVisible(); await expect(page.getByLabel("Your question")).toHaveCount(0); }
+        };
+        /** The current account is the second one: its model is shown and a turn carries its connection. */
+        const usable = async () => {
+          await expect(page.getByText("Answering with Invented Model B on your ChatGPT plan.")).toBeVisible();
+          await page.getByLabel("Your question").fill("Question for the second account");
+          await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
+          await page.getByLabel("Your question").press("Enter");
+          await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
+          expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question for the second account", connectionId: "invented-connection-2" });
+          expect(mock.sent("POST", "/api/assistant/turns")).toHaveLength(1);
+        };
+        return { old, fresh, blocked, usable, settled, calls };
+      };
+
+      test("the old check answers first: it enables nothing", async ({ page }) => {
+        const { old, fresh, blocked, usable } = await setup(page);
+        old.send(first);
+        await blocked();
+        fresh.send(second);
+        await usable();
+      });
+
+      test("the old check answers last: it changes nothing", async ({ page }) => {
+        const { old, fresh, usable } = await setup(page);
+        fresh.send(second);
+        await expect(page.getByText("Answering with Invented Model B on your ChatGPT plan.")).toBeVisible();
+        old.send(first);
+        await expect(page.getByText("Answering with Invented Model A on your ChatGPT plan.")).toHaveCount(0);
+        await usable();
+      });
+
+      test("the old check fails while the new one is out: no error, and Send waits for the new one", async ({ page }) => {
+        const { old, fresh, blocked, usable } = await setup(page);
+        old.fail();
+        await blocked();
+        fresh.send(second);
+        await usable();
+      });
+
+      test("the new check fails: the error shows and Send stays unusable, whenever the old one answers", async ({ page }) => {
+        const { old, fresh, calls, settled } = await setup(page);
+        old.send(first);
+        fresh.fail();
+        await expect(failure(page)).toBeVisible();
+        await expect(page.getByLabel("Your question")).toHaveCount(0);
+        // An answer from the old check arriving after the failure does not hide it either.
+        const stale = calls.length;
+        await page.getByRole("button", { name: "Try again" }).click();
+        await settled(stale + 1);
+        old.send(first);
+        if (warm) await expect(page.getByRole("button", { name: "Send" })).toBeDisabled(); else await expect(page.getByLabel("Your question")).toHaveCount(0);
+        calls[stale].send(second);
+        await expect(page.getByText("Answering with Invented Model B on your ChatGPT plan.")).toBeVisible();
+      });
+
+      test("the new check fails and then the old one answers: still no Send", async ({ page }) => {
+        const { old, fresh } = await setup(page);
+        fresh.fail();
+        await expect(failure(page)).toBeVisible();
+        old.send(first);
+        await expect(failure(page)).toBeVisible();
+        await expect(page.getByLabel("Your question")).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Send" })).toHaveCount(0);
+      });
+    });
+  }
+
+  test("a turn the host refuses because the account changed ends the conversation and does not offer to resend it", async ({ page }) => {
+    await acceptNotice(page);
+    const message = "The ChatGPT account changed. Start a new chat.";
+    const mock = await mockDesktopHost(page, { account: connectedAccount() });
+    await page.goto("/#chat");
+    await ask(page, "Question asked as the first account");
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
+    // The sign-in changes behind the page's back (another window of Settings, or the host itself).
+    mock.account = connectedAccount({ connectionId: "invented-connection-2", model: MODELS[1].id });
+    mock.on["POST /api/assistant/turns"] = () => ({ sse: sse([{ type: "error", code: "not_connected", message }]) });
+    await page.getByLabel("Your question").fill("A follow-up");
+    await page.getByLabel("Your question").press("Enter");
+    await expect(page.locator(".chat-message")).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveText(message);
+    await expect(page.getByRole("button", { name: /Try again|Open Settings/ })).toHaveCount(0);
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [
+      { role: "user", text: "Question asked as the first account" }, { role: "assistant", text: "Invented answer." },
+    ], question: "A follow-up", connectionId: "invented-connection-1" });
+    // The next question starts a new conversation under the new account, with none of the old messages.
+    mock.on["POST /api/assistant/turns"] = () => ({ sse: sse([{ type: "text", delta: "Fresh answer." }, { type: "done" }]) });
+    await expect(page.getByText("Answering with Invented Model B on your ChatGPT plan.")).toBeVisible();
+    await ask(page, "Question for the new account");
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Fresh answer.");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question for the new account", connectionId: "invented-connection-2" });
   });
 });

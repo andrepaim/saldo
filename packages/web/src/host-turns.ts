@@ -7,9 +7,13 @@ import type { AssistantService, TurnEvent } from "@saldo/assistant/types";
 // by total length, well inside what a model's context holds.
 const MAX_QUESTION = 4_000, MAX_HISTORY_MESSAGES = 50, MAX_HISTORY_TEXT = 200_000;
 const HEARTBEAT_MS = 15_000;
+// The host's own opaque ID of a ChatGPT sign-in; far shorter than this in practice.
+const MAX_CONNECTION_ID = 200;
 const turnInput = z.object({
   question: z.string().trim().min(1).max(MAX_QUESTION),
   history: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(MAX_HISTORY_TEXT) })).default([]),
+  // The account the conversation began under, so a turn is never answered under another.
+  connectionId: z.string().min(1).max(MAX_CONNECTION_ID).optional(),
 });
 const ENDED_EARLY: TurnEvent = { type: "error", code: "internal", message: "The answer stopped before it was finished. Try again." };
 const FAILED: TurnEvent = { type: "error", code: "internal", message: "Something went wrong while answering. Try again." };
@@ -30,7 +34,7 @@ function parseTurn(body: unknown) {
  * the model's text must not reach the log. */
 export function registerTurnRoute(app: FastifyInstance, assistant: AssistantService) {
   app.post("/api/assistant/turns", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply) => {
-    const { question, history } = parseTurn(request.body);
+    const { question, history, connectionId } = parseTurn(request.body);
     const controller = new AbortController();
     reply.hijack();
     const res = reply.raw;
@@ -45,7 +49,7 @@ export function registerTurnRoute(app: FastifyInstance, assistant: AssistantServ
     const heartbeat = setInterval(() => write(": keep-alive\n\n"), HEARTBEAT_MS);
     try {
       let ended = false;
-      for await (const event of assistant.turn({ history, question, signal: controller.signal })) {
+      for await (const event of assistant.turn({ history, question, signal: controller.signal, ...(connectionId === undefined ? {} : { connectionId }) })) {
         if (controller.signal.aborted) break;
         write(frame(event));
         if (event.type === "done" || event.type === "error") { ended = true; break; }

@@ -46,6 +46,7 @@ const ERRORS: Record<Exclude<TurnErrorCode, "cancelled">, { text: string; action
   rejected: { text: "ChatGPT could not take this question. Rephrase it, or start a new chat and ask again.", action: "restart" },
   internal: { text: "Something went wrong and the answer could not be finished. Try again.", action: "retry" },
 };
+const ACCOUNT_CHANGED = "The ChatGPT account changed. Start a new chat.";
 const CODES = new Set<string>(["not_connected", "quota", "entitlement", "unavailable", "cancelled", "rejected", "internal"]);
 
 /** Reads a `text/event-stream` body: one `data: <json>` per event, events split by a blank line, comments ignored. */
@@ -104,18 +105,27 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   const [draft, setDraft] = useState("");
   const [streaming, setStreaming] = useState(false);
   const controller = useRef<AbortController | null>(null);
+  // The account this conversation began under, as the host names it. Each turn says so, and the host refuses it under another.
+  const bound = useRef<string | null>(null);
+  const [changed, setChanged] = useState("");
   const nextId = useRef(1);
   const composer = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const visible = useRef(active);
   visible.current = active;
+  // Each check of the account takes a number, and only the latest may change anything: an answer from an earlier visit,
+  // which may describe another account, must not enable Send, and neither may its failure show as this visit's.
+  const checks = useRef(0);
   const checkAccount = () => {
+    const mine = ++checks.current;
+    const latest = () => mine === checks.current;
     setAccountError(""); setConfirmed(false);
-    loadAccount().then((next) => { setAccount(next); setConfirmed(true); }).catch((error) => setAccountError(error instanceof Error ? error.message : "unknown error"));
+    loadAccount(latest).then((next) => { if (latest()) { setAccount(next); setConfirmed(true); } })
+      .catch((error) => { if (latest()) setAccountError(error instanceof Error ? error.message : "unknown error"); });
   };
-  // The page stays mounted while hidden, so the account is asked again on each return.
-  useEffect(() => { if (active) checkAccount(); else setConfirmed(false); }, [active]);
+  // The page stays mounted while hidden, so the account is asked again on each return. Leaving ends any check still out.
+  useEffect(() => { if (active) checkAccount(); else { checks.current++; setConfirmed(false); } }, [active]);
   useEffect(() => () => controller.current?.abort(), []);
   // A different account, or none, ends the conversation: its messages, the draft and any answer still arriving.
   const epoch = useAccountEpoch();
@@ -123,19 +133,29 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   useEffect(() => {
     if (conversationEpoch.current === epoch) return;
     conversationEpoch.current = epoch;
-    controller.current?.abort(); setEntries([]); setDraft("");
+    controller.current?.abort(); setEntries([]); setDraft(""); bound.current = null;
   }, [epoch]);
   // Follow the answer as it grows, unless the reader has scrolled up to read something earlier.
   useLayoutEffect(() => { if (active && pinned.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [entries, active]);
   const ready = Boolean(account?.connected && accepted && confirmed);
   useEffect(() => { if (ready && active) composer.current?.focus(); }, [ready, active]);
 
+  // Whether the host now names another account, or none, than the conversation began under. If so the page learns it too.
+  const accountMoved = async (connectionId: string) => {
+    const next = await loadAccount().catch(() => null);
+    if (!next || (next.connected && next.connectionId === connectionId)) return false;
+    checkAccount();
+    return true;
+  };
   const update = (id: number, change: (entry: Extract<Entry, { role: "assistant" }>) => Extract<Entry, { role: "assistant" }>) =>
     setEntries((list) => list.map((entry) => entry.id === id && entry.role === "assistant" ? change(entry) : entry));
   const ask = async (text: string, base: Entry[] = entries) => {
     const question = text.trim();
     if (!question || controller.current || !ready) return;
     const history = historyFor(base);
+    if (!base.length || !bound.current) bound.current = account?.connectionId ?? null;
+    const connectionId = bound.current;
+    setChanged("");
     const askedId = nextId.current++;
     const id = nextId.current++;
     setEntries([...base, { id: askedId, role: "user", text: question }, { id, role: "assistant", text: "", question, activity: [], state: "streaming" }]);
@@ -148,7 +168,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       const response = await fetch("/api/assistant/turns", {
         method: "POST", cache: "no-store", signal: abort.signal,
         headers: { ...REQUEST_MARKER, "Content-Type": "application/json", Accept: "text/event-stream" },
-        body: JSON.stringify({ history, question }),
+        body: JSON.stringify({ history, question, ...(connectionId ? { connectionId } : {}) }),
       });
       if (!response.ok || !response.body) {
         // Before the stream opens the server answers only with a request error; one about the question is its own text.
@@ -172,7 +192,12 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
             return { ...entry, activity };
           });
         } else if (event.type === "done") { ended = true; update(id, (entry) => ({ ...entry, state: "done" })); }
-        else if (event.type === "error") { ended = true; fail(CODES.has(event.code) ? event.code : "internal", CODES.has(event.code) ? event.message : undefined); }
+        else if (event.type === "error") {
+          ended = true;
+          // Refused because the account is not the one the conversation began under: the conversation cannot go on.
+          if (event.code === "not_connected" && connectionId && await accountMoved(connectionId)) { setEntries([]); setDraft(""); bound.current = null; setChanged(event.message || ACCOUNT_CHANGED); }
+          else fail(CODES.has(event.code) ? event.code : "internal", CODES.has(event.code) ? event.message : undefined);
+        }
         if (ended) break;
       }
       // A stream that closes without its last event was cut off, so the answer may be incomplete.
@@ -185,7 +210,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     }
   };
   const stop = () => controller.current?.abort();
-  const newChat = (question = "") => { controller.current?.abort(); setEntries([]); setDraft(question); composer.current?.focus(); };
+  const newChat = (question = "") => { controller.current?.abort(); setEntries([]); bound.current = null; setChanged(""); setDraft(question); composer.current?.focus(); };
   const retry = (entry: Extract<Entry, { role: "assistant" }>) => {
     const index = entries.findIndex((item) => item.id === entry.id);
     void ask(entry.question, entries.slice(0, Math.max(0, index - 1)));
@@ -225,6 +250,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       <button type="button" className="secondary" onClick={() => newChat()} disabled={!entries.length && !streaming}>New chat</button>
     </div>
     <div ref={log} className="chat-log" role="log" aria-label="Conversation" onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
+      {!entries.length && changed && <p className="chat-error" role="alert">{changed}</p>}
       {!entries.length && <div className="chat-empty">
         <h2>Ask about your money</h2>
         <p>For example:</p>

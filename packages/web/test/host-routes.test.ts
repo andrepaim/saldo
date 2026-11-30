@@ -279,6 +279,20 @@ describe("host routes: chat turns", () => {
     assert.equal((await turn({ question: "First?" })).statusCode, 200);
   });
 
+  it("hands the connection ID of the conversation to the assistant, and refuses one that is not a bounded string", async () => {
+    assert.equal((await turn({ history: [], question: "Invented?", connectionId: "invented-connection-1" })).statusCode, 200);
+    assert.equal(fakes.assistant.turns.at(-1)?.connectionId, "invented-connection-1");
+    assert.equal((await turn({ history: [], question: "Invented?" })).statusCode, 200);
+    assert.equal(fakes.assistant.turns.at(-1)?.connectionId, undefined);
+    const before = fakes.assistant.turns.length;
+    for (const connectionId of [7, null, "", "x".repeat(201), ["invented-connection-1"]]) assert.equal((await turn({ history: [], question: "Invented?", connectionId })).statusCode, 400, JSON.stringify(connectionId)?.slice(0, 20));
+    assert.equal(fakes.assistant.turns.length, before);
+    // The assistant's refusal for another account reaches the page as it is.
+    const changed = { type: "error", code: "not_connected", message: "The ChatGPT account changed. Start a new chat." } as const;
+    fakes.assistant.state.script = async function* () { yield changed; };
+    assert.deepEqual(readEvents((await turn({ history: [], question: "Invented?", connectionId: "invented-connection-2" })).body).events, [changed]);
+  });
+
   it("ends the stream after an error event", async () => {
     fakes.assistant.state.script = async function* () {
       yield { type: "text", delta: "Partial" };

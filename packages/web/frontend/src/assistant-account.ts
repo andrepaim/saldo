@@ -21,6 +21,7 @@ export function observeAccount(account: AssistantAccount): AssistantAccount {
   return account;
 }
 
-export const loadAccount = () => api<AssistantAccount>("/api/assistant").then(observeAccount);
+// A caller that has since asked again passes `current`, so an answer it will ignore does not count as what was seen.
+export const loadAccount = (current: () => boolean = () => true) => api<AssistantAccount>("/api/assistant").then((account) => current() ? observeAccount(account) : account);
 export const postAccount = (path: string, body?: unknown) => api<AssistantAccount>(path, { method: "POST", body: JSON.stringify(body ?? {}) }).then(observeAccount);
 export const useAccountEpoch = () => useSyncExternalStore(subscribe, () => epoch);
