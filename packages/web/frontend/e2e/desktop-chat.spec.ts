@@ -112,42 +112,41 @@ test.describe("desktop chat", () => {
     } finally { await stream.close(); }
   });
 
-  test("each error gets its own plain sentence", async ({ page }) => {
+  test("an error without the server's words gets a plain sentence and the step that fits its kind", async ({ page }) => {
     await acceptNotice(page);
     let reply: unknown[] = [];
     const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse(reply) }) } });
     const cases: Array<{ code: string; text: string; action?: string }> = [
-      { code: "quota", text: "You have reached your ChatGPT plan's usage limit for now. Try again later." },
+      { code: "quota", text: "Your ChatGPT plan cannot take more questions right now. Try again later, or check Usage in ChatGPT's settings." },
       { code: "not_connected", text: "Saldo is no longer signed in to ChatGPT. Sign in again in Settings.", action: "Open Settings" },
       { code: "entitlement", text: "Your ChatGPT plan does not include this. Chat needs a ChatGPT Plus or Pro plan.", action: "Open Settings" },
       { code: "unavailable", text: "ChatGPT could not answer just now. Try again.", action: "Try again" },
-      { code: "rejected", text: "Something went wrong and the answer could not be finished. Try again.", action: "Try again" },
+      { code: "rejected", text: "ChatGPT could not take this question. Rephrase it, or start a new chat and ask again.", action: "Start a new chat" },
       { code: "internal", text: "Something went wrong and the answer could not be finished. Try again.", action: "Try again" },
     ];
     await page.goto("/#chat");
     const answer = page.getByRole("article", { name: "Answer" });
     for (const item of cases) {
-      reply = [{ type: "text", delta: "Partial " }, { type: "error", code: item.code, message: "Upstream detail that is never shown" }];
+      reply = [{ type: "text", delta: "Partial " }, { type: "error", code: item.code, message: "" }];
       await ask(page, `Question for ${item.code}`);
-      await expect(answer.getByRole("alert")).toContainText(item.text);
-      if (item.action) await expect(answer.getByRole("alert").getByRole("button", { name: item.action })).toBeVisible();
+      await expect(answer.getByRole("alert").locator("p")).toHaveText(item.text);
+      if (item.action) await expect(answer.getByRole("alert").getByRole("button")).toHaveText([item.action]);
       else await expect(answer.getByRole("alert").getByRole("button")).toHaveCount(0);
-      await expect(page.getByText("Upstream detail that is never shown")).toHaveCount(0);
-      await page.getByRole("button", { name: "New chat" }).click();
+      await page.getByRole("button", { name: "New chat", exact: true }).click();
       await expect(answer).toHaveCount(0);
     }
 
     // Cancelled is not an error to the user.
-    reply = [{ type: "error", code: "cancelled", message: "cancelled" }];
+    reply = [{ type: "error", code: "cancelled", message: "Stopped." }];
     await ask(page, "Question that is cancelled");
     await expect(answer.getByText("Stopped.")).toBeVisible();
     await expect(answer.getByRole("alert")).toHaveCount(0);
 
     // Try again asks the same question once more, in place of the failed answer.
-    await page.getByRole("button", { name: "New chat" }).click();
-    reply = [{ type: "error", code: "unavailable", message: "busy" }];
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    reply = [{ type: "error", code: "unavailable", message: "ChatGPT is not reachable right now. Try again in a few minutes." }];
     await ask(page, "Question asked twice");
-    await expect(answer.getByRole("alert")).toBeVisible();
+    await expect(answer.getByRole("alert")).toContainText("ChatGPT is not reachable right now. Try again in a few minutes.");
     reply = [{ type: "text", delta: "Second time lucky." }, { type: "done" }];
     await answer.getByRole("button", { name: "Try again" }).click();
     await expect(answer).toHaveText("Second time lucky.");
@@ -155,17 +154,63 @@ test.describe("desktop chat", () => {
     const turns = mock.sent("POST", "/api/assistant/turns");
     expect(turns.at(-1)?.body).toEqual({ history: [], question: "Question asked twice" });
 
-    // A turn the server refuses before streaming: a refused question says why in the server's words, anything else
-    // is a plain failure to answer.
-    await page.getByRole("button", { name: "New chat" }).click();
-    mock.on["POST /api/assistant/turns"] = () => ({ status: 400, json: { error: "This conversation is too long to continue. Start a new one.", code: "VALIDATION_ERROR" } });
-    await ask(page, "Question refused");
-    await expect(answer.getByRole("alert")).toHaveText("This conversation is too long to continue. Start a new one.");
-    await page.getByRole("button", { name: "New chat" }).click();
+    // A turn the server refuses before streaming for something other than the question is a plain failure to answer.
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
     mock.on["POST /api/assistant/turns"] = () => ({ status: 404, json: { error: "Not found" } });
     await ask(page, "Question with no assistant");
     await expect(answer.getByRole("alert")).toContainText("ChatGPT could not answer just now. Try again.");
     await expect(page.getByLabel("Your question")).toHaveAttribute("maxlength", "4000");
+  });
+
+  test("a usage check that failed is not a plan out of questions: each says so in the server's words, and neither retries at once", async ({ page }) => {
+    await acceptNotice(page);
+    let reply: unknown[] = [];
+    await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse(reply) }) } });
+    await page.goto("/#chat");
+    const alert = page.getByRole("article", { name: "Answer" }).getByRole("alert");
+    const unavailable = "ChatGPT could not check your plan's usage right now. Try again in a few minutes.";
+    const limit = "Your ChatGPT plan's usage limit for apps has been reached. You can check it in ChatGPT settings under Usage.";
+    reply = [{ type: "error", code: "quota", message: unavailable }];
+    await ask(page, "Question while usage cannot be checked");
+    await expect(alert.locator("p")).toHaveText(unavailable);
+    await expect(alert.getByRole("button")).toHaveCount(0);
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    reply = [{ type: "error", code: "quota", message: limit }];
+    await ask(page, "Question over the limit");
+    await expect(alert.locator("p")).toHaveText(limit);
+    await expect(alert.getByRole("button")).toHaveCount(0);
+    await expect(page.getByText("usage limit for now")).toHaveCount(0);
+  });
+
+  test("a conversation too long to continue offers a new chat, which asks again without the old messages", async ({ page }) => {
+    await acceptNotice(page);
+    let reply: unknown[] = [{ type: "text", delta: "Invented answer." }, { type: "done" }];
+    const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse(reply) }) } });
+    await page.goto("/#chat");
+    await ask(page, "First question");
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
+    const tooLong = "This conversation is too long for one answer. Start a new chat and ask again.";
+    reply = [{ type: "error", code: "rejected", message: tooLong }];
+    await ask(page, "Follow-up that does not fit");
+    const alert = page.getByRole("article", { name: "Answer" }).nth(1).getByRole("alert");
+    await expect(alert.locator("p")).toHaveText(tooLong);
+    // Resending the same conversation cannot help.
+    await expect(alert.getByRole("button")).toHaveText(["Start a new chat"]);
+    await alert.getByRole("button", { name: "Start a new chat" }).click();
+    await expect(page.locator(".chat-message")).toHaveCount(0);
+    await expect(page.getByLabel("Your question")).toHaveValue("Follow-up that does not fit");
+    await expect(page.getByLabel("Your question")).toBeFocused();
+    reply = [{ type: "text", delta: "Invented answer." }, { type: "done" }];
+    await page.getByLabel("Your question").press("Enter");
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Follow-up that does not fit" });
+
+    // The server's own refusal of an overlong conversation, before the stream opens, offers the same.
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
+    mock.on["POST /api/assistant/turns"] = () => ({ status: 400, json: { error: "This conversation is too long to continue. Start a new one.", code: "VALIDATION_ERROR" } });
+    await ask(page, "Question refused");
+    await expect(page.getByRole("article", { name: "Answer" }).getByRole("alert").locator("p")).toHaveText("This conversation is too long to continue. Start a new one.");
+    await expect(page.getByRole("article", { name: "Answer" }).getByRole("alert").getByRole("button")).toHaveText(["Start a new chat"]);
   });
 
   test("shows markup in an answer as text and formats lists and tables", async ({ page }) => {
@@ -201,7 +246,7 @@ test.describe("desktop chat", () => {
     await expect(answer.getByRole("cell", { name: "R$ 20,00" })).toHaveClass("amount");
     await expect(page.locator(".chat-message.user")).toHaveText("You asked: Where did most of my money go last month?");
 
-    await page.getByRole("button", { name: "New chat" }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(page.locator(".chat-message")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Where did most of my money go last month?" })).toBeVisible();
   });
@@ -220,7 +265,7 @@ test.describe("desktop chat", () => {
     await expect(page.locator(".chat-message.user")).toHaveText("You asked: What did I spend this week?");
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
     await expect(page.getByLabel("Your question")).toHaveValue("A half-typed follow-up");
-    await page.getByRole("button", { name: "New chat" }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(page.locator(".chat-message")).toHaveCount(0);
     await page.getByRole("button", { name: "Activity", exact: true }).click();
     await page.getByRole("button", { name: "Chat", exact: true }).click();

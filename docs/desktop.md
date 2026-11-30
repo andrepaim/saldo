@@ -292,6 +292,13 @@ with the same account: a conversation is never continued under another
 sign-in. Saldo keeps no chat history on disk. Press **Stop** to end an answer early; it stays with what
 had arrived and a "Stopped." note.
 
+When an answer fails, Chat shows what went wrong in the words Saldo's chat
+engine chose for it, with the step that fits: **Try again** when ChatGPT could
+not be reached, **Open Settings** when you need to sign in again, **Start a new
+chat** when ChatGPT refused the request, and nothing to click when the plan's
+usage is the problem, because only waiting helps
+([Troubleshooting](#troubleshooting)).
+
 ## Where your data lives
 
 | What | Where | Notes |
@@ -331,11 +338,13 @@ keys again. Saldo moves a file it cannot read aside, as
 | "Could not reach Pluggy. Check the internet connection and try again." | No connection to Pluggy. Saldo retries on its own about an hour later, or click **Sync now** |
 | "Pluggy is not responding properly right now (HTTP 503). Try again later." | Pluggy has trouble. Wait and try again. The number may differ |
 | "Pluggy sent a reply Saldo could not read. Try again later." | Same: wait and try again |
-| "You have reached your ChatGPT plan's usage limit for now. Try again later." | Your plan's allowance for this is used up. Wait, or check Usage in ChatGPT's settings |
+| "Your ChatGPT plan's usage limit for apps has been reached." | Your plan's allowance for apps such as Saldo is used up for now; it may be a limit for apps only, not your whole plan. Wait, or check Usage in ChatGPT's settings. Chat offers no **Try again** here |
+| "ChatGPT could not check your plan's usage right now. Try again in a few minutes." | A temporary problem on ChatGPT's side, not your plan running out. Ask again in a few minutes |
+| "This conversation is too long for one answer. Start a new chat and ask again." or "This conversation is too long to continue. Start a new one." | Click **Start a new chat**: it clears the conversation and puts your question back in the box, so you can send it on its own |
 | "Your ChatGPT plan does not include this. Chat needs a ChatGPT Plus or Pro plan." | The account you signed in with has no eligible plan |
 | "You are signed in, but ChatGPT plan use was not allowed." | You did not allow Saldo to use your plan during sign-in. Click **Continue with ChatGPT** again and allow it |
 | "Saldo is no longer signed in to ChatGPT. Sign in again in Settings." or "Your ChatGPT sign-in has ended." | The sign-in expired or was ended on ChatGPT's side. Click **Continue with ChatGPT** again. Use the same ChatGPT account: another one is refused until you click **Disconnect ChatGPT** |
-| "ChatGPT could not answer just now. Try again." | ChatGPT was unreachable or cut the answer off. Click **Try again** |
+| "ChatGPT could not answer just now. Try again." or "ChatGPT is not reachable right now. Try again in a few minutes." | ChatGPT was unreachable or cut the answer off. Click **Try again** |
 | "Saldo could not read the keys saved on this computer. Enter them again in Settings." | The keys file was damaged, or copied from another account or computer. Enter them again |
 | "Saldo cannot keep your keys safe on this computer because the system's credential protection is not available." | Windows' protection for your account is not available, so Saldo refuses to store keys without it |
 | A page "Saldo stopped working" with **Try again** | Saldo's background service stopped twice within ten minutes. Click **Try again**. Your data is not affected |

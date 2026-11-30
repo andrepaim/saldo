@@ -22,7 +22,7 @@ const SUGGESTIONS = [
 type Activity = { subject: string; status: "started" | "done" | "failed" };
 type Entry =
   | { id: number; role: "user"; text: string }
-  | { id: number; role: "assistant"; text: string; question: string; activity: Activity[]; state: "streaming" | "done" | "stopped" | "error"; error?: TurnErrorCode; refusal?: string };
+  | { id: number; role: "assistant"; text: string; question: string; activity: Activity[]; state: "streaming" | "done" | "stopped" | "error"; error?: TurnErrorCode; message?: string };
 
 // What a read tool looks at, said from the user's side. The tool's own name and arguments are never shown.
 const TOOL_SUBJECTS: Array<[RegExp, string]> = [
@@ -34,12 +34,16 @@ const TOOL_SUBJECTS: Array<[RegExp, string]> = [
 const toolSubject = (name: string) => TOOL_SUBJECTS.find(([pattern]) => pattern.test(name.toLowerCase()))?.[1] ?? "your data";
 const activityText = (item: Activity) => item.status === "started" ? `Looking at ${item.subject}…` : item.status === "done" ? `Looked at ${item.subject}` : `Could not read ${item.subject}`;
 
-const ERRORS: Record<Exclude<TurnErrorCode, "cancelled">, { text: string; action?: "settings" | "retry" }> = {
-  quota: { text: "You have reached your ChatGPT plan's usage limit for now. Try again later." },
+// What to say when the server sent no words of its own, and the step that fits each kind. Its words, when it sends them,
+// are written for the user and tell apart cases one kind covers, such as a usage check that failed and a plan out of
+// questions. Neither of those is retried at once, and a refused request is never resent as it was: it may be the
+// conversation itself that is too long, which only a new chat fixes.
+const ERRORS: Record<Exclude<TurnErrorCode, "cancelled">, { text: string; action?: "settings" | "retry" | "restart" }> = {
+  quota: { text: "Your ChatGPT plan cannot take more questions right now. Try again later, or check Usage in ChatGPT's settings." },
   not_connected: { text: "Saldo is no longer signed in to ChatGPT. Sign in again in Settings.", action: "settings" },
   entitlement: { text: "Your ChatGPT plan does not include this. Chat needs a ChatGPT Plus or Pro plan.", action: "settings" },
   unavailable: { text: "ChatGPT could not answer just now. Try again.", action: "retry" },
-  rejected: { text: "Something went wrong and the answer could not be finished. Try again.", action: "retry" },
+  rejected: { text: "ChatGPT could not take this question. Rephrase it, or start a new chat and ask again.", action: "restart" },
   internal: { text: "Something went wrong and the answer could not be finished. Try again.", action: "retry" },
 };
 const CODES = new Set<string>(["not_connected", "quota", "entitlement", "unavailable", "cancelled", "rejected", "internal"]);
@@ -138,7 +142,8 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     setDraft(""); setStreaming(true); pinned.current = true;
     const abort = new AbortController();
     controller.current = abort;
-    const fail = (code: TurnErrorCode) => update(id, (entry) => code === "cancelled" ? { ...entry, state: "stopped" } : { ...entry, state: "error", error: code });
+    const fail = (code: TurnErrorCode, message?: unknown) => update(id, (entry) => code === "cancelled" ? { ...entry, state: "stopped" }
+      : { ...entry, state: "error", error: code, ...(typeof message === "string" && message.trim() ? { message: message.trim() } : {}) });
     try {
       const response = await fetch("/api/assistant/turns", {
         method: "POST", cache: "no-store", signal: abort.signal,
@@ -148,7 +153,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       if (!response.ok || !response.body) {
         // Before the stream opens the server answers only with a request error; one about the question is its own text.
         const body = await response.json().catch(() => ({}));
-        if (response.status === 400 && body?.code === "VALIDATION_ERROR" && typeof body.error === "string") update(id, (entry) => ({ ...entry, state: "error", error: "rejected", refusal: body.error }));
+        if (response.status === 400 && body?.code === "VALIDATION_ERROR" && typeof body.error === "string") fail("rejected", body.error);
         else fail("unavailable");
         return;
       }
@@ -167,7 +172,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
             return { ...entry, activity };
           });
         } else if (event.type === "done") { ended = true; update(id, (entry) => ({ ...entry, state: "done" })); }
-        else if (event.type === "error") { ended = true; fail(CODES.has(event.code) ? event.code : "internal"); }
+        else if (event.type === "error") { ended = true; fail(CODES.has(event.code) ? event.code : "internal", CODES.has(event.code) ? event.message : undefined); }
         if (ended) break;
       }
       // A stream that closes without its last event was cut off, so the answer may be incomplete.
@@ -180,7 +185,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     }
   };
   const stop = () => controller.current?.abort();
-  const newChat = () => { controller.current?.abort(); setEntries([]); setDraft(""); composer.current?.focus(); };
+  const newChat = (question = "") => { controller.current?.abort(); setEntries([]); setDraft(question); composer.current?.focus(); };
   const retry = (entry: Extract<Entry, { role: "assistant" }>) => {
     const index = entries.findIndex((item) => item.id === entry.id);
     void ask(entry.question, entries.slice(0, Math.max(0, index - 1)));
@@ -217,7 +222,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   return <div className="chat-page">
     <div className="chat-toolbar">
       <p>{model ? `Answering with ${model} on your ChatGPT plan.` : "Answering with your ChatGPT plan."} The assistant can only read your data.</p>
-      <button type="button" className="secondary" onClick={newChat} disabled={!entries.length && !streaming}>New chat</button>
+      <button type="button" className="secondary" onClick={() => newChat()} disabled={!entries.length && !streaming}>New chat</button>
     </div>
     <div ref={log} className="chat-log" role="log" aria-label="Conversation" onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
       {!entries.length && <div className="chat-empty">
@@ -235,9 +240,10 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
             : entry.state === "streaming" && !entry.activity.some((item) => item.status === "started") && <p className="chat-thinking">Thinking…</p>}
           {entry.state === "stopped" && <p className="chat-stopped">Stopped.</p>}
           {entry.state === "error" && entry.error && entry.error !== "cancelled" && <div className="chat-error" role="alert">
-            <p>{entry.refusal ?? ERRORS[entry.error].text}</p>
+            <p>{entry.message ?? ERRORS[entry.error].text}</p>
             {ERRORS[entry.error].action === "settings" && <button type="button" className="secondary" onClick={onSettings}>Open Settings</button>}
-            {ERRORS[entry.error].action === "retry" && !entry.refusal && <button type="button" className="secondary" onClick={() => retry(entry)} disabled={streaming || !ready}>Try again</button>}
+            {ERRORS[entry.error].action === "retry" && <button type="button" className="secondary" onClick={() => retry(entry)} disabled={streaming || !ready}>Try again</button>}
+            {ERRORS[entry.error].action === "restart" && <button type="button" className="secondary" onClick={() => newChat(entry.question)} disabled={streaming}>Start a new chat</button>}
           </div>}
         </article>)}
     </div>
