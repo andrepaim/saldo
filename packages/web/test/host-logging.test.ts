@@ -116,10 +116,12 @@ process.stderr.write("RESPONSES " + JSON.stringify(responses) + "\\n");
       for (const response of responses) {
         assert.ok(!JSON.stringify(response).includes(INVENTED_SECRET), `${response.method} ${response.url} returned the secret`);
       }
-      assert.ok(!result.stdout.includes(INVENTED_SECRET), "the secret reached the log");
-      assert.ok(!result.stderr.slice(0, result.stderr.indexOf("RESPONSES ")).includes(INVENTED_SECRET), "the secret reached stderr");
-      // Nor does the token, the question, the history or anything the model said.
-      for (const value of [INVENTED_TOKEN, QUESTION, HISTORY, ANSWER, THROWN, EVENT_ERROR]) assert.ok(!result.stdout.includes(value), `${value} reached the log`);
+      // Nor the token, the question, the history or anything the model said: not on stdout, where the log goes, and not
+      // on stderr, apart from the line this test reads the responses from.
+      const streams = { stdout: result.stdout, stderr: result.stderr.split("\n").filter((entry) => !entry.startsWith("RESPONSES ")).join("\n") };
+      for (const value of [INVENTED_SECRET, INVENTED_TOKEN, QUESTION, HISTORY, ANSWER, THROWN, EVENT_ERROR]) {
+        for (const [name, text] of Object.entries(streams)) assert.ok(!text.includes(value), `${value} reached ${name}`);
+      }
       // The chat text did reach the client, so its absence from the log means something.
       assert.ok(responses.some((response) => response.body.includes(ANSWER) && response.body.includes(QUESTION)));
 
