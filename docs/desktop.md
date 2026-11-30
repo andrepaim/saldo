@@ -689,7 +689,10 @@ leaves the ledger in `.saldo` and the settings and secrets in `AppData\Roaming\S
 CI builds the installer on a Windows runner for every pull request and for
 manual runs, not for pushes to `main`, runs `smoke:packaged` on it and offers
 the file as the `saldo-windows-installer` artifact (kept for seven days).
-Nothing is published as a release.
+Nothing is published as a release. The same job runs each suite of `npm test`
+as a step of its own; a failing suite fails the job, except core's and the
+root's, which still have a test that fails on Windows and are reported in the
+job's summary and annotations instead.
 
 The same job then runs `packages/desktop/scripts/installer-check.ps1`, which
 uses the installer as a user would, on the runner's real profile:

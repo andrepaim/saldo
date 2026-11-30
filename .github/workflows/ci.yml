@@ -197,83 +197,123 @@ jobs:
         id: build
         run: npm run build
 
-      # The suites on Windows: some tests still assume POSIX tools (bash,
-      # python3, file modes). Each suite of npm test runs on its own, whatever
-      # the others did, so every one reports; the summary below has the counts
-      # per suite and the failing tests, and nothing here fails the job. Once a
-      # suite is clean on Windows, give it a blocking step of its own.
-      - name: Unit tests (not blocking yet)
-        id: unit
+      # The suites of npm test on Windows, one step each, each run after the
+      # build whatever the others did. Two still fail there, so they cannot
+      # fail the job yet: core's (a test file's cleanup cannot remove a ledger
+      # that is still open) and the root's (a migration test reads a schema
+      # checked out with CRLF line endings). Every other suite is required.
+      # The summary below has the counts per suite and the failing tests.
+      - name: Unit tests, engine
+        id: unit_engine
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: npm run test:unit --workspace @saldo/engine 2>&1 | tee "$RUNNER_TEMP/unit-engine.log"
+
+      - name: Unit tests, assistant
+        id: unit_assistant
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: npm run test:unit --workspace @saldo/assistant 2>&1 | tee "$RUNNER_TEMP/unit-assistant.log"
+
+      - name: Unit tests, web
+        id: unit_web
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: npm run test:unit --workspace @saldo/web 2>&1 | tee "$RUNNER_TEMP/unit-web.log"
+
+      - name: Unit tests, desktop
+        id: unit_desktop
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: npm run test:unit --workspace @saldo/desktop 2>&1 | tee "$RUNNER_TEMP/unit-desktop.log"
+
+      - name: Python tests
+        id: unit_python
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: npm run test:classification-benchmarks 2>&1 | tee "$RUNNER_TEMP/unit-python.log"
+
+      - name: Unit tests, core (not blocking yet)
+        id: unit_core
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 20
-        run: |
-          set +e
-          status=0
-          : > "$RUNNER_TEMP/unit-suites.txt"
-          suite() {
-            local name=$1; shift
-            echo "::group::$name: $*"
-            "$@" 2>&1 | tee "$RUNNER_TEMP/unit-$name.log"
-            local code=${PIPESTATUS[0]}
-            echo "::endgroup::"
-            echo "$name $code" >> "$RUNNER_TEMP/unit-suites.txt"
-            if [ "$code" -ne 0 ]; then echo "::warning title=Unit tests on Windows::$name failed (exit $code)"; status=1; fi
-          }
-          for workspace in core engine assistant web desktop; do
-            suite "$workspace" npm run test:unit --workspace "@saldo/$workspace"
-          done
-          # The root suite and the Python tests, as npm test runs them after
-          # the workspaces (the glob is Node's, as under npm on Windows).
-          suite root npx tsx --conditions=@saldo/source --test 'test/*.test.ts'
-          suite python npm run test:classification-benchmarks
-          exit $status
+        timeout-minutes: 10
+        run: npm run test:unit --workspace @saldo/core 2>&1 | tee "$RUNNER_TEMP/unit-core.log"
+
+      # The root suite, as npm test runs it (the glob is Node's, as under npm
+      # on Windows).
+      - name: Unit tests, root (not blocking yet)
+        id: unit_root
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        run: npx tsx --conditions=@saldo/source --test 'test/*.test.ts' 2>&1 | tee "$RUNNER_TEMP/unit-root.log"
 
       - name: Unit test summary
-        if: ${{ !cancelled() && steps.unit.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          SUITES: >-
+            engine:${{ steps.unit_engine.outcome }}:yes
+            assistant:${{ steps.unit_assistant.outcome }}:yes
+            web:${{ steps.unit_web.outcome }}:yes
+            desktop:${{ steps.unit_desktop.outcome }}:yes
+            python:${{ steps.unit_python.outcome }}:yes
+            core:${{ steps.unit_core.outcome }}:no
+            root:${{ steps.unit_root.outcome }}:no
         run: |
-          # Per suite: its exit code, then the node:test totals (TAP's
-          # "# tests N" lines) or unittest's "Ran N tests"; then the failing
-          # tests, nested ones indented under their group (or, for a suite
-          # that failed before any test did, its last lines).
+          # Per suite: whether it fails the job, its outcome, then the
+          # node:test totals (TAP's "# tests N" lines) or unittest's "Ran N
+          # tests"; then the failing tests of each suite that failed (or,
+          # for one that failed before any test did, its last lines).
           set +e
           logs="$RUNNER_TEMP"
-          sed -i 's/\r$//' "$logs"/unit-*.log
           total() { grep -E "^# $1 [0-9]+$" "$2" | tail -n 1 | awk '{print $3}'; }
           {
-            echo "## Unit tests on Windows (not blocking yet)"
+            echo "## Unit tests on Windows"
             echo
-            echo "| Suite | Result | Tests | Pass | Fail | Cancelled | Skipped |"
+            echo "| Suite | Required | Result | Tests | Pass | Fail | Skipped |"
             echo "| --- | --- | --- | --- | --- | --- | --- |"
-            while read -r name code; do
+            for entry in $SUITES; do
+              IFS=: read -r name outcome required <<< "$entry"
               log="$logs/unit-$name.log"
-              if [ "$code" = 0 ]; then result=passed; else result="**failed** (exit $code)"; fi
+              if [ -f "$log" ]; then sed -i 's/\r$//' "$log"; else : > "$log"; fi
+              if [ "$outcome" = success ]; then result=passed; else result="**$outcome**"; fi
               if [ "$name" = python ]; then
-                ran=$(grep -E '^Ran [0-9]+ tests?' "$log" | tail -n 1 | awk '{print $2}')
-                echo "| $name | $result | ${ran:-?} | | $(grep -E '^FAILED \(' "$log" | tail -n 1) | | |"
+                echo "| $name | $required | $result | $(grep -E '^Ran [0-9]+ tests?' "$log" | tail -n 1 | awk '{print $2}') | | $(grep -E '^FAILED \(' "$log" | tail -n 1) | |"
               else
-                echo "| $name | $result | $(total tests "$log") | $(total pass "$log") | $(total fail "$log") | $(total cancelled "$log") | $(total skipped "$log") |"
+                echo "| $name | $required | $result | $(total tests "$log") | $(total pass "$log") | $(total fail "$log") | $(total skipped "$log") |"
               fi
-            done < "$logs/unit-suites.txt"
-            while read -r name code; do
-              [ "$code" = 0 ] && continue
+            done
+            for entry in $SUITES; do
+              IFS=: read -r name outcome required <<< "$entry"
+              [ "$outcome" = success ] && continue
               echo
               echo "### $name: failing tests"
               echo
               echo '```'
               failing=$(grep -E '^[[:space:]]*not ok [0-9]+ - |^(FAIL|ERROR): ' "$logs/unit-$name.log" | sed -E 's/not ok [0-9]+ - //' | head -n 80)
-              # No test failed: the suite did not get that far, and its last lines say why.
               if [ -n "$failing" ]; then echo "$failing"; else tail -n 15 "$logs/unit-$name.log"; fi
               echo '```'
-            done < "$logs/unit-suites.txt"
+            done
           } >> "$GITHUB_STEP_SUMMARY"
+          # A suite that is not required yet fails without failing the job,
+          # so it is also named among the run's annotations.
+          for entry in $SUITES; do
+            IFS=: read -r name outcome required <<< "$entry"
+            if [ "$required" = no ] && [ "$outcome" != success ]; then echo "::warning title=Unit tests on Windows::$name: $outcome (not required yet)"; fi
+          done
 
       # electron-builder fetches the Windows Electron build, NSIS and its
-      # resource editor on first use; keyed on both pinned versions.
+      # resource editor on first use; keyed on both pinned versions. These
+      # steps and the ones after them run when a unit suite failed too, so the
+      # installer and the packaged app are checked all the same.
       - name: Desktop tool versions
         id: versions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node -e 'const d = require("./packages/desktop/package.json").devDependencies; console.log(`electron=${d.electron}\nbuilder=${d["electron-builder"]}`)' >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           path: |
             ~/AppData/Local/electron/Cache
