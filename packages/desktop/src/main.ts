@@ -1,0 +1,266 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { app, type BrowserWindow, Notification, net, powerMonitor, safeStorage, session, shell } from "electron";
+import type { SyncStatus } from "@saldo/core/sync-service";
+import { createBackend } from "./backend-host.js";
+import { removeAfterExit } from "./cleanup.js";
+import { backendOrigin, externalUrl, onBackend } from "./guards.js";
+import { HIDDEN_FLAG, loginArguments } from "./login-item.js";
+import { createPreferences, parsePreferences } from "./preferences.js";
+import type { MainMethods } from "./protocol.js";
+import { createRestartPolicy } from "./restart-policy.js";
+import { type Handlers, PublicError } from "./rpc.js";
+import { runSmoke, SMOKE_DEADLINE_MS } from "./smoke.js";
+import { portToRemember } from "./stable-port.js";
+import { type BackendState, trayModel } from "./sync-view.js";
+import { createTray } from "./tray.js";
+import { PLAINTEXT_OVERRIDE, createVault } from "./vault.js";
+import { attachTokenHeader, createWindow, denyPermissions } from "./window.js";
+
+// Main: the window, the tray, start at login, notifications, power events, the secret vault and the backend's
+// lifecycle. The ledger and the web app live in the backend (backend.ts); this process never opens the ledger.
+
+/** The Windows identity notifications and the taskbar group under; the installer's shortcut must carry the same. */
+const APP_ID = "app.saldo.desktop";
+const here = (file: string) => fileURLToPath(new URL(file, import.meta.url));
+const asset = (file: string) => path.join(app.getAppPath(), "assets", file);
+
+if (process.argv.includes("--version-check")) {
+  // Proves the built main loads inside Electron: prints the version and quits before any window or process exists.
+  console.log(app.getVersion());
+  app.exit(0);
+} else {
+  start();
+}
+
+function start() {
+  const smoke = process.argv.includes("--smoke");
+  const hidden = process.argv.includes(HIDDEN_FLAG);
+  // A smoke run never touches the real profile or ledger: both live in a temporary directory it removes at the end.
+  const scratch = smoke ? fs.mkdtempSync(path.join(os.tmpdir(), "saldo-desktop-smoke-")) : undefined;
+  // The ledger, vault and preferences go as the process exits; Chromium writes its own profile files into userData
+  // later still, so a detached remover takes the rest once this process has ended.
+  if (scratch) process.on("exit", () => { fs.rmSync(scratch, { recursive: true, force: true }); removeAfterExit(scratch); });
+  app.setName("Saldo");
+  app.setPath("userData", scratch ? path.join(scratch, "user-data") : path.join(app.getPath("appData"), "Saldo"));
+  if (process.platform === "win32") app.setAppUserModelId(APP_ID);
+  // The lock is per userData, so a smoke run does not collide with a running Saldo.
+  if (!app.requestSingleInstanceLock()) { app.exit(0); return; }
+
+  const userData = app.getPath("userData");
+  const env = { ...process.env };
+  if (scratch) {
+    for (const name of Object.keys(env)) if (name.startsWith("SALDO_") || name.startsWith("FINANCE_")) delete env[name];
+    env.SALDO_HOME = path.join(scratch, "saldo-home");
+  }
+  const prefs = createPreferences(path.join(userData, "preferences.json"));
+  const vault = createVault({
+    directory: userData, encryption: safeStorage, allowPlaintext: !app.isPackaged && process.env[PLAINTEXT_OVERRIDE] === "1",
+    // Without a keyring Linux falls back to a fixed, built-in key, which hides nothing.
+    weak: () => process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text",
+  });
+  const token = randomBytes(32).toString("hex");
+  const errorPage = pathToFileURL(asset("error.html")).href;
+  const restarts = createRestartPolicy();
+  let origin: string | null = null;
+  let state: BackendState = { kind: "starting" };
+  let lastStatus: SyncStatus | null = null;
+  let window: BrowserWindow | undefined;
+  let tray: ReturnType<typeof createTray> | undefined;
+  let quitting = false;
+  let shownOnce = false;
+
+  const savePrefs = (patch: Parameters<typeof prefs.update>[0]) => {
+    try { prefs.update(patch); } catch (error) { console.error("saldo: could not save preferences:", error); }
+  };
+  const saveBounds = (target: BrowserWindow) => {
+    if (!target.isDestroyed() && !target.isMinimized()) savePrefs({ windowBounds: { ...target.getNormalBounds(), maximized: target.isMaximized() } });
+  };
+  const refreshTray = () => tray?.update(trayModel(state, new Date()));
+  // The last notification is kept referenced: one that is garbage collected loses its click handler on Windows.
+  let notice: Notification | undefined;
+  const notify = (title: string, body: string) => {
+    if (smoke || !Notification.isSupported()) return;
+    notice = new Notification({ title, body });
+    notice.on("click", showWindow);
+    notice.show();
+  };
+  const loginOptions = () => ({ path: process.execPath, args: loginArguments(app.isPackaged, app.getAppPath()) });
+  const secretName = (name: unknown) => {
+    if (typeof name !== "string" || !/^[a-z][a-z0-9_.-]{0,63}$/.test(name)) throw new PublicError("That secret name is not valid.", "INVALID");
+    return name;
+  };
+
+  const handlers: Handlers<MainMethods> = {
+    "secrets.get": ({ name }) => vault.get(secretName(name)),
+    "secrets.set": async ({ name, value }) => {
+      if (typeof value !== "string" || value.length > 1024 * 1024) throw new PublicError("That value cannot be stored.", "INVALID");
+      await vault.set(secretName(name), value);
+      return null;
+    },
+    "secrets.delete": async ({ name }) => { await vault.delete(secretName(name)); return null; },
+    "schedule.get": () => prefs.value.syncSchedule,
+    "schedule.set": ({ schedule }) => {
+      const valid = parsePreferences({ syncSchedule: schedule }).syncSchedule;
+      if (!valid) throw new PublicError("That sync schedule is not one Saldo offers.", "INVALID");
+      try { prefs.update({ syncSchedule: valid }); } catch { throw new PublicError("Saldo could not save the schedule. Try again.", "PREFERENCES_WRITE_FAILED"); }
+      return null;
+    },
+    "shell.openExternal": async ({ url }) => {
+      const target = typeof url === "string" ? externalUrl(url) : null;
+      if (!target) throw new PublicError("Saldo opens only secure (https) web addresses in your browser.", "INVALID_URL");
+      await shell.openExternal(target);
+      return null;
+    },
+    // A smoke run reports and changes nothing, so it never registers the test binary to start at login.
+    "shell.startAtLogin": () => !smoke && app.getLoginItemSettings(loginOptions()).openAtLogin,
+    "shell.setStartAtLogin": ({ on }) => {
+      if (smoke) return false;
+      app.setLoginItemSettings({ ...loginOptions(), openAtLogin: on === true });
+      return app.getLoginItemSettings(loginOptions()).openAtLogin;
+    },
+    "shell.notify": ({ title, body }) => { notify(String(title).slice(0, 120), String(body).slice(0, 500)); return null; },
+  };
+
+  const backend = createBackend({
+    // A smoke run listens on any free port, so it never meets a running Saldo's.
+    modulePath: here("./backend.js"), env, token, version: app.getVersion(), smoke, handlers, port: () => smoke ? null : prefs.value.port,
+    output: smoke ? { stderr: process.stderr } : { stdout: process.stdout, stderr: process.stderr },
+    onStatus: (status) => { lastStatus = status; if (state.kind === "ready") state = { kind: "ready", status }; refreshTray(); },
+    onCrash: (code) => {
+      if (smoke) return;
+      console.error(`saldo: the background service stopped unexpectedly (code ${code})`);
+      origin = null;
+      if (restarts.onCrash(Date.now()) === "restart") void boot();
+      else showError();
+    },
+  });
+
+  function ensureWindow(): BrowserWindow {
+    if (window && !window.isDestroyed()) return window;
+    const created = createWindow({ preload: here("./preload.cjs"), bounds: prefs.value.windowBounds, errorPage, origin: () => origin, onRetry: retry });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    for (const event of ["resize", "move", "maximize", "unmaximize"] as const) created.on(event as "resize", () => { clearTimeout(timer); timer = setTimeout(() => saveBounds(created), 500); });
+    created.on("close", (event) => {
+      saveBounds(created);
+      if (quitting) return;
+      event.preventDefault();
+      // Without a tray there is no way back to a hidden window, so closing it quits.
+      if (!tray) { void quit(); return; }
+      created.hide();
+      if (!prefs.value.trayNoticeShown) {
+        savePrefs({ trayNoticeShown: true });
+        notify("Saldo is still running", "It keeps your accounts up to date from the tray. To close it, choose Quit from the tray icon.");
+      }
+    });
+    // Windows log-off and shutdown end the session without before-quit.
+    created.on("session-end", () => { void quit(); });
+    // A page can close the window outright (window.close()), without the close event above; the next showWindow
+    // builds a new one.
+    created.on("closed", () => { if (window === created) window = undefined; });
+    return window = created;
+  }
+
+  /** Loads what the window should show now, unless it already does: the dashboard while the backend runs, the error
+   * page once it gave up, nothing while it starts. A window recreated after a page closed it comes back this way. */
+  function present(): BrowserWindow {
+    const target = ensureWindow();
+    const loaded = target.webContents.getURL();
+    const wanted = origin ? (onBackend(loaded, origin) ? null : `${origin}/`) : state.kind === "stopped" && loaded.split(/[?#]/)[0] !== errorPage ? errorPage : null;
+    if (wanted) void target.loadURL(wanted).catch((error) => console.error("saldo: the window did not load:", error));
+    return target;
+  }
+
+  function showWindow() {
+    const target = present();
+    if (!shownOnce && prefs.value.windowBounds?.maximized) target.maximize();
+    shownOnce = true;
+    if (target.isMinimized()) target.restore();
+    target.show();
+    target.focus();
+  }
+
+  function showError() {
+    origin = null;
+    state = { kind: "stopped" };
+    refreshTray();
+    showWindow();
+  }
+
+  async function boot() {
+    state = { kind: "starting" };
+    refreshTray();
+    try {
+      const port = await backend.start();
+      origin = backendOrigin(port);
+      const remember = portToRemember(prefs.value.port, port);
+      if (remember !== null) savePrefs({ port: remember });
+    } catch (error) {
+      console.error("saldo: the background service did not start:", error);
+      showError();
+      return;
+    }
+    state = { kind: "ready", status: lastStatus };
+    refreshTray();
+    present();
+  }
+
+  function retry() {
+    restarts.reset();
+    void backend.stop().then(boot);
+  }
+
+  let stopped = false;
+  async function quit() {
+    if (quitting) return;
+    quitting = true;
+    if (window && !window.isDestroyed()) { saveBounds(window); window.destroy(); }
+    await backend.stop().catch(() => {});
+    tray?.destroy();
+    stopped = true;
+    app.quit();
+  }
+
+  app.on("second-instance", showWindow);
+  app.on("window-all-closed", () => { /* the tray keeps the app running */ });
+  app.on("before-quit", (event) => { if (!stopped) { event.preventDefault(); void quit(); } });
+
+  app.whenReady().then(async () => {
+    denyPermissions(session.defaultSession);
+    attachTokenHeader(session.defaultSession, token, () => origin);
+    if (smoke) {
+      // The runner ends a check that hangs; this ends a run whose cleanup hangs as well.
+      setTimeout(() => { console.log("FAIL deadline: the smoke run did not end"); app.exit(1); }, SMOKE_DEADLINE_MS + 20_000);
+      const code = await runSmoke({ backend, token, errorPage, trayIcons: trayIcons(), ledgerFile: path.join(env.SALDO_HOME ?? "", "finance.db"), preload: here("./preload.cjs"), setOrigin: (value) => { origin = value; } });
+      await backend.stop().catch(() => {});
+      stopped = true;
+      app.exit(code);
+      return;
+    }
+    try {
+      tray = createTray(trayIcons(), { open: showWindow, syncNow: () => { void backend.peer()?.call("sync.runNow", null).catch(() => {}); }, quit: () => { void quit(); } });
+    } catch (error) { console.error("saldo: no tray icon:", error); }
+    refreshTray();
+    setInterval(refreshTray, 60_000).unref();
+    powerMonitor.on("resume", () => backend.peer()?.emit("wake", { reason: "resume" }));
+    powerMonitor.on("shutdown", () => { void quit(); });
+    // Electron has no event for the network coming back, so main looks every half minute.
+    let online = net.isOnline();
+    setInterval(() => {
+      const now = net.isOnline();
+      if (now && !online) backend.peer()?.emit("wake", { reason: "online" });
+      online = now;
+    }, 30_000).unref();
+    const target = ensureWindow();
+    // A login start (--hidden) stays in the tray; a crash or a failed start always shows the window.
+    if (!hidden || !tray) target.once("ready-to-show", showWindow);
+    await boot();
+  }, (error) => { console.error("saldo: could not start:", error); app.exit(1); });
+}
+
+function trayIcons() {
+  return { normal: asset("tray.png"), attention: asset("tray-attention.png") };
+}

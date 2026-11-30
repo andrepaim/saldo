@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist"
+  },
+  // Main and the backend are ES modules (package.json "type": "module"). A sandboxed preload cannot load an ES
+  // module, so preload sources use the .cts extension: NodeNext then emits them as CommonJS (.cjs) from this
+  // same project, and the window points at dist/src/preload.cjs.
+  "include": ["src/**/*.ts", "src/**/*.cts", "test/**/*.ts"],
+  "references": [{ "path": "../core" }, { "path": "../engine" }, { "path": "../assistant" }, { "path": "../web" }]
+}

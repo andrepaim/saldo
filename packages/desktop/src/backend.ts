@@ -1,0 +1,102 @@
+import type { AddressInfo } from "node:net";
+import type { SecretStore } from "@saldo/core/secrets";
+import { PLUGGY_SECRET, type SyncStatus } from "@saldo/core/sync-service";
+import { remoteOpenExternal, remoteSchedule, remoteSecrets, remoteShell } from "./host-adapters.js";
+import { BACKEND_TIMEOUTS, type BackendEvents, type BackendMethods, type InitParams, type MainEvents, type MainMethods } from "./protocol.js";
+import { readToolContext } from "./read-context.js";
+import { listenOnRememberedPort } from "./stable-port.js";
+import { createPeer } from "./rpc.js";
+import { createSyncTriggers, type SyncTriggers } from "./sync-triggers.js";
+import { failureNotice } from "./sync-view.js";
+
+// The backend, run by main with utilityProcess.fork. Importing it opens nothing: the ledger, the host services and
+// the server exist only once main sends `init`, so a failure there is reported to main instead of crashing the fork.
+
+const port = process.parentPort;
+type Server = { close(): Promise<unknown>; server: { address(): AddressInfo | string | null } };
+let server: Server | undefined;
+let triggers: SyncTriggers | undefined;
+let runNow: (() => Promise<unknown>) | undefined;
+let databasePath: string | undefined;
+let smoke = false;
+
+const peer = createPeer<BackendMethods, MainMethods, BackendEvents, MainEvents>({
+  send: (message) => port.postMessage(message),
+  timeouts: BACKEND_TIMEOUTS,
+  onHandlerError: (method, error) => console.error(`saldo backend: ${method} failed:`, error),
+  handlers: {
+    init: (params) => init(params),
+    "sync.runNow": () => {
+      // The outcome reaches the tray through the status events, so main does not wait for the run.
+      void runNow?.().catch(() => {});
+      return null;
+    },
+    stop: async () => {
+      triggers?.stop();
+      await server?.close();
+      server = undefined;
+      setImmediate(() => process.exit(0));
+      return null;
+    },
+    "smoke.query": async () => {
+      if (!smoke || !databasePath) throw new Error("smoke.query is only available in a smoke run");
+      const { runSafeQuery } = await import("@saldo/core/query");
+      const result = await runSafeQuery({ databasePath, sql: "SELECT 1 AS one", redact: true });
+      if (result.rows[0]?.one !== 1) throw new Error("the safe query returned an unexpected row");
+      return { rows: result.rowCount };
+    },
+  },
+});
+port.on("message", (event: { data: unknown }) => peer.receive(event.data));
+peer.on("wake", () => triggers?.wake());
+
+async function init(params: InitParams): Promise<{ port: number }> {
+  if (server) throw new Error("the backend is already initialised");
+  const [{ config }, { openEngineDatabase, engineMigrations }, { createSyncService }, { createAssistantService }, { coreCapabilities }, { engineCapabilities }, { openForReadTool }, { createApp }] = await Promise.all([
+    import("@saldo/core/config"), import("@saldo/engine/database"), import("@saldo/core/sync-service"), import("@saldo/assistant/service"),
+    import("@saldo/core/mcp/registry"), import("@saldo/engine/mcp"), import("@saldo/core/mcp/server"), import("@saldo/web/app"),
+  ]);
+  const ledger = databasePath = config.databasePath;
+  smoke = params.smoke;
+  const call = peer.call.bind(peer);
+  const secrets = remoteSecrets(call);
+
+  // Status changes go to main for the tray; a move into failure also raises one notification.
+  let previous: SyncStatus | null = null;
+  let seeded = false;
+  const onChange = (status: SyncStatus) => {
+    peer.emit("sync.status", status);
+    const notice = seeded ? failureNotice(previous, status) : null;
+    previous = status;
+    if (notice) void call("shell.notify", notice).catch(() => {});
+  };
+  const sync = createSyncService({ secrets, openDatabase: () => openEngineDatabase(ledger), settings: remoteSchedule(call), onChange });
+  runNow = () => sync.runNow();
+  const capabilities = [...coreCapabilities, ...engineCapabilities.filter((capability) => !coreCapabilities.includes(capability))];
+  const assistant = createAssistantService({
+    secrets, capabilities, openExternal: remoteOpenExternal(call),
+    context: () => readToolContext(ledger, { openForReadTool, engineMigrations }),
+  });
+  // The status from before this launch is the baseline, taken before anything can start a run: a failure left over
+  // from last time is not a new one.
+  previous = await sync.status().catch(() => null);
+  seeded = true;
+  // Saving or removing the keys changes what the tray should say, and nothing else would tell it before the next run.
+  const settingsSecrets: SecretStore = {
+    get: (name) => secrets.get(name),
+    set: async (name, value) => { await secrets.set(name, value); if (name === PLUGGY_SECRET) void sync.status().then(onChange, () => {}); },
+    delete: async (name) => { await secrets.delete(name); if (name === PLUGGY_SECRET) void sync.status().then(onChange, () => {}); },
+  };
+  const app = await createApp({ databasePath: ledger, host: { secrets: settingsSecrets, sync, assistant, shell: remoteShell(call, params.version), apiToken: params.token }, allowedHosts: ["127.0.0.1"] });
+  const listening = await listenOnRememberedPort(async (port) => {
+    await app.listen({ host: "127.0.0.1", port });
+    const address = app.server.address();
+    if (!address || typeof address === "string") throw new Error("the server has no TCP address");
+    return address.port;
+  }, params.port);
+  server = app;
+  if (previous) peer.emit("sync.status", previous);
+  triggers = createSyncTriggers({ runIfDue: () => sync.runIfDue(), onError: (error) => console.error("saldo backend: scheduled sync check failed:", error) });
+  if (!smoke) triggers.start();
+  return { port: listening };
+}

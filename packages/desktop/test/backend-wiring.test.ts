@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+import type { ResponsesProvider } from "@saldo/assistant/chatgpt/client";
+import { createToolBridge } from "@saldo/assistant/tools";
+import { runTurn } from "@saldo/assistant/turn";
+import type { TurnEvent } from "@saldo/assistant/types";
+import { openDatabase, type SqliteDatabase } from "@saldo/core/database";
+import { coreCapabilities } from "@saldo/core/mcp/registry";
+import { openForReadTool } from "@saldo/core/mcp/server";
+import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
+import { engineCapabilities } from "@saldo/engine/mcp";
+import { type CallMain, remoteOpenExternal, remoteSchedule, remoteSecrets, remoteShell } from "../src/host-adapters.js";
+import { readToolContext } from "../src/read-context.js";
+
+function recordingCall(answers: Record<string, unknown> = {}) {
+  const calls: Array<[string, unknown]> = [];
+  const call = (async (method: string, params: unknown) => { calls.push([method, params]); return answers[method] ?? null; }) as CallMain;
+  return { calls, call };
+}
+
+describe("host adapters", () => {
+  it("sends every secret operation to main", async () => {
+    const { calls, call } = recordingCall({ "secrets.get": "stored" });
+    const secrets = remoteSecrets(call);
+    assert.equal(await secrets.get("pluggy"), "stored");
+    await secrets.set("pluggy", "value");
+    await secrets.delete("pluggy");
+    assert.deepEqual(calls, [["secrets.get", { name: "pluggy" }], ["secrets.set", { name: "pluggy", value: "value" }], ["secrets.delete", { name: "pluggy" }]]);
+  });
+
+  it("keeps the schedule in main's preferences and the shell controls in main", async () => {
+    const { calls, call } = recordingCall({ "schedule.get": { kind: "off" }, "shell.startAtLogin": true, "shell.setStartAtLogin": false });
+    const settings = remoteSchedule(call);
+    assert.deepEqual(await settings.read(), { kind: "off" });
+    await settings.write({ kind: "interval", hours: 6 });
+    const shell = remoteShell(call, "1.2.3");
+    assert.equal(shell.version, "1.2.3");
+    assert.equal(await shell.startAtLogin(), true);
+    assert.equal(await shell.setStartAtLogin(true), false);
+    await remoteOpenExternal(call)("https://example.com/");
+    assert.deepEqual(calls, [["schedule.get", null], ["schedule.set", { schedule: { kind: "interval", hours: 6 } }], ["shell.startAtLogin", null], ["shell.setStartAtLogin", { on: true }], ["shell.openExternal", { url: "https://example.com/" }]]);
+  });
+
+  it("passes main's refusals on to the caller", async () => {
+    const call = (async () => { throw new Error("refused"); }) as CallMain;
+    await assert.rejects(remoteSecrets(call).set("pluggy", "x"), /refused/);
+  });
+});
+
+describe("read tool context", () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-read-context-"));
+  after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const ledger = (name: string, seed: (db: SqliteDatabase) => void) => {
+    const file = path.join(scratch, name);
+    const db = openEngineDatabase(file);
+    try { seed(db); } finally { db.close(); }
+    return file;
+  };
+  /** The real opener, with every connection it hands out remembered. */
+  const recording = () => {
+    const handed: SqliteDatabase[] = [];
+    return { handed, opener: { engineMigrations, openForReadTool: (file: string, migrations: Parameters<typeof openForReadTool>[1]) => { const db = openForReadTool(file, migrations); handed.push(db); return db; } } };
+  };
+  const capabilities = [...coreCapabilities, ...engineCapabilities.filter((capability) => !coreCapabilities.includes(capability))];
+  const call = (name: string, args: unknown, callId: string) => ({ type: "call" as const, call: { callId, name, namespace: "saldo", arguments: JSON.stringify(args) }, item: { type: "function_call", call_id: callId, name } });
+  /** A model that asks for two tools in one response, then answers. */
+  const scripted = (): ResponsesProvider => {
+    let round = 0;
+    return { async *stream() {
+      if (round++ === 0) {
+        const calls = [call("transaction_search", { from: "2026-08-01", to: "2026-08-31" }, "call-1"), call("status", {}, "call-2")];
+        yield* calls;
+        yield { type: "completed", output: calls.map((item) => item.item) };
+      } else { yield { type: "text", delta: "Done." }; yield { type: "completed", output: [] }; }
+    } };
+  };
+  const turn = async (tools: ReturnType<typeof createToolBridge>) => {
+    const events: TurnEvent[] = [];
+    for await (const event of runTurn({ provider: scripted(), tools, model: "invented-model", instructions: "", history: [], question: "Invented question?", signal: new AbortController().signal })) events.push(event);
+    return events;
+  };
+
+  it("hands each call its own read-only connection, which stays open until the bridge closes it after the call", async () => {
+    const file = ledger("finance.db", (db) => {
+      db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+      db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 100, 'BRL', '{}', '2026-08-20')").run();
+      db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, status, payment_data_json, raw_json, synced_at)
+        VALUES ('t-1', 'bank', '2026-08-09T12:00:00.000Z', 'MERCADO INVENTADO', -12.5, 'BRL', 'DEBIT', 'POSTED', '{}', '{}', '2026-08-20')`).run();
+    });
+    const { handed, opener } = recording();
+    const context = readToolContext(file, opener);
+    assert.deepEqual([context.databasePath, context.redact, context.readOnly], [file, true, null]);
+    const one = context.db(), two = context.db();
+    assert.notEqual(one, two, "every db() is a fresh connection");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(one.open && two.open, "nothing but the caller closes a connection");
+    assert.equal(one.readonly, true);
+    one.close(); two.close();
+
+    handed.length = 0;
+    const outputs: string[] = [];
+    const bridge = createToolBridge(capabilities, () => readToolContext(file, opener));
+    const events = await turn({ ...bridge, run: async (request) => { const result = await bridge.run(request); outputs.push(result.output); return result; } });
+    assert.deepEqual(events.filter((event) => event.type === "tool"), [
+      { type: "tool", name: "transaction_search", status: "started" }, { type: "tool", name: "transaction_search", status: "done" },
+      { type: "tool", name: "status", status: "started" }, { type: "tool", name: "status", status: "done" },
+    ]);
+    assert.deepEqual(events.at(-1), { type: "done" });
+    assert.match(outputs[0], /MERCADO INVENTADO/);
+    assert.match(outputs[1], /"transactions":1\b/);
+    assert.ok(handed.length >= 2);
+    assert.ok(handed.every((db) => !db.open), "the bridge closed every connection it was given");
+  });
+
+  it("refuses a ledger whose engine tables are behind, without migrating it", async () => {
+    const file = path.join(scratch, "behind.db");
+    openDatabase(file).close();
+    const bridge = createToolBridge(capabilities, () => readToolContext(file, recording().opener));
+    const result = await bridge.run({ callId: "call-1", name: "status", namespace: "saldo", arguments: "{}" });
+    assert.equal(result.ok, false);
+    assert.equal(JSON.parse(result.output).error.code, "CONFLICT");
+    assert.throws(() => openForReadTool(file, [engineMigrations]), /behind/, "still not migrated");
+  });
+});

@@ -1,0 +1,40 @@
+// The rules the window lives by, as pure functions of URLs so they are tested without Electron.
+
+/** The header the backend checks on every /api request; main adds it to the window's requests only. */
+export const TOKEN_HEADER = "X-Saldo-Token";
+
+function parse(url: string): URL | null {
+  try { return new URL(url); } catch { return null; }
+}
+
+/** The backend's origin, `http://127.0.0.1:<port>`. */
+export const backendOrigin = (port: number) => `http://127.0.0.1:${port}`;
+
+/** True for a URL on exactly the backend's origin: same scheme, host and port, and no credentials. */
+export function onBackend(url: string, origin: string | null): boolean {
+  const target = parse(url);
+  return !!origin && !!target && target.origin === origin && !target.username && !target.password;
+}
+
+/** Whether a request gets the token. Only the backend's own origin: never another port on this machine, a
+ * look-alike host name, or anything the dashboard links to. */
+export const attachToken = (url: string, origin: string | null) => onBackend(url, origin);
+
+/** The window may navigate only within the backend, or to the local error page when the backend is down. */
+export function allowNavigation(url: string, origin: string | null, errorPage: string): boolean {
+  return onBackend(url, origin) || stripQuery(url) === errorPage;
+}
+
+const stripQuery = (url: string) => url.split(/[?#]/)[0];
+
+/** The error page's "Try again" button submits the page to itself with `?retry`. */
+export function isRetryRequest(url: string, errorPage: string): boolean {
+  return stripQuery(url) === errorPage && parse(url)?.searchParams.has("retry") === true;
+}
+
+/** The URL to hand to the system browser, or null: only https, and never one with credentials in it. */
+export function externalUrl(url: string): string | null {
+  const target = parse(url);
+  if (!target || target.protocol !== "https:" || target.username || target.password || !target.hostname) return null;
+  return target.toString();
+}

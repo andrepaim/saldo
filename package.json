@@ -11,7 +11,8 @@
     "packages/core",
     "packages/engine",
     "packages/assistant",
-    "packages/web"
+    "packages/web",
+    "packages/desktop"
   ],
   "scripts": {
     "dev": "concurrently -n api,web -c cyan,magenta \"tsx watch --conditions=@saldo/source packages/web/src/server.ts\" \"npm run dev --workspace @saldo/web\"",

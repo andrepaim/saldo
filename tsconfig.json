@@ -9,6 +9,7 @@
     { "path": "./packages/core" },
     { "path": "./packages/engine" },
     { "path": "./packages/assistant" },
-    { "path": "./packages/web" }
+    { "path": "./packages/web" },
+    { "path": "./packages/desktop" }
   ]
 }

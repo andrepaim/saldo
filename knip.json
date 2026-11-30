@@ -24,6 +24,11 @@
       "project": ["src/**/*.ts", "test/**/*.ts", "frontend/src/**/*.{ts,tsx}", "frontend/e2e/**/*.{ts,mjs}"],
       "vite": { "config": ["frontend/vite.config.ts"] },
       "playwright": { "config": ["frontend/playwright.config.ts"] }
+    },
+    "packages/desktop": {
+      "entry": ["scripts/*.mjs", "test/*.test.ts"],
+      "project": ["src/**/*.{ts,cts}", "scripts/**/*.mjs", "test/**/*.ts"],
+      "ignoreDependencies": ["electron-builder"]
     }
   }
 }
