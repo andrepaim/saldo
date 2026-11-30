@@ -493,7 +493,13 @@ function lockFiles(databasePath: string, openedAs = databasePath): LockFiles | n
   try { real = fs.realpathSync.native(databasePath); } catch { real = inRealFolder(databasePath); }
   // An earlier version names its lock file after the path it was given. Through a linked folder that is the ledger's
   // own; through a linked file it is another file.
-  return { lock: `${real}.sync.lock`, status: `${real}.sync.status`, legacy: [...new Set([`${real}.sync-lock`, `${inRealFolder(databasePath)}.sync-lock`, `${inRealFolder(openedAs)}.sync-lock`])] };
+  const names = [real, inRealFolder(databasePath)];
+  // The name it was opened by counts only while that name, read as written, is this ledger (a link to it). The driver
+  // trims a name before opening it, so a name can spell another file than the one opened, and the lock file after it
+  // is then that other ledger's to hold: every lock file here is named after a path of this ledger, so no two ledgers
+  // claim one. What this gives up is an earlier version opened by the same trimmed spelling, whose lock file is missed.
+  if (openedAs !== databasePath) { try { if (fs.realpathSync.native(openedAs) === real) names.push(inRealFolder(openedAs)); } catch { /* names no file */ } }
+  return { lock: `${real}.sync.lock`, status: `${real}.sync.status`, legacy: [...new Set(names.map((name) => `${name}.sync-lock`))] };
 }
 
 /** The lock database a running sync holds next to the database. */

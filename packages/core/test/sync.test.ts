@@ -613,6 +613,29 @@ describe("sync runs", () => {
     } finally { padded.close(); db.close(); }
   });
 
+  it("leaves another ledger's earlier-version lock file alone when its name only spells this ledger's", () => {
+    // In one folder: a ledger whose name starts with a space, and one of that name without it. The driver trims the
+    // name it is given, so the second can be opened by the spelling of the first.
+    const folder = scratchFile("spellings"), before = process.cwd();
+    fs.mkdirSync(folder);
+    process.chdir(folder);
+    const spaced = new Database("./ finance.db"), plain = new Database(" finance.db");
+    try {
+      for (const db of [spaced, plain]) db.exec("CREATE TABLE made (id INTEGER)");
+      assert.equal(path.basename(ledgerFile(spaced)), " finance.db");
+      assert.equal(path.basename(ledgerFile(plain)), "finance.db");
+      const lockFile = `${ledgerFile(spaced)}.sync-lock`;
+      const releaseSpaced = acquireSyncLock(ledgerFile(spaced), spaced.name);
+      const held = fs.readFileSync(lockFile, "utf8");
+      const releasePlain = acquireSyncLock(ledgerFile(plain), plain.name);
+      assert.equal(fs.readFileSync(lockFile, "utf8"), held, "the other ledger's lock file was not replaced");
+      releasePlain();
+      assert.equal(fs.readFileSync(lockFile, "utf8"), held, "nor removed");
+      releaseSpaced();
+      assert.equal(fs.existsSync(lockFile), false);
+    } finally { spaced.close(); plain.close(); process.chdir(before); }
+  });
+
   it("refuses a second holder in the same process, and releases once and at once", () => {
     // Only the path is needed: the connection is closed at once, because Windows cannot remove a ledger that is open.
     const { file, db: unused } = ledger(); unused.close();
