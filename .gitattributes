@@ -1,0 +1,7 @@
+# Text files are checked out with LF on every platform. Tests compare SQL and
+# fixtures line by line, and shell scripts must not gain carriage returns on a
+# Windows checkout.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.webm binary
