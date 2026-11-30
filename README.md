@@ -29,6 +29,17 @@ batch is applied with `--yes`, which the skill tells the agent to pass only
 after you approve, and an applied batch can be undone. Corrections never edit
 the imported bank records.
 
+## Not a terminal person? The Windows app
+
+Saldo also comes as a Windows desktop app, for someone who does not use a
+terminal. You paste your Pluggy keys into a settings screen (and can remove them
+there), the app keeps the ledger current in the background from a tray icon,
+and a chat answers questions about your money on your own ChatGPT plan. The
+chat can only read. The app is in the same repository and uses the same
+ledger; its per-user installer is built by CI on pull requests and manual
+runs, offered as a build artifact, and is not code-signed. [docs/desktop.md](docs/desktop.md) covers installing
+and using it, and building it.
+
 ## What your agent can do
 
 Excerpts from the session in the video, recorded in Claude Code with the
@@ -202,7 +213,13 @@ in [scripts/demo/README.md](scripts/demo/README.md).
 ## Set it up with your bank
 
 You need a Pluggy account with an application and at least one connected
-institution. Native Windows is not supported; WSL works.
+institution. The commands below assume a POSIX shell (`chmod`, `npm link`):
+on Windows, use WSL for the command line, or the [desktop app](docs/desktop.md),
+which needs none of this. The code itself no longer stops at Windows: the
+credential file and `saldo sync --full` skip the POSIX owner and mode checks
+there, and CI builds Saldo on Windows and smoke-tests the built command line
+and server. Its unit tests run there too but do not block the build yet, so
+treat native Windows for the command line as untested.
 
 ### 1. Install
 
@@ -314,14 +331,18 @@ the database is a plain SQLite file you can copy. To delete everything, remove
 the MCP registration, and revoke the connections in your Pluggy account.
 
 An optional local web dashboard shows the same ledger on `127.0.0.1`; see
-[docs/dashboard.md](docs/dashboard.md).
+[docs/dashboard.md](docs/dashboard.md). The desktop app uses the same
+`~/.saldo` folder by default, in your Windows user folder, and keeps its keys
+in its own encrypted file instead ([docs/desktop.md](docs/desktop.md#where-your-data-lives)).
 
 ## Repository layout and checks
 
-Three npm workspaces, with dependencies pointing one way: `packages/core`
+Five npm workspaces, with dependencies pointing one way: `packages/core`
 (sync, ledger, corrections, safe SQL, redaction, doctor, MCP server and the
-skill), `packages/engine` (plans and classification) and `packages/web` (HTTP
-API and dashboard). See [docs/architecture.md](docs/architecture.md).
+skill), `packages/engine` (plans and classification), `packages/assistant` (the
+desktop chat engine), `packages/web` (HTTP API and dashboard) and
+`packages/desktop` (the Electron app). See
+[docs/architecture.md](docs/architecture.md).
 
 ```bash
 npm test && npm run typecheck && npm run check:boundaries
@@ -357,10 +378,11 @@ own and exits with an error; merge the two by hand in that case.
 | --- | --- |
 | [docs/cli.md](docs/cli.md) | Every command, JSON contract, exit codes, read-only mode, safe SQL, batches, rules, plans |
 | [docs/agents.md](docs/agents.md) | The skill, the MCP server and its tools, redaction rules |
-| [docs/privacy-and-security.md](docs/privacy-and-security.md) | What leaves the machine, read-only mode, private files, credentials, HTTP API lock-down |
+| [docs/privacy-and-security.md](docs/privacy-and-security.md) | What leaves the machine, read-only mode, private files, credentials, HTTP API lock-down, the desktop app |
 | [docs/sync.md](docs/sync.md) | Pluggy setup, credentials, incremental and full sync, re-attachment |
 | [scripts/demo/README.md](scripts/demo/README.md) | The demo ledger, its four scenes and the video |
 | [docs/dashboard.md](docs/dashboard.md) | Dashboard pages and the local HTTP API |
+| [docs/desktop.md](docs/desktop.md) | The Windows app: installing, setup, tray, sync, chat, data; and how it is built |
 | [docs/architecture.md](docs/architecture.md) | Packages, binaries, import boundaries, data model, migrations |
 | [ai-classification.md](packages/engine/docs/ai-classification.md) | Classification and Review design |
 

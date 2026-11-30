@@ -6,6 +6,9 @@ dashboard, so a figure in JSON and a figure on a chart come from the same SQL.
 The agent explains those results; it does not compute balances or totals
 itself.
 
+The [desktop app's chat](desktop.md#chat) is a third way in: it offers the
+model the read tools of this MCP server, always redacted, and none that write.
+
 ## What an agent works with
 
 An agent sees only what a command or tool returns. No command returns raw

@@ -58,7 +58,10 @@ The dashboard is a client of a Fastify API on the same port. Prefer the CLI for
 scripting: it is the interface with a stability contract. The API's access
 rules (loopback `Host` only, no foreign `Origin`, `X-Saldo-Request: 1` on every
 state-changing request) are described in
-[privacy-and-security.md](privacy-and-security.md#local-http-api).
+[privacy-and-security.md](privacy-and-security.md#local-http-api). That API is
+unauthenticated under `saldo serve`; the desktop app additionally requires a
+per-launch token on every request
+([the token](privacy-and-security.md#the-per-launch-token)).
 
 | Method and path | Purpose |
 | --- | --- |

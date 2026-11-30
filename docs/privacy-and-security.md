@@ -21,6 +21,9 @@ allow. Redaction rules are in
   [the classification design](../packages/engine/docs/ai-classification.md#jev-category-provider).
 - **Your agent's model.** Whatever a `saldo` command or MCP tool returns goes
   to the agent you connected, and from there to its model provider.
+- **OpenAI, only if you use the desktop app's chat.** Your questions and the
+  redacted results of read tools go to OpenAI under your own ChatGPT account
+  ([below](#the-desktop-app)).
 
 Nothing else is uploaded. The dashboard and its API listen on `127.0.0.1` by
 default.
@@ -86,9 +89,11 @@ by group or others, and prints the commands to fix it:
        Run: chmod 700 '/home/you/.saldo'
 ```
 
-The check is skipped for in-memory databases and on Windows. The credential
-file is checked separately whenever it is read: it must be a regular file owned
-by you with no group or other access, or Saldo refuses it.
+The check is skipped for in-memory databases and on Windows, where the modes
+do not exist. The credential file is checked separately whenever it is read: it
+must be a regular file owned by you with no group or other access, or Saldo
+refuses it. On Windows only the regular-file check applies, and the backup
+`saldo sync --full` writes is not checked for modes either.
 
 ## Pluggy credentials
 
@@ -117,7 +122,8 @@ revoke and reconnect the affected consents from your Pluggy account.
 
 ## Local HTTP API
 
-The dashboard's API is unauthenticated by design. To keep other web pages out,
+The dashboard's API is unauthenticated by design when you run `saldo serve`
+(the desktop app adds a [per-launch token](#the-per-launch-token)). To keep other web pages out,
 it:
 
 - answers only to a loopback `Host` header (`127.0.0.1`, `localhost`,
@@ -133,4 +139,79 @@ it:
 
 Binding to another address with `saldo serve --host` exposes the
 unauthenticated API to that network. Routes are listed in
-[dashboard.md](dashboard.md#local-http-api).
+[dashboard.md](dashboard.md#local-http-api). The desktop app adds a token to
+this API ([below](#the-per-launch-token)).
+
+## The desktop app
+
+The [desktop app](desktop.md) keeps the same ledger and adds three things that
+this page's other sections do not cover: a place for secrets, a token on the
+local API, and a chat that sends data to OpenAI.
+
+### Secrets
+
+The app does not read `pluggy_config`. It keeps the Pluggy access and the
+ChatGPT sign-in (tokens and registration) in one file, `secrets.bin`, in its
+`userData` folder (`AppData\Roaming\Saldo` on Windows). The file is encrypted
+as a whole with Electron's `safeStorage`, which uses the operating system's
+protection for your account (DPAPI on Windows), and is replaced atomically on
+every change. You can remove the stored Pluggy keys in Settings, under
+**Remove these keys**; the ledger already downloaded stays. A copy of the file
+does not decrypt on another account or computer;
+the app then moves it aside and starts with no saved keys. Where the system
+cannot encrypt, the app refuses to store secrets. The ledger itself, in
+`~/.saldo`, and the app's `preferences.json` are not encrypted. Only the main
+process touches the vault: the process that serves the API asks it for a value
+over a private channel, and the keys never reach the page.
+
+### The per-launch token
+
+Each launch, the app's main process creates a random 256-bit token. The server
+refuses every `/api` request that does not carry it in an `X-Saldo-Token`
+header, with `401`, before any handler runs. Main adds the header to the app
+window's requests to the server's own address and to nothing else, so the page
+never holds it. The server listens on the port it used last time, when it is
+free, so that the dashboard keeps its settings; the port is not a secret, and
+the token is what protects the API.
+
+Without it, anything else on the machine that can open a connection to the
+loopback port, another Windows user or any program, could read the ledger from
+the API, which the Host and Origin checks above do not stop. With it, they
+cannot. The token lives in memory and is new on every launch. The window's
+sandbox, the blocked navigation off the server's address and the denied
+permission requests keep the page itself from reaching further.
+
+### What the chat sends
+
+When you ask a question, the app sends OpenAI, under your own ChatGPT account:
+your question as you typed it, the last messages of the conversation (at most
+12, 24,000 characters), standing instructions with today's date and the
+ledger's main currency, the names and descriptions of the read tools, and what
+the tools return when the model calls them. The question and the earlier
+messages are not redacted. Tool results are, with the same rules as the MCP
+server ([agents.md](agents.md#redacted-output)), with raw provider payloads
+removed, paths replaced and each result cut at 24,000 characters. Amounts,
+dates, categories and account names are sent, and the name detection is
+heuristic. Requests ask OpenAI not to store the response; beyond that, OpenAI's
+terms and your account's settings apply, not Saldo's. Signing in and listing
+models also contact OpenAI's servers.
+
+The assistant is offered read tools only: no write tool, no sync, no network
+tool. Text in transaction descriptions can still try to steer the model, and
+the standing instructions tell it to treat that text as data; what it can do
+as a result is limited to reading the same redacted ledger and answering.
+Conversations are not saved by Saldo: they are kept in memory while the app
+runs, survive a visit to another page and are cleared by **New chat** or by
+quitting the app.
+
+### What the app does not protect against
+
+- **Software running as you, or a person at your unlocked Windows session.**
+  It can open the window, read the ledger file and ask Windows to decrypt the
+  vault. The app has no lock of its own.
+- **A lost or unencrypted disk.** The ledger is a plain SQLite file; use
+  Windows' disk encryption if that matters.
+- **An installer you cannot verify.** It is not code-signed, so Windows cannot
+  show who made it, and the app has no auto-update.
+- **Names the redaction misses, and anything you type into a question.**
+- **Leaked Pluggy credentials**, as described [above](#pluggy-credentials).

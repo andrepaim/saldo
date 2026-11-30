@@ -5,17 +5,19 @@ database is owned and migrated.
 
 ## Packages
 
-The repository is three npm workspaces. Dependencies run one way only:
+The repository is five npm workspaces. Dependencies run one way only:
 
 ```text
-packages/core (@saldo/core)  <-  packages/engine (@saldo/engine)  <-  packages/web (@saldo/web)
+@saldo/core  <-  @saldo/engine  <-  @saldo/assistant  <-  @saldo/web  <-  @saldo/desktop
 ```
 
 | Package | Owns | Binary |
 | --- | --- | --- |
 | `packages/core` | Pluggy sync, core migrations and views, the database and its private-file modes, categories, audited corrections and batches, re-attachment, read models, safe SQL, Magie enrichment, doctor, local rules and owner aliases, output redaction, the MCP server and its capability registry, the agent skill (`skills/saldo-cli`) | `saldo`: core commands only |
 | `packages/engine` | Monthly plans, flexible spending, classification and review, engine migrations, the engine's doctor check and MCP tools, research scripts in `research/` with their [docs](../packages/engine/docs/ai-classification.md) | `saldo-engine`: core commands plus `plan`, `classifier` and `query provenance` |
-| `packages/web` | The HTTP API (`src/app.ts`), the React dashboard (`frontend/`), the Playwright suite (`frontend/e2e/`) | `saldo-web`: every command plus `serve`, the default with no arguments |
+| `packages/assistant` | The chat engine: the ChatGPT session, the bridge from read capabilities to model tools, the turn loop; no HTTP server and no Electron | none |
+| `packages/web` | The HTTP API (`src/app.ts`) and the routes a host adds through `HostServices` (`src/host.ts`), the React dashboard (`frontend/`), the Playwright suite (`frontend/e2e/`) | `saldo-web`: every command plus `serve`, the default with no arguments |
+| `packages/desktop` | The Electron shell: main, preload and backend processes, the secret vault, tray and sync triggers; imported by nothing. See [desktop.md](desktop.md) | none |
 
 The root package's `saldo` bin (`dist/src/cli/index.js`, what `npm link`
 installs) imports `@saldo/web/cli/index` and so runs the full command set. The
@@ -27,19 +29,36 @@ Repository-wide tests (boundaries, migrations, read-only opening, the
 personal-data scan, golden digests) are in `test/`; development scripts are in
 `scripts/dev/`.
 
+## The desktop app's processes
+
+`@saldo/desktop` runs three kinds of process, described in
+[desktop.md](desktop.md#how-it-is-put-together):
+
+| Process | Runs | Does |
+| --- | --- | --- |
+| Main (Electron) | `src/main.ts` | The window, tray, notifications, start at login, the secret vault and `preferences.json`; never opens the ledger |
+| Backend (`utilityProcess`) | `src/backend.ts` | Opens the ledger, builds `createApp` with `HostServices`, listens on `127.0.0.1` on the port of the last launch when it is free (any free port otherwise), runs the sync service and the chat engine |
+| Window (renderer) | the dashboard | Loads the backend's origin; sandboxed; every request carries the per-launch token main adds |
+
+The two Node processes talk over a message channel. `HostServices` is how
+`packages/web` gets a secret store, a sync service and an assistant without
+importing Electron: with no host, `createApp` serves exactly what `saldo serve`
+does today.
+
 ## Module resolution
 
 Each package exports its modules as subpaths, for example
 `@saldo/core/database` or `@saldo/engine/plan`. Under `tsx` the
 `@saldo/source` condition resolves them to the TypeScript sources; plain Node
-uses the built `dist/`. `npm run build` compiles the three packages in order
+uses the built `dist/`. `npm run build` compiles the five packages in order
 with `tsc -b` and then builds the frontend with Vite.
 
 ## Import boundaries
 
 `npm run check:boundaries` (`scripts/dev/check-boundaries.mjs`) fails when:
 
-- core imports engine or web, or engine imports web;
+- a package imports one above it in the chain (core anything, engine
+  assistant, web or desktop, assistant web or desktop, web desktop);
 - a package imports a `@saldo` package it does not declare in its
   `package.json`;
 - any file reaches into another package through a relative path;

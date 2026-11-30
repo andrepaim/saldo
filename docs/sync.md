@@ -42,6 +42,14 @@ All of this happens in the browser, at Pluggy.
 
 Pluggy's pricing and trial terms change; check them before you connect.
 
+The [desktop app](desktop.md#first-run) asks for the same three things on its
+setup screen and keeps them in its own encrypted file, not in `pluggy_config`.
+It runs the incremental sync on a schedule; it has no `sync --full`, which
+you can still run from the command line against the same ledger. Its keys can
+be changed or removed in Settings; each failed sync carries a kind
+(`credentials`, `item`, `network`, `busy` or `other`) that decides what the app
+tells you to do ([desktop.md](desktop.md#when-a-sync-fails)).
+
 ## Credentials
 
 Put the credentials and Item IDs in `~/.saldo/pluggy_config` (see the
@@ -56,9 +64,12 @@ PLUGGY_ITEM_IDS=item-id-1,item-id-2
 The file is read as `KEY=value` lines and never executed. Only these three keys
 are accepted; blank lines and `#` comments are ignored. Saldo refuses the file
 when it is not a regular file, is owned by another user, or has any group or
-other permission bit (`600` and `400` both pass). It also refuses the
-placeholder values from the example. `saldo sync --check-config` validates the
-file, including that both credentials are present, without a network call.
+other permission bit (`600` and `400` both pass). On Windows the owner and
+permission checks are skipped, because Windows has no such bits and Saldo does
+not inspect NTFS permissions, so keep the file inside your own user profile.
+It also refuses the placeholder values from the example.
+`saldo sync --check-config` validates the file, including that both
+credentials are present, without a network call.
 
 Where each value comes from:
 
@@ -136,7 +147,7 @@ A full sync is normal upkeep. It:
 2. backs up the database, when one exists, to `~/.saldo/backups/`
    (`SALDO_BACKUP_DIR`) as `finance.db.<timestamp>.bak` with a
    `.bak.items.txt` list of the Item IDs beside it; the directory is made
-   `700` and the files `600`;
+   `700` and the files `600` (on Windows the modes are not checked);
 3. fetches everything Pluggy serves for every Item;
 4. reconciles by transaction ID in one write transaction, with foreign keys
    on, so a failure leaves the database unchanged.
