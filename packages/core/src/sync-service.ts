@@ -213,7 +213,9 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
   // The cause of this service's last recorded failure, which the ledger row alone cannot always tell.
   let ownFailure: { runId: number; view: FailureView } | null = null;
   let active = false;
-  let current: Promise<SyncStatus> | null = null;
+  let current: Promise<SyncStatus> | null = null, currentScheduled = false;
+  /** Scheduled runs that ended without trying the keys, because Pluggy had refused them. */
+  const untried = new WeakSet<Promise<SyncStatus>>();
 
   const readAccess = async (): Promise<PluggyAccess | null> => {
     let text: string | null;
@@ -301,11 +303,17 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
   /** `scheduled` is a run nobody asked for: it was found due for the keys stored a moment ago, and keys saved since that
    * Pluggy has already refused are not tried on its account. */
   function runNow(scheduled = false): Promise<SyncStatus> {
-    if (current) return current;
+    if (current) {
+      // A request joins the run in progress. When that is a scheduled one that turns out to have left refused keys
+      // untried, someone who asks still gets their try.
+      const joined = current;
+      return scheduled || !currentScheduled ? joined : joined.then((result) => untried.has(joined) ? runNow() : result);
+    }
+    let skipped = false;
     const run = (async () => {
       const access = await readAccess();
       if (!access) throw new SaldoError("VALIDATION_ERROR", "Pluggy is not set up yet. Add the Client ID, Client Secret and Item IDs in Settings.", 2, 400, { code: "NOT_CONFIGURED" });
-      if (scheduled && refused.has(keysFingerprint(access))) return status();
+      if (scheduled && refused.has(keysFingerprint(access))) { skipped = true; return status(); }
       active = true;
       await notify();
       let failure: { error: unknown } | null = null;
@@ -314,8 +322,10 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
       if (failure) throw syncError(failure.error);
       return after ?? status();
     })();
-    current = run.finally(() => { current = null; });
-    return current;
+    const settled: Promise<SyncStatus> = run.finally(() => { current = null; if (skipped) untried.add(settled); });
+    current = settled;
+    currentScheduled = scheduled;
+    return settled;
   }
 
   return {

@@ -350,6 +350,32 @@ describe("sync service", () => {
     assert.equal(run.pluggy.state.authCalls, 1, "the refused keys were not sent to Pluggy");
   });
 
+  it("gives someone who asks their try when the scheduled run they joined left refused keys untried", async () => {
+    const run = harness();
+    run.pluggy.state.secret = "the-real-secret";
+    await run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item"], "secret-b")));
+    await rejection(run.service.runNow());
+    const keysA = JSON.stringify(access(["item"])), keysB = JSON.stringify(access(["item"], "secret-b"));
+    // The scheduled run finds A due, then waits on its own read of the keys, which by then are B again.
+    let reads = 0, reading: () => void = () => undefined, release: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => { reading = resolve; }), gate = new Promise<void>((resolve) => { release = resolve; });
+    const secrets: SecretStore = { ...run.secrets, get: async (name) => {
+      if (name !== PLUGGY_SECRET) return run.secrets.get(name);
+      if (reads++ === 0) return keysA;
+      if (reads === 2) { reading(); await gate; }
+      return keysB;
+    } };
+    const service = createSyncService({ secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined },
+      fetchImpl: run.pluggy.fetchImpl, now: () => run.clock.now });
+    const scheduled = service.runIfDue();
+    await started;
+    const asked = service.runNow();
+    release();
+    await scheduled;
+    await rejection(asked);
+    assert.equal(run.pluggy.state.authCalls, 2, "the request tried the keys once; the scheduled run did not");
+  });
+
   it("reads a refusal kept on its own, as before there could be several", async () => {
     const run = harness();
     run.pluggy.state.secret = "the-real-secret";
