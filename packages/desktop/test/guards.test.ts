@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { allowNavigation, allowRequest, attachToken, backendOrigin, externalUrl, isRetryRequest, onBackend, pageToShow } from "../src/guards.js";
+import { allowNavigation, allowRequest, attachToken, backendOrigin, externalUrl, headersToSend, isRetryRequest, onBackend, pageToShow, TOKEN_HEADER } from "../src/guards.js";
 import { loginArguments } from "../src/login-item.js";
 
 const origin = backendOrigin(51234);
@@ -48,6 +48,37 @@ describe("request filter", () => {
       "http://user:pass@127.0.0.1:51234/api/health", "https://api.openai.com/v1/responses", "https://fonts.example.com/font.woff2", "file:///etc/passwd",
       "file:///opt/saldo/resources/app/assets/other.html", "javascript:alert(1)", "not a url",
     ]) assert.equal(allowRequest(url, origin, errorPage), false, url);
+  });
+});
+
+describe("the last check before a request leaves", () => {
+  const oldOrigin = backendOrigin(51200);
+  const headers = { "Content-Type": "application/json", Accept: "*/*" };
+  const urls = [
+    `${origin}/`, `${origin}/api/settings/pluggy`, `${oldOrigin}/api/settings/pluggy`, errorPage, `${errorPage}#restarting`, "data:image/svg+xml,<svg/>",
+    `blob:${origin}/0c4e2d6a-8f1b-4c3a-9e57-2b6d1f0a7c9e`, "devtools://devtools/bundled/devtools_app.html", "http://127.0.0.1:51235/api/health",
+    "http://localhost:51234/api/health", "http://user:pass@127.0.0.1:51234/api/health", "https://api.openai.com/v1/responses", "file:///etc/passwd", "not a url",
+  ];
+
+  it("cancels a request that passed the first check while the backend ran, once it is gone or replaced", () => {
+    for (const now of [null, backendOrigin(51300)]) {
+      assert.deepEqual(headersToSend(`${origin}/api/settings/pluggy`, headers, now, "new-token", errorPage), { cancel: true }, String(now));
+      assert.deepEqual(headersToSend(`${origin}/api/settings/pluggy`, headers, now, null, errorPage), { cancel: true }, String(now));
+    }
+  });
+
+  it("adds the token on the live backend's origin only, and sends what else it allows unchanged", () => {
+    assert.deepEqual(headersToSend(`${origin}/api/health`, headers, origin, "token-1", errorPage), { requestHeaders: { ...headers, [TOKEN_HEADER]: "token-1" } });
+    assert.deepEqual(headersToSend(`${origin}/api/health`, headers, origin, null, errorPage), { requestHeaders: headers });
+    for (const url of [errorPage, "data:image/svg+xml,<svg/>", "devtools://devtools/bundled/devtools_app.html"]) assert.deepEqual(headersToSend(url, headers, origin, "token-1", errorPage), { requestHeaders: headers }, url);
+  });
+
+  it("decides exactly as the first check does, for every address and every state of the backend", () => {
+    for (const now of [origin, oldOrigin, null]) for (const token of ["token-1", null]) for (const url of urls) {
+      const answer = headersToSend(url, headers, now, token, errorPage);
+      assert.equal("cancel" in answer, !allowRequest(url, now, errorPage), `${url} with ${now}`);
+      if ("requestHeaders" in answer) assert.equal(TOKEN_HEADER in answer.requestHeaders, !!token && attachToken(url, now), `${url} with ${now}`);
+    }
   });
 });
 

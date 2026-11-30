@@ -40,6 +40,14 @@ export function allowRequest(url: string, origin: string | null, errorPage: stri
   return allowNavigation(url, origin, errorPage) || /^(data|blob|devtools):/i.test(url);
 }
 
+/** The answer to a request's headers, the last moment it can still be cancelled before anything of it leaves: the
+ * same rule as `allowRequest`, asked again with the origin as it is now (a request can pass the first check while the
+ * backend runs and get here after it is gone), and the token only on the backend's own origin. */
+export function headersToSend(url: string, headers: Record<string, string>, origin: string | null, token: string | null, errorPage: string): { cancel: true } | { requestHeaders: Record<string, string> } {
+  if (!allowRequest(url, origin, errorPage)) return { cancel: true };
+  return { requestHeaders: token && attachToken(url, origin) ? { ...headers, [TOKEN_HEADER]: token } : headers };
+}
+
 /** What the window should show instead of `loaded`, or null when it already does: the dashboard while a backend runs,
  * the error page once main gave up on it, and while one starts, the restarting page in place of anything a backend
  * served (a new, empty window shows nothing until the backend is ready). */

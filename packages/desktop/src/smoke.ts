@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import http from "node:http";
-import { type BrowserWindow, nativeImage } from "electron";
+import { BrowserWindow, nativeImage, session } from "electron";
 import type { Backend } from "./backend-host.js";
-import { backendOrigin, restartingPage, TOKEN_HEADER } from "./guards.js";
+import { allowRequest, backendOrigin, restartingPage, TOKEN_HEADER } from "./guards.js";
 import { expect, runChecks } from "./smoke-checks.js";
-import { createWindow } from "./window.js";
+import { createWindow, guardRequests } from "./window.js";
 
 // `--smoke`: starts the real backend against an empty ledger in a temporary SALDO_HOME and checks, with no one at
 // the keyboard, the pieces most likely to break once packaged. One line per check; the exit code says whether all
@@ -38,6 +38,8 @@ export interface SmokeOptions {
   trayIcons: { normal: string; attention: string };
   /** Where the backend must have created the empty ledger: inside the temporary SALDO_HOME. */
   ledgerFile: string;
+  /** The origin main's request guard lets through now: null once the backend's process is gone. */
+  liveOrigin: () => string | null;
   setOrigin: (origin: string) => void;
   /** Makes the window main's own, so main's handling of a lost backend acts on it. */
   adopt: (window: BrowserWindow) => void;
@@ -66,6 +68,26 @@ async function squat(port: number) {
   return { seen, close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }) };
 }
 
+/** A window in a session of its own, guarded as main guards its session, except that the first stage holds the one
+ * request marked `?in-flight` after letting it through: it can be released once its backend is gone, as a request
+ * the backend's death caught between two stages would be. */
+function inFlightWindow(options: SmokeOptions) {
+  const own = session.fromPartition(`saldo-smoke-in-flight-${process.pid}`);
+  guardRequests(own, options.liveOrigin, options.backend.token, options.errorPage);
+  let held: (allowed: boolean) => void = () => {};
+  const holding = new Promise<boolean>((resolve) => { held = resolve; });
+  let release: () => void = () => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  own.webRequest.onBeforeRequest((details, callback) => {
+    const allowed = allowRequest(details.url, options.liveOrigin(), options.errorPage);
+    if (!details.url.endsWith("?in-flight")) return callback({ cancel: !allowed });
+    held(allowed);
+    void released.then(() => callback({ cancel: !allowed }));
+  });
+  const window = new BrowserWindow({ show: false, webPreferences: { session: own, contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  return { window, holding, release };
+}
+
 export async function runSmoke(options: SmokeOptions): Promise<number> {
   let origin = "";
   const get = (route: string, token?: string) => fetch(`${origin}${route}`, { headers: token ? { [TOKEN_HEADER]: token } : {}, signal: AbortSignal.timeout(10_000) });
@@ -75,6 +97,7 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
   // A second page of the same backend that main knows nothing of, so nothing retires it: what the request filter
   // alone must stop once that backend is gone.
   const stale = open();
+  const flight = inFlightWindow(options);
   let squatter: Awaited<ReturnType<typeof squat>> | undefined;
   let lostToken: string | null = null;
   try {
@@ -122,6 +145,11 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
       } },
       { name: "a page of a lost backend reaches nothing on its port", run: async () => {
         await stale.loadURL(`${origin}/`);
+        // A page of the backend's origin with no script of its own, so it makes no request but the one held below.
+        await flight.window.loadURL(`${origin}/api/health`);
+        const inFlight = flight.window.webContents.executeJavaScript(`fetch("/api/settings/pluggy?in-flight", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientSecret: "smoke-in-flight-canary" }) })
+          .then((response) => "got " + response.status, () => "cancelled")`);
+        expect(await flight.holding, "the request to hold was refused while the backend ran");
         const lostOrigin = origin;
         const pid = options.backend.pid();
         expect(pid, "the backend has no process");
@@ -132,10 +160,13 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
         squatter = await squat(Number(new URL(lostOrigin).port));
         const probe = await fetch(`${lostOrigin}/probe`, { signal: AbortSignal.timeout(10_000) });
         expect(await probe.text() === "listening", "the port's new listener does not answer");
+        flight.release();
+        const held = await inFlight;
+        expect(held === "cancelled", `the request already on its way when the backend was lost was not cancelled: ${held}`);
         const outcome = await stale.webContents.executeJavaScript(`fetch("/api/settings/pluggy", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientSecret: "smoke-canary" }) })
           .then((response) => location.origin + " got " + response.status, () => location.origin + " cancelled")`);
         expect(outcome === `${lostOrigin} cancelled`, `the page's request was not cancelled: ${outcome}`);
-        expect(squatter.seen.length === 1 && !squatter.seen.some((line) => line.includes("smoke-canary")), `the port's new listener saw ${JSON.stringify(squatter.seen)}`);
+        expect(squatter.seen.length === 1 && !squatter.seen.some((line) => line.includes("canary")), `the port's new listener saw ${JSON.stringify(squatter.seen)}`);
       } },
       { name: "main's window leaves the lost backend's page", run: async () => {
         await options.retired();
@@ -166,6 +197,7 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
     return result.ok ? 0 : 1;
   } finally {
     await squatter?.close();
-    for (const target of [window, stale]) if (!target.isDestroyed()) target.destroy();
+    flight.release();
+    for (const target of [window, stale, flight.window]) if (!target.isDestroyed()) target.destroy();
   }
 }

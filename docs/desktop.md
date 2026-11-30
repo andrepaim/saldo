@@ -491,7 +491,7 @@ without keys**.
 `src/backend-host.ts` draws 32 random bytes (hex) on every start of a backend,
 gives them to it in `init`, and forgets them when it exits. Main adds them as
 the `X-Saldo-Token` header to every request the window's session makes to that
-backend's exact origin and to nothing else (`attachTokenHeader`), and adds
+backend's exact origin and to nothing else (`headersToSend`), and adds
 nothing while no backend runs. The page's own script never holds it. With
 `apiToken` set (at least 16 characters), `createApp` answers `401` to any
 `/api` request without it, before a handler runs, comparing SHA-256 digests
@@ -505,11 +505,19 @@ no data.
 A lost backend frees its port, and another program may take it, so main does
 three things (`src/main.ts`, `src/window.ts`, `src/guards.ts`):
 
-- `confineRequests` cancels every request of the window's session except to
+- `guardRequests` cancels every request of the window's session except to
   the live origin, the local error page and `data:`, `blob:` and `devtools:`
-  URLs (`allowRequest`). The origin is live only while `backend.alive()`, which
-  asks the OS whether the process exists (`process.kill(pid, 0)`), so it stops
-  counting before main receives the exit event.
+  URLs (`allowRequest`). It asks again, with the origin as it is then, at each
+  stage of a request that can still cancel it: `onBeforeRequest`, then
+  `onBeforeSendHeaders` (`headersToSend`), so a request that passed the first
+  stage while the backend ran and reaches the second after it is gone is
+  cancelled there, body and all; and `onHeadersReceived`, which comes after
+  the request was sent and only keeps the answer from the page.
+  `onBeforeSendHeaders` is the last stage that can stop a request: the next
+  one, `onSendHeaders`, only reports it. The origin is live only while
+  `backend.alive()`, which asks the OS whether the process exists
+  (`process.kill(pid, 0)`), so it stops counting before main receives the exit
+  event.
 - On that event main clears the origin and moves the window to the error page
   (`pageToShow`); `boot()` waits for that load (`retiring`) before it starts a
   replacement, which may listen on the same port, so a page of the lost backend
@@ -517,9 +525,14 @@ three things (`src/main.ts`, `src/window.ts`, `src/guards.ts`):
 - The replacement has a new token, so one that reached the old port is
   refused.
 
-What remains is the time between the process dying and the OS reporting it
-gone, milliseconds, in which the filter still lets a request through to the old
-port. [privacy-and-security.md](privacy-and-security.md#when-the-server-stops)
+What remains is a request that passed `onBeforeSendHeaders` while the process
+still counted as alive and opens its connection after the process died: the
+time between the last check and the send, and, on Linux, the time until the
+exited process is reaped (`kill(pid, 0)` still succeeds for it until then),
+milliseconds at most. A program that took the port in that time would receive
+that request. Closing this needs the listening socket to stay in main or a
+transport that authenticates the server, which the shell does not have yet.
+[privacy-and-security.md](privacy-and-security.md#when-the-server-stops)
 describes what that exposes. The self-test checks the rest end to end.
 
 ### The vault
@@ -603,8 +616,11 @@ nothing is registered for start at login. It runs twelve checks, in order
 10. **a page of a lost backend reaches nothing on its port**: a second window,
     which main does not know of, holds a page of the backend; the check kills
     the backend, listens on its port as another program could, and has that
-    page send a settings save. The request must be cancelled and the new
-    listener must see nothing of it.
+    page send a settings save. A third window, in a session of its own guarded
+    the same way, has sent a settings save before the kill, held after
+    `onBeforeRequest` let it through and released once the backend is gone.
+    Both requests must be cancelled and the new listener must see nothing of
+    either.
 11. **main's window leaves the lost backend's page**: main's own window is on
     the error page, and the page shows only "Saldo stopped working", or only
     "Saldo is starting again" in its `#restarting` state.

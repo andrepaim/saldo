@@ -1,23 +1,20 @@
 import { BrowserWindow, type Session, screen, shell } from "electron";
-import { allowNavigation, allowRequest, attachToken, externalUrl, isRetryRequest, TOKEN_HEADER } from "./guards.js";
+import { allowNavigation, allowRequest, externalUrl, headersToSend, isRetryRequest } from "./guards.js";
 import { restoreBounds, type WindowBounds } from "./preferences.js";
 
 // The one window: the dashboard from the backend's origin, sandboxed, with nothing reachable outside that origin
 // except the local error page and https links, which open in the system browser.
 
-/** Every request this session makes to the backend's origin carries that backend's token; nothing else does. */
-export function attachTokenHeader(session: Session, token: () => string | null, origin: () => string | null) {
-  session.webRequest.onBeforeSendHeaders((details, callback) => {
-    const value = token();
-    if (!value || !attachToken(details.url, origin())) return callback({ requestHeaders: details.requestHeaders });
-    callback({ requestHeaders: { ...details.requestHeaders, [TOKEN_HEADER]: value } });
-  });
-}
-
-/** Cancels every request this session makes that `allowRequest` refuses: once the backend is gone (`origin` null, or
- * another backend's), a page it served can no longer send anything to its port. */
-export function confineRequests(session: Session, origin: () => string | null, errorPage: string) {
-  session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !allowRequest(details.url, origin(), errorPage) }));
+/** Every request this session makes goes only where `allowRequest` lets it, asked again at each stage that can still
+ * cancel it, with the origin as it is then: once the backend is gone (`origin` null, or another backend's), a page it
+ * served can no longer send anything to its port, even a request that passed the first stage while it ran. Only
+ * requests to the live backend's origin carry its token. The headers stage is the last one before the request leaves;
+ * past it (onSendHeaders) nothing can be cancelled, and the response stage can only keep an answer from the page. */
+export function guardRequests(session: Session, origin: () => string | null, token: () => string | null, errorPage: string) {
+  const refused = (url: string) => !allowRequest(url, origin(), errorPage);
+  session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: refused(details.url) }));
+  session.webRequest.onBeforeSendHeaders((details, callback) => callback(headersToSend(details.url, details.requestHeaders, origin(), token(), errorPage)));
+  session.webRequest.onHeadersReceived((details, callback) => callback({ cancel: refused(details.url) }));
 }
 
 /** Denies every permission (camera, notifications from the page, clipboard reads and the rest) and every check. */

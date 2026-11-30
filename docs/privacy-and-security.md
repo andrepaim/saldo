@@ -197,9 +197,12 @@ program:
 
 - **Every request the window makes is filtered.** Main lets through only
   requests to the address of the server that is running now (and the app's
-  local error page); anything else is cancelled before it leaves. The address
-  counts as running only while the operating system still reports the server's
-  process, which it knows before main is told the process has ended.
+  local error page); anything else is cancelled before it leaves. It checks
+  again at the last moment before the request is sent, so a request the window
+  started while the server ran is still cancelled if the server is gone by
+  then. The address counts as running only while the operating system still
+  reports the server's process, which it knows before main is told the process
+  has ended.
 - **The page of the lost server is retired.** As soon as main hears that the
   server ended, it moves the window to the local "Saldo is starting again" (or
   "Saldo stopped working") page, and a new server is given the window only once
@@ -208,13 +211,21 @@ program:
 - **The new server has a new token.** A request that reached the old port
   carried the old token, which no later server accepts.
 
-What is left is a gap of milliseconds: between the moment the server process
-dies and the moment the operating system reports it gone, the filter still
-lets a request from the window through to the old port, with the old token.
-If another program took the port within that gap, it would receive that
-request: for example a settings save, which can hold the Pluggy secret, or a
-chat question. It would need to be running on this computer already and
-waiting for the port. The old token it would see opens nothing.
+What is left is a gap of milliseconds. A request that passed the last check
+while the server was still running, and was sent just after the server died,
+goes to the old port; so does one sent while the operating system still
+reports a dead server as running (on Linux, until the process is fully cleaned
+up). To receive it, a program would need to be running on this computer
+already, under any account, and to start listening on the freed port within
+that gap. It would get the body of the request the window was sending at that
+moment, for example a settings save, which can hold the Pluggy secret, or a
+chat question, and the old token, which no server accepts any more: nothing
+else from the ledger, and no way to ask for more. Closing the gap completely
+means keeping the listening port in the app's main process, or talking to the
+server over a connection that proves which server is on the other end. That is
+a larger change to how the app and its server talk, and the gap is accepted
+for now: using it needs both a program already waiting on this computer and a
+server crash at the moment a request is being sent.
 
 ### What the chat sends
 

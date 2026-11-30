@@ -17,7 +17,7 @@ import { portToRemember } from "./stable-port.js";
 import { type BackendState, trayModel } from "./sync-view.js";
 import { createTray } from "./tray.js";
 import { createVault, plaintextAllowed } from "./vault.js";
-import { attachTokenHeader, confineRequests, createWindow, denyPermissions } from "./window.js";
+import { createWindow, denyPermissions, guardRequests } from "./window.js";
 
 // Main: the window, the tray, start at login, notifications, power events, the secret vault and the backend's
 // lifecycle. The ledger and the web app live in the backend (backend.ts); this process never opens the ledger.
@@ -268,13 +268,12 @@ function start() {
     denyPermissions(session.defaultSession);
     // The origin counts only while its process exists: the OS knows of an exit before main hears of it.
     const liveOrigin = () => origin !== null && backend.alive() ? origin : null;
-    confineRequests(session.defaultSession, liveOrigin, errorPage);
-    attachTokenHeader(session.defaultSession, backend.token, liveOrigin);
+    guardRequests(session.defaultSession, liveOrigin, backend.token, errorPage);
     if (smoke) {
       // The runner ends a check that hangs; this ends a run whose cleanup hangs as well.
       setTimeout(() => { console.log("FAIL deadline: the smoke run did not end"); app.exit(1); }, SMOKE_DEADLINE_MS + 20_000);
       const code = await runSmoke({
-        backend, errorPage, trayIcons: trayIcons(), ledgerFile: path.join(env.SALDO_HOME ?? "", "finance.db"), preload: here("./preload.cjs"),
+        backend, errorPage, liveOrigin, trayIcons: trayIcons(), ledgerFile: path.join(env.SALDO_HOME ?? "", "finance.db"), preload: here("./preload.cjs"),
         setOrigin: (value) => { origin = value; }, adopt: (target) => { window = target; },
         backendLost: () => new Promise((resolve) => losses.push(resolve)), retired: () => retiring,
       });
