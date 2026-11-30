@@ -1,0 +1,52 @@
+# Packages stage/ (scripts/stage.mjs) into the Windows installer, or into an unpacked Linux folder used to run the
+# packaged self-test. Run it through scripts/dist.mjs, which stages first. The Electron version is the one pinned in
+# package.json's devDependencies.
+appId: app.saldo.desktop # main.ts sets the same ID for Windows notifications and the taskbar; they must match
+productName: Saldo
+executableName: Saldo
+copyright: Copyright © 2026 Saldo contributors
+directories:
+  app: stage
+  output: out
+  buildResources: build
+# Only what asarUnpack names leaves the archive; electron-builder would otherwise guess from file contents.
+asar:
+  smartUnpack: false
+# Native addons cannot be loaded from inside the archive; Electron redirects require() to app.asar.unpacked.
+asarUnpack:
+  - "**/*.node"
+# stage/ holds the production tree already, with prebuilt binaries: nothing is installed, rebuilt or compiled.
+npmRebuild: false
+nodeGypRebuild: false
+buildDependenciesFromSource: false
+publish: null
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+  # Unsigned: nothing here signs, and no certificate is looked for.
+  signExecutable: false
+  requestedExecutionLevel: asInvoker
+nsis:
+  artifactName: Saldo-Setup-${version}-${arch}.exe
+  # One click, per user, under %LOCALAPPDATA%\Programs: no questions and no administrator prompt.
+  oneClick: true
+  perMachine: false
+  createStartMenuShortcut: true
+  createDesktopShortcut: false
+  shortcutName: Saldo
+  uninstallDisplayName: Saldo
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  # The ledger (%USERPROFILE%\.saldo) and the app's settings and secrets (%APPDATA%\Saldo) stay on uninstall.
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  differentialPackage: false
+  include: build/installer.nsh
+  installerLanguages: [en_US]
+linux:
+  target: dir
+  executableName: saldo
+  icon: build/icons
+  category: Office
