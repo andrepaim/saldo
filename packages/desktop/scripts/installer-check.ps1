@@ -2,7 +2,7 @@
 # uninstalls it silently; and checks what each step must leave behind. It works on the real profile: it plants
 # stand-ins for the ledger, the vault and the preferences, with the names and in the folders the app uses, and a
 # start-at-login value, and the uninstall deletes the program folder. So it refuses to run where Saldo has left
-# anything (program folder, uninstall entry, start-at-login value, either data folder) unless -DisposableMachine
+# anything (program folder, Start menu shortcut, uninstall entry, start-at-login value, either data folder) unless -DisposableMachine
 # says that machine's Saldo may be overwritten (CI passes it), and always where Saldo is running.
 #
 #   pwsh -NoProfile -ExecutionPolicy Bypass -File packages/desktop/scripts/installer-check.ps1 [-Installer <Saldo-Setup-*.exe>] [-DisposableMachine]
@@ -99,6 +99,7 @@ try {
   if (Get-Process -Name 'Saldo' -ErrorAction SilentlyContinue) { Fail 'Saldo is running; quit it first' }
   $found = @()
   if (Test-Path -LiteralPath $InstallDir) { $found += "the program folder $InstallDir" }
+  if (Test-Path -LiteralPath $Shortcut) { $found += "the Start menu shortcut $Shortcut" }
   if (@(Get-UninstallEntries).Count -gt 0) { $found += "an uninstall entry named Saldo under $UninstallKeys" }
   foreach ($key in @($RunKey, $ApprovedKey)) { if (Test-LoginValue $key) { $found += "the start-at-login value $AppId under $key" } }
   foreach ($folder in $DataFolders) { if (Test-Path -LiteralPath $folder) { $found += "the data folder $folder" } }
