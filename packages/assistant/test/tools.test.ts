@@ -71,7 +71,9 @@ describe("tool bridge", () => {
     // Accepted on purpose: the filter runs on the original text, so a search confirms whether matching transactions
     // exist and returns their amounts. That is how "how much did I pay Zorbina?" gets an answer. The name comes from the
     // question the user typed, which goes to the model as typed anyway, and the model has no way to send what it learns
-    // anywhere but back to its own provider. What the result shows is still redacted.
+    // anywhere but back to its own provider. What the result shows is still redacted. Two limits of that reasoning: the
+    // model, not only the user, chooses the search string, so it can search for a name that is not in the question; and
+    // even a search with no matches returns the ledger's account and category lists.
     const bridge = createToolBridge(all, ledger.context());
     const found = await bridge.run(call("transaction_search", { from: "2026-08-01", to: "2026-08-31", search: "Zorbina" }));
     assert.equal(found.ok, true, found.output);
