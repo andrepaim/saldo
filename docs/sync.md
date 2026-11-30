@@ -115,21 +115,44 @@ transaction Pluggy no longer returns is removed; transactions are matched by
 ID. An Item that has never completed a sync is fetched in full.
 
 Sync fetches everything from Pluggy first, with no transaction open, then
-writes it in one short write transaction. The dashboard can stay open. Only one
-sync of a database runs at a time, whether the command line or the
-[desktop app](desktop.md#syncing) runs it, since both use the same ledger: a
-lock file `finance.db.sync-lock` sits next to the database while it runs, and a
-second sync exits with `CONFLICT`. The lock is taken in one step: its content
-(the process ID, the start time and a random owner token) is written to a
-private temporary file that is then hard-linked into place, which fails when a
-lock already exists, so two syncs starting together cannot both win and no one
-ever reads a half-written lock. A sync removes the lock at the end only while
-it still holds its own owner token. A lock left by a sync whose process has
-died is cleared automatically, under a short-lived guard file, so two
-processes that find it at once cannot remove each other's new lock. Where the
-file system has no hard links, an exclusive create takes their place. Ctrl-C
+writes it in one short write transaction. The dashboard can stay open. Ctrl-C
 or SIGTERM stops the run before anything is written; it exits `130` with
 `INTERRUPTED` and the run is recorded as interrupted.
+
+Only one sync of a database runs at a time, whether the command line or the
+[desktop app](desktop.md#syncing) runs it, since both use the same ledger; a
+second sync exits with `CONFLICT`. For the whole run, sync holds an exclusive
+lock on `finance.db.sync.lock`, a small empty SQLite database next to the
+ledger. The lock belongs to the operating system (fcntl locks on Linux and
+macOS, LockFileEx on Windows), which drops it the moment the process ends,
+however it ends, so a crash never leaves a lock behind and nothing is ever
+decided from a process ID or a file's age. The lock is named after the ledger's
+real path, so a ledger reached through a symbolic link, to the file or to a
+folder above it, or a Windows junction still has one lock. Two hard links to
+one ledger do not share it.
+
+While it runs, sync also holds `finance.db.sync.status`, a second empty
+database that `saldo doctor` and the desktop app read to show
+that a sync is running. They never open the lock itself, so a status check,
+even one that is paused while it reads, cannot keep a sync from starting: if a
+check is in the way, sync runs without the status database, and the status
+says no sync is running until the next one.
+
+Earlier versions of Saldo lock differently: they create `finance.db.sync-lock`,
+a file naming their process ID, and count it as held while that process is
+alive. Once it holds its own lock, sync also respects that file: it refuses to
+run while the file names another live process (or cannot be read yet and is
+less than two minutes old), so it never runs beside an earlier version's sync
+or marks that sync's run as interrupted. It then writes the same file itself,
+whole at once, for the length of the run, so an earlier version that starts
+meanwhile refuses, and removes it at the end only if it is still its own. The
+one case this cannot cover is a race inside the earlier version's own
+protocol: an earlier version that finds a dead holder's file removes whatever
+file is at that path, so if this version replaces the dead file in that same
+instant, both can run. Where the file system has no hard links, the file is
+written in two steps, and an earlier version can mistake the instant between
+them for a dead lock in the same way. Syncs of this version never rely on that
+file among themselves.
 
 What sync keeps:
 

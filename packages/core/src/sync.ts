@@ -436,93 +436,223 @@ function shiftedDate(text: string, days: number): string {
 
 /* A sync holds an exclusive transaction open on a small, always empty SQLite database beside the ledger for as long as
  * it runs. The lock is SQLite's: fcntl byte-range locks on POSIX and LockFileEx on Windows, which the operating system
- * drops the moment the holding process ends, however it ends. So there is no stale lock to take over and nothing to
- * clean up after a crash: ownership is never decided from a file's contents, a PID or a time, and taking the lock is
- * one call that either succeeds or reports SQLITE_BUSY.
+ * drops the moment the holding process ends, however it ends. So between syncs of this version there is no stale lock
+ * to take over and nothing to clean up after a crash: ownership is never decided from a file's contents, a PID or a
+ * time, and taking the lock is one call that either succeeds or reports SQLITE_BUSY.
  *
+ * - The lock is named after the ledger's real path (links and junctions resolved), so every path to one ledger shares
+ *   it. Hard links are not resolved: two hard links to one ledger get two locks.
  * - The lock database uses an in-memory rollback journal and is never written, so it stays empty and a crash leaves
  *   nothing beside it but the file itself. Not WAL: a WAL writer does not block readers, so a reader could not tell
  *   whether the lock is held, and WAL needs shared memory.
  * - Nothing ever removes the lock database: a process still holding a removed file would hold nothing anyone else
  *   could see.
  * - On POSIX, closing any descriptor of a file drops every fcntl lock the process holds on it. SQLite keeps its own
- *   connections from doing that, but nothing else in this process may open the lock database.
+ *   connections from doing that, but nothing else in this process may open the lock databases.
  * - On a network file system the guarantee is only as good as its lock forwarding (NFS often has none, SMB does). The
  *   ledger itself is in WAL mode, which needs a local disk anyway.
- * - Who holds it, for messages and status only, sits in a separate file the holder writes after taking the lock and
- *   removes before releasing it. A crash can leave that file behind; it is ignored whenever the lock is free. */
+ * - Only syncs open the lock database. A status check opens a second one, which the holder also holds while it can:
+ *   a check reading it takes SQLite's shared lock for an instant, and a check paused while holding that could keep a
+ *   sync from the lock for as long as it is paused. So a sync never waits on the status database for long and runs
+ *   without it when a check is in the way; the status then says no sync is running until the next one.
+ *
+ * Earlier versions lock by creating `<ledger>.sync-lock`, a JSON file naming the holder's PID, and treat it as held
+ * while that process is alive. Once it holds the new lock, a sync also honours and publishes that file:
+ * - It refuses with CONFLICT while such a file, at the ledger's own path or at the path it was opened by, names a live
+ *   process other than this one (or is unreadable and less than two minutes old, an older sync writing it). One
+ *   written by a sync of this version, which marks it, is stale for certain: its writer would hold the new lock.
+ * - It publishes its own file in that format, whole at once through a hard link, for the length of the run, so an
+ *   earlier version that starts meanwhile sees a live holder and refuses. It removes only a file it wrote.
+ * What this cannot guarantee against an earlier version is what that version cannot guarantee against itself: one
+ * that finds a dead holder's file deletes the file at that path without checking it is still the one it found, so it
+ * can delete this sync's file in the instant after this sync replaced the dead one, and both then run. Where the file
+ * system has no hard links the file is written in two steps, and the released version takes the empty moment for a
+ * dead lock the same way. Syncs of this version never depend on that file among themselves. */
+
+/** `file` in its folder's real path: links and junctions above it resolved, the name itself kept. */
+function inRealFolder(file: string): string {
+  try { return path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file)); } catch { return path.resolve(file); }
+}
+
+interface LockFiles { lock: string; status: string; legacy: string[] }
+
+function lockFiles(databasePath: string): LockFiles | null {
+  if (!databasePath || databasePath === ":memory:") return null;
+  // The ledger's own path, whatever path it was opened by; one not created yet is named in its folder's real path.
+  let real: string;
+  try { real = fs.realpathSync.native(databasePath); } catch { real = inRealFolder(databasePath); }
+  // An earlier version names its lock file after the path it was given. Through a linked folder that is the ledger's
+  // own; through a linked file it is another file.
+  return { lock: `${real}.sync.lock`, status: `${real}.sync.status`, legacy: [...new Set([`${real}.sync-lock`, `${inRealFolder(databasePath)}.sync-lock`])] };
+}
 
 /** The lock database a running sync holds next to the database. */
 export function syncLockPath(databasePath: string): string | null {
-  return !databasePath || databasePath === ":memory:" ? null : `${databasePath}.sync.lock`;
+  return lockFiles(databasePath)?.lock ?? null;
 }
 
-/** The informational file naming the process that holds the lock. */
-const holderPath = (lockPath: string) => `${lockPath}.holder`;
-
-/** How long taking the lock waits out another connection. The holder keeps the lock for its whole run, so this only
- * absorbs a status check reading the lock database, or another sync starting at the same instant (without it both
- * could lose). */
+/** How long taking the lock waits out another connection: another sync starting at the same instant, without which both
+ * could lose. The holder keeps the lock for its whole run. */
 const CONTENDED_MS = 250;
+/** How long the holder waits for a status check reading the status database before it runs without holding that. */
+const STATUS_WAIT_MS = 250;
+/** An earlier version's lock file that cannot be read whole is one being written, or left by a sync that died doing so:
+ * it counts as held until it is this old, as that version counts it. */
+const UNFINISHED_LEGACY_MS = 2 * 60_000;
 
 const isBusy = (error: unknown) => /^SQLITE_(BUSY|LOCKED)/.test(String((error as { code?: unknown })?.code ?? ""));
 
-function readHolder(lockPath: string): { pid: number | null; startedAt?: string } {
+function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/** What a sync of this version writes in its earlier-version lock file, so another can tell it from an earlier one's. */
+const CURRENT_LOCK = "sync.lock";
+
+type LegacyLock =
+  | { kind: "free" }
+  /** An earlier version's sync is running, or starting (pid null). */
+  | { kind: "held"; pid: number | null; startedAt?: string }
+  /** Written by a sync of this version, which held the new lock while it ran. */
+  | { kind: "current"; pid: number | null; startedAt?: string; body: string; stamp: string }
+  /** Left by an earlier version's sync that is no longer running. */
+  | { kind: "dead"; body: string; stamp: string };
+
+function readLegacyLock(file: string): LegacyLock {
+  let body: string, stat: fs.Stats;
+  try { body = fs.readFileSync(file, "utf8"); stat = fs.statSync(file); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "free" } : { kind: "held", pid: null };
+  }
+  const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  let value: { pid?: unknown; startedAt?: unknown; lock?: unknown } | null = null;
+  try { value = JSON.parse(body); } catch { /* being written, or left half written */ }
+  const pid = Number(value?.pid), named = Number.isInteger(pid) && pid > 0;
+  const startedAt = typeof value?.startedAt === "string" ? { startedAt: value.startedAt } : {};
+  if (value?.lock === CURRENT_LOCK) return { kind: "current", pid: named ? pid : null, ...startedAt, body, stamp };
+  if (!value || !named) return Date.now() - stat.mtimeMs < UNFINISHED_LEGACY_MS ? { kind: "held", pid: null } : { kind: "dead", body, stamp };
+  return pid !== process.pid && processAlive(pid) ? { kind: "held", pid, ...startedAt } : { kind: "dead", body, stamp };
+}
+/** Create `file` holding `body`, or return false when it exists. The body goes into a private temporary file that is
+ * then hard-linked into place: link() fails on an existing target and is atomic on POSIX file systems and on NTFS, so
+ * no reader ever sees the file empty. Without hard links (FAT, some network shares) it falls back to an exclusive
+ * create and write. */
+function createExclusive(file: string, body: string): boolean {
+  const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  fs.writeFileSync(temporary, body, { flag: "wx", mode: PRIVATE_FILE_MODE });
   try {
-    const value = JSON.parse(fs.readFileSync(holderPath(lockPath), "utf8")) as { pid?: unknown; startedAt?: unknown };
-    const pid = Number(value?.pid);
-    if (Number.isInteger(pid) && pid > 0) return { pid, ...(typeof value.startedAt === "string" ? { startedAt: value.startedAt } : {}) };
-  } catch { /* not written yet, or left by a holder that crashed */ }
+    try { fs.linkSync(temporary, file); return true; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    }
+    try { fs.writeFileSync(file, body, { flag: "wx", mode: PRIVATE_FILE_MODE }); return true; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw error;
+    }
+  } finally { fs.rmSync(temporary, { force: true }); }
+}
+
+/** Remove `file` only while it is still the very file that was read. */
+function removeUnchanged(file: string, found: { body: string; stamp: string }) {
+  try {
+    const stat = fs.statSync(file);
+    if (`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}` === found.stamp && fs.readFileSync(file, "utf8") === found.body) fs.unlinkSync(file);
+  } catch { /* gone already */ }
+}
+
+/** Whoever the lock files name, for a CONFLICT message or a status check. */
+function namedHolder(files: LockFiles): { pid: number | null; startedAt?: string } {
+  for (const file of files.legacy) {
+    const found = readLegacyLock(file);
+    if (found.kind === "held" || found.kind === "current") return { pid: found.pid, ...(found.startedAt ? { startedAt: found.startedAt } : {}) };
+  }
   return { pid: null };
 }
 
+const conflict = (holder: { pid: number | null }) =>
+  new SaldoError("CONFLICT", holder.pid === null ? "Another sync of this database is starting." : `Another sync of this database is running (process ${holder.pid}).`);
+
 /** The process holding this database's sync lock, or null when none is. `pid` is null while the holder has not yet
- * said who it is. It reads the lock database, so it takes SQLite's shared lock for an instant. */
+ * said who it is. It never opens the lock database, so it cannot keep a sync from starting. */
 export function liveSyncLockHolder(databasePath: string): { pid: number | null; startedAt?: string } | null {
-  const file = syncLockPath(databasePath);
-  if (!file || !fs.existsSync(file)) return null;
-  let probe: SqliteDatabase | undefined;
-  try {
-    probe = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
-    probe.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
-    return null;
-  } catch (error) {
-    // Anything but busy is a lock database no sync could hold either.
-    return isBusy(error) ? readHolder(file) : null;
-  } finally { probe?.close(); }
+  const files = lockFiles(databasePath);
+  if (!files) return null;
+  if (fs.existsSync(files.status)) {
+    let probe: SqliteDatabase | undefined;
+    try {
+      probe = new Database(files.status, { readonly: true, fileMustExist: true, timeout: 0 });
+      probe.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    } catch (error) {
+      if (isBusy(error)) return namedHolder(files);
+    } finally { probe?.close(); }
+  }
+  // An earlier version's sync holds only its lock file.
+  for (const file of files.legacy) {
+    const found = readLegacyLock(file);
+    if (found.kind === "held") return { pid: found.pid, ...(found.startedAt ? { startedAt: found.startedAt } : {}) };
+  }
+  return null;
+}
+
+/** An empty lock database at `file`, opened. Exclusive creation never opens a file that already exists, so it cannot
+ * disturb a holder's POSIX locks. */
+function openLockDatabase(file: string, timeout: number): SqliteDatabase {
+  try { fs.writeFileSync(file, "", { flag: "wx", mode: PRIVATE_FILE_MODE }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  const db = new Database(file, { timeout });
+  try { db.pragma("journal_mode = MEMORY"); } catch (error) { db.close(); throw error; }
+  return db;
+}
+
+function letGo(db: SqliteDatabase | null) {
+  if (!db) return;
+  try { db.exec("ROLLBACK"); } catch { /* closing releases it regardless */ }
+  db.close();
 }
 
 /** Take this database's sync lock, or fail with CONFLICT while another connection, in this process or another, holds
- * it. The returned function releases it at once; until then the caller must keep it reachable, because a collected
- * connection closes and lets the lock go. */
+ * it, or an earlier version's sync is running. The returned function releases it at once; until then the caller must
+ * keep it reachable, because a collected connection closes and lets the lock go. */
 export function acquireSyncLock(databasePath: string): () => void {
-  const file = syncLockPath(databasePath);
-  if (!file) return () => undefined;
-  // Exclusive creation never opens a file that already exists, so it cannot disturb a holder's POSIX locks.
-  try { fs.writeFileSync(file, "", { flag: "wx", mode: PRIVATE_FILE_MODE }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  const lock = new Database(file, { timeout: CONTENDED_MS });
+  const files = lockFiles(databasePath);
+  if (!files) return () => undefined;
+  let lock: SqliteDatabase | null = null;
   try {
-    lock.pragma("journal_mode = MEMORY");
+    lock = openLockDatabase(files.lock, CONTENDED_MS);
     lock.exec("BEGIN EXCLUSIVE");
   } catch (error) {
-    lock.close();
-    if (!isBusy(error)) throw error;
-    const holder = readHolder(file);
-    throw new SaldoError("CONFLICT", holder.pid === null ? "Another sync of this database is starting." : `Another sync of this database is running (process ${holder.pid}).`);
+    lock?.close();
+    throw isBusy(error) ? conflict(namedHolder(files)) : error;
   }
-  const holder = holderPath(file), temporary = `${holder}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  try {
-    fs.writeFileSync(temporary, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { flag: "wx", mode: PRIVATE_FILE_MODE });
-    fs.renameSync(temporary, holder);
-  } catch { fs.rmSync(temporary, { force: true }); }
-  let held = true;
-  return () => {
+  // From here no other sync of this version runs on this ledger.
+  const body = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), token: randomBytes(16).toString("hex"), lock: CURRENT_LOCK });
+  const published: string[] = [];
+  let status: SqliteDatabase | null = null, held = true;
+  const release = () => {
     if (!held) return;
     held = false;
-    try { fs.rmSync(holder, { force: true }); } catch { /* only a name for messages; the lock decides */ }
-    try { lock.exec("ROLLBACK"); } catch { /* closing releases it regardless */ }
-    lock.close();
+    // The earlier version's files go first: while the lock is still held no sync of this version can start, so none
+    // finds them left behind.
+    for (const file of published) { try { if (fs.readFileSync(file, "utf8") === body) fs.unlinkSync(file); } catch { /* gone, or no longer ours */ } }
+    letGo(status);
+    letGo(lock);
   };
+  try {
+    for (const file of files.legacy) {
+      for (let attempt = 0; ; attempt++) {
+        if (createExclusive(file, body)) { published.push(file); break; }
+        const found = readLegacyLock(file);
+        if (found.kind === "held") throw conflict(found);
+        // Two names of one file, where names differ only in case.
+        if (found.kind === "current" && found.body === body) break;
+        if (attempt >= 3) throw new SaldoError("CONFLICT", "Could not take the sync lock for this database.");
+        if (found.kind !== "free") removeUnchanged(file, found);
+      }
+    }
+    try {
+      status = openLockDatabase(files.status, STATUS_WAIT_MS);
+      status.exec("BEGIN EXCLUSIVE");
+    } catch { letGo(status); status = null; }
+  } catch (error) { release(); throw error; }
+  return release;
 }
 
 /** What sync_runs.error stores: a code and, for HTTP failures, the status.
