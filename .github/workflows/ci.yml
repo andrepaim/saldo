@@ -73,11 +73,9 @@ jobs:
         if: matrix.leg == 'full'
         run: npm run lint
 
-      # Unused files, exports and dependencies. Reported only until the report
-      # is clean; then drop continue-on-error so it blocks like the rest.
+      # Unused files, exports and dependencies, and stale knip.json entries.
       - name: Unused code (knip)
         if: matrix.leg == 'full'
-        continue-on-error: true
         run: npm run knip
 
       # The node:test suites of every package and of the root, then the engine's
@@ -134,3 +132,126 @@ jobs:
             packages/web/frontend/test-results
           retention-days: 7
           if-no-files-found: ignore
+
+      # The desktop shell's self-test (electron . --smoke, src/smoke.ts) from
+      # this checkout: the backend process, an empty ledger in a temporary
+      # SALDO_HOME, the API token, the dashboard in a window and a safe query
+      # in its worker thread. The script runs it under xvfb-run, as there is no
+      # display. Electron fetches its binary on first use (the npm package has
+      # no install script), so only this leg downloads it, and the cache keeps
+      # that download between runs.
+      - name: Electron version
+        id: electron
+        if: matrix.leg == 'full'
+        run: echo "version=$(node -p 'require("./packages/desktop/package.json").devDependencies.electron')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.leg == 'full'
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ steps.electron.outputs.version }}
+
+      # Ubuntu 24.04 lets only programs with an AppArmor profile create the
+      # user namespaces Chromium's sandbox runs in, and the Electron binary in
+      # node_modules has none. This lifts that for the runner, so the window
+      # is tested with its sandbox on, as users run it.
+      - name: Allow Chromium's sandbox
+        if: matrix.leg == 'full'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Desktop self-test
+        if: matrix.leg == 'full'
+        run: npm run desktop:smoke
+
+  # The Windows app: install, build, the unit tests, the installer, and the
+  # packaged app's self-test. Pull requests and manual runs only: every change
+  # reaches main through a pull request whose head this job already built, and
+  # Windows minutes count double on a private repository, so running it again
+  # on the push to main would double the cost for little new.
+  windows:
+    name: windows (Node 22, installer)
+    if: github.event_name != 'push'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - run: npm ci
+
+      - run: npm run build
+
+      # The first run of the suites on Windows: some tests still assume POSIX
+      # tools (bash, python3, file modes). The result goes to the job summary
+      # without failing the job; drop continue-on-error once the suite is clean
+      # on Windows, so it blocks like the Linux legs.
+      - name: Unit tests (not blocking yet)
+        id: unit
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/unit-tests.log"
+
+      - name: Unit test summary
+        if: always() && steps.unit.outcome != 'skipped'
+        env:
+          OUTCOME: ${{ steps.unit.outcome }}
+        run: |
+          {
+            echo "## Unit tests on Windows (not blocking yet)"
+            echo
+            echo "npm test: **$OUTCOME**. Totals and failed tests:"
+            echo
+            echo '```'
+            grep -E '^[[:space:]]*(not ok |✖ )|^(# |ℹ )(tests|pass|fail|cancelled|skipped) |npm error (command|workspace|location)' "$RUNNER_TEMP/unit-tests.log" | head -n 120 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # electron-builder fetches the Windows Electron build, NSIS and its
+      # resource editor on first use; keyed on both pinned versions.
+      - name: Desktop tool versions
+        id: versions
+        run: node -e 'const d = require("./packages/desktop/package.json").devDependencies; console.log(`electron=${d.electron}\nbuilder=${d["electron-builder"]}`)' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ steps.versions.outputs.electron }}-builder-${{ steps.versions.outputs.builder }}
+
+      # scripts/stage.mjs assembles the app from the built workspaces and
+      # their production dependencies; electron-builder packages it into the
+      # per-user NSIS installer, and leaves the unpacked app beside it.
+      - name: Build the installer
+        run: npm run dist --workspace @saldo/desktop
+
+      # The same self-test as the Linux leg, on the packaged app, from a copy
+      # outside the checkout so nothing can resolve from its node_modules.
+      - name: Self-test of the packaged app
+        run: npm run smoke:packaged --workspace @saldo/desktop
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: saldo-windows-installer
+          path: packages/desktop/out/Saldo-Setup-*.exe
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+
+      # The built CLI and server with plain Node, as on the Linux smoke leg.
+      # Last, so a failure here still leaves the installer to download.
+      - name: Smoke test of the built artifacts
+        run: npm run smoke:built

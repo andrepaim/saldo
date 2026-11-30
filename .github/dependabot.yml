@@ -1,13 +1,20 @@
 version: 2
 updates:
-  # One lockfile at the root covers the three workspaces. Minor and patch
+  # One lockfile at the root covers every workspace. Minor and patch
   # releases arrive together in one pull request a week; a major gets its own.
+  # Electron and electron-builder are pinned to exact versions, which
+  # Dependabot still raises; they come together in a pull request of their
+  # own, majors included, because they change the installer and are proven
+  # by the Windows job rather than by the unit tests. A dependency joins the
+  # first group it matches, so that group comes first.
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
+      electron:
+        patterns: [electron, electron-builder]
       minor-and-patch:
         update-types: [minor, patch]
 
