@@ -9,7 +9,7 @@ import { connectedAccount, connectedStore, recordingFetch, TOKEN } from "./helpe
 const at = new Date("2026-11-28T12:00:00.000Z");
 const PLAN = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const MODELS = { models: [{ slug: "model-a", display_name: "Model A", visibility: "list" }, { slug: "model-hidden", display_name: "Hidden", visibility: "hide" }] };
-const tokens = (scope = PLAN) => ({ access_token: "secret-access", refresh_token: "secret-refresh", id_token: "secret-identity", token_type: "Bearer", expires_in: 3600, scope });
+const tokens = (scope: string | null = PLAN) => ({ access_token: "secret-access", refresh_token: "secret-refresh", id_token: "secret-identity", token_type: "Bearer", expires_in: 3600, ...(scope === null ? {} : { scope }) });
 
 async function settle(session: { account(): Promise<{ busy: boolean }> }) {
   for (let index = 0; index < 200 && (await session.account()).busy; index++) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -17,7 +17,7 @@ async function settle(session: { account(): Promise<{ busy: boolean }> }) {
 const CALLBACK = "/auth/callback";
 const stored = async (secrets: SecretStore) => JSON.parse((await secrets.get("chatgpt")) ?? "null");
 
-function signIn(options: { scope?: string; verify?: IdTokenVerifier; secrets?: SecretStore; timeoutMs?: number; tokenStatus?: number } = {}) {
+function signIn(options: { scope?: string | null; verify?: IdTokenVerifier; secrets?: SecretStore; timeoutMs?: number; tokenStatus?: number } = {}) {
   let opened: URL | null = null;
   const verified: Array<{ clientId: string; nonce: string }> = [];
   const secrets = options.secrets ?? memorySecretStore();
@@ -56,7 +56,7 @@ describe("ChatGPT session: sign-in", () => {
     assert.equal(page.status, 200);
     await settle(session);
     const account = await session.account();
-    assert.deepEqual(account, { connected: true, busy: false, label: "someone@example.test", models: [{ id: "model-a", label: "Model A" }], model: "model-a", message: "Connected to ChatGPT." });
+    assert.deepEqual(account, { connected: true, busy: false, label: "someone@example.test", models: [{ id: "model-a", label: "Model A" }], model: "model-a", message: "Connected to ChatGPT.", canDisconnect: true });
     assert.deepEqual(verified, [{ clientId: "oaiapp_issued", nonce: url.searchParams.get("nonce") }]);
     const exchange = Object.fromEntries(new URLSearchParams(network.requests[0].body));
     assert.equal(exchange.client_id, "oaiapp_issued");
@@ -132,7 +132,7 @@ describe("ChatGPT session: sign-in", () => {
     const { session, callback } = signIn({ timeoutMs: 30 });
     await session.connect();
     await settle(session);
-    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in timed out. Try again." });
+    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in timed out. Try again.", canDisconnect: false });
     await assert.rejects(callback({ code: "late", client_id: "oaiapp_issued" }));
   });
 
@@ -157,7 +157,7 @@ describe("ChatGPT session: sign-in", () => {
     await exchange.session.connect();
     await exchange.callback({ code: "x", client_id: "oaiapp_issued" });
     await settle(exchange.session);
-    assert.deepEqual(await exchange.session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in did not finish. Try again." });
+    assert.deepEqual(await exchange.session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in did not finish. Try again.", canDisconnect: false });
 
     const forged = signIn({ verify: async () => { throw new Error("bad signature"); } });
     await forged.session.connect();
@@ -180,6 +180,29 @@ describe("ChatGPT session: sign-in", () => {
     assert.equal(opened()?.searchParams.get("prompt"), "consent");
     assert.equal(opened()?.searchParams.get("agent_name_hint"), null);
     await session.cancelConnect();
+  });
+
+  it("decides plan use only on the scopes the token endpoint granted, and offers Disconnect for the registration", async () => {
+    const { session, secrets, callback } = signIn({ scope: null });
+    await session.connect();
+    // The callback lists the plan scope, but the token response confirms none.
+    await callback({ code: "x", client_id: "oaiapp_issued", scope: PLAN });
+    await settle(session);
+    const account = await session.account();
+    assert.deepEqual([account.connected, account.canDisconnect], [false, true]);
+    assert.match(account.message as string, /plan use was not allowed/);
+    assert.deepEqual((await stored(secrets)).scopes, []);
+    const disconnected = await session.disconnect();
+    assert.deepEqual([disconnected.connected, disconnected.canDisconnect], [false, false]);
+    assert.equal((await stored(secrets)).clientId, undefined, "the registration is forgotten, so another account can sign in");
+  });
+
+  it("offers Disconnect for a registration whose sign-in has ended", async () => {
+    const secrets = connectedStore(at, { accessToken: undefined, refreshToken: undefined, idToken: undefined, scopes: undefined, expiresAt: undefined });
+    const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: recordingFetch(() => new Response("", { status: 200 })).fetchImpl, now: () => at, openExternal: async () => undefined });
+    assert.deepEqual([(await session.account()).connected, (await session.account()).canDisconnect], [false, true]);
+    assert.equal((await session.disconnect()).canDisconnect, false);
+    assert.deepEqual(await stored(secrets), { version: 1, hostId: connectedAccount(at).hostId });
   });
 
   it("refuses a different account on a saved registration", async () => {
@@ -265,7 +288,7 @@ describe("ChatGPT session: storage", () => {
     const network = recordingFetch(() => { throw new Error("no request expected"); });
     const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => { opened++; } });
     const unreadable = "Saldo could not read its ChatGPT sign-in on this computer. Try again in a moment.";
-    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: unreadable });
+    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: unreadable, canDisconnect: false });
     assert.equal((await session.connect()).message, unreadable);
     assert.equal((await session.disconnect()).message, unreadable);
     assert.equal((await session.selectModel("model-b")).message, unreadable);
@@ -290,7 +313,7 @@ describe("ChatGPT session: disconnect", () => {
       ? Response.json({ issuer: "https://auth.openai.com", revocation_endpoint: "https://auth.openai.com/oauth/revoke" }) : new Response("", { status: 200 }));
     const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
     const account = await session.disconnect();
-    assert.deepEqual(account, { connected: false, busy: false, label: null, models: [], model: null, message: "Disconnected from ChatGPT." });
+    assert.deepEqual(account, { connected: false, busy: false, label: null, models: [], model: null, message: "Disconnected from ChatGPT.", canDisconnect: false });
     assert.deepEqual(network.requests.map((request) => `${request.method} ${request.url}`), ["GET https://auth.openai.com/.well-known/openid-configuration", "POST https://auth.openai.com/oauth/revoke"]);
     assert.deepEqual(Object.fromEntries(new URLSearchParams(network.requests[1].body)), { token: "refresh-one", token_type_hint: "refresh_token", client_id: "oaiapp_invented" });
     assert.deepEqual(await stored(secrets), { version: 1, hostId: connectedAccount(at).hostId });

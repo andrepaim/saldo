@@ -137,8 +137,11 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
   const hasPlan = (account: StoredAccount) => !!account.accessToken && !!account.scopes?.includes(PLAN_SCOPE);
   const snapshot = (): AssistantAccount => {
     const account = data, connected = !!account && hasPlan(account);
+    // A registration stays bound to its ChatGPT account after plan use was refused or the sign-in ended; Disconnect
+    // forgets it, which is also how another account can sign in.
+    const canDisconnect = !!account && (!!account.clientId || !!account.accessToken || !!account.refreshToken);
     return { connected, busy: !!pending, label: connected ? account?.label || "ChatGPT account" : null, models: connected ? [...(account?.models ?? [])] : [],
-      model: connected ? account?.model ?? null : null, message };
+      model: connected ? account?.model ?? null : null, message, canDisconnect };
   };
   const forgetTokens = (account: StoredAccount) => {
     for (const key of ["accessToken", "refreshToken", "idToken", "expiresAt", "scopes", "models", "model", "label"] as const) delete account[key];
@@ -166,7 +169,7 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
     message = outcome;
   }
 
-  async function finish(target: Pending, result: { code: string; clientId: string; scopes: string[] | null }) {
+  async function finish(target: Pending, result: { code: string; clientId: string }) {
     const { attempt } = target;
     try {
       const exchanged = await postForm(TOKEN_URL, tokenExchangeForm({ clientId: result.clientId, code: result.code, verifier: attempt.verifier, redirectUri: attempt.redirectUri }));
@@ -181,8 +184,8 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
       generation++;
       data = { version: 1, hostId: account.hostId, clientId: result.clientId, subject: identity.subject, label: identity.email,
         accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, idToken: tokens.idToken, expiresAt: now() + tokens.expiresInSeconds * 1000,
-        // The token response's scopes decide plan use; the callback's are the fallback when it omits them.
-        scopes: tokens.scopes ?? result.scopes ?? [], models: keep ? account.models ?? [] : [], model: keep ? account.model ?? null : null };
+        // Only the scopes the token endpoint granted decide plan use; the callback's are not a grant.
+        scopes: tokens.scopes ?? [], models: keep ? account.models ?? [] : [], model: keep ? account.model ?? null : null };
       await save();
       if (!hasPlan(data)) return stop(target, MESSAGES.noPlanScope);
       modelsLoaded = false;

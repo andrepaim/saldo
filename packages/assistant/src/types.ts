@@ -1,6 +1,9 @@
 /** The ChatGPT connection as the app shows it: `busy` while a sign-in is in progress, `label` naming the signed-in
- * account, the models the plan offers and the selected one's id, and `message`, a short note for the user. */
-export type AssistantAccount = { connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null };
+ * account, the models the plan offers and the selected one's id, and `message`, a short note for the user.
+ * `canDisconnect` is true while Saldo holds anything for an account, including a registration that cannot answer
+ * questions (plan use was not allowed, or the sign-in ended): offer Disconnect then, since it is also how to switch to
+ * another account. */
+export type AssistantAccount = { connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null; canDisconnect?: boolean };
 
 /** What one turn streams: answer text as it arrives, the read tools the model calls, and a final `done` or `error`. */
 export type TurnEvent =
