@@ -3,7 +3,7 @@ import type { SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
 import { authenticate, parsePythonJson, PluggyClient, PluggyError, type PluggyErrorCode } from "./pluggy.js";
 import type { SecretStore } from "./secrets.js";
-import { DEFAULT_SYNC_SCHEDULE, parseSyncSchedule, syncSchedulePolicy, type SyncFailure } from "./sync-schedule.js";
+import { credible, DEFAULT_SYNC_SCHEDULE, parseSyncSchedule, syncSchedulePolicy, type SyncFailure } from "./sync-schedule.js";
 import { liveSyncLockHolder, publicSyncError, runSync, storedSyncError, syncTimestamp, type SyncCounts } from "./sync.js";
 
 /** What Pluggy sync needs: the application's credentials and the item IDs to read. Passed as arguments, never read
@@ -55,6 +55,11 @@ export interface SyncServiceOptions {
   /** Called whenever the status changes (a run starts or ends, the schedule or the access changes). */
   onChange?: (status: SyncStatus) => void;
 }
+
+/** Where a refusal of the stored access is remembered between launches, so a restart does not retry it: the access's
+ * fingerprint and when, never the access. It sits beside the access in the same store, which a host keeps encrypted;
+ * a host's settings store holds only the schedule. */
+const REFUSED_SECRET = "pluggy.refused";
 
 /** The CLI's default `--lookback-days`. */
 const LOOKBACK_DAYS = 7;
@@ -151,8 +156,18 @@ const latestRunId = (db: SqliteDatabase) => Number((db.prepare("SELECT COALESCE(
 export function createSyncService(options: SyncServiceOptions): SyncService {
   const now = options.now ?? (() => new Date());
   const fetchImpl = options.fetchImpl;
-  // Failures that never reached sync_runs (authentication, opening the ledger, the lock), newest last. In memory only.
+  // Failures that never reached sync_runs (authentication, opening the ledger, the lock), newest last. In memory,
+  // except a refusal of the credentials, which is also stored under REFUSED_SECRET.
   const localFailures: LocalFailure[] = [];
+  let refused: string | null = null, restored: Promise<void> | null = null;
+  const restore = () => restored ??= (async () => {
+    let value: { fingerprint?: unknown; at?: unknown } | null;
+    try { value = JSON.parse((await options.secrets.get(REFUSED_SECRET)) ?? "null"); } catch { return; }
+    const at = isoDate(value?.at), fingerprint = value?.fingerprint;
+    if (!at || typeof fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(fingerprint)) return;
+    refused = fingerprint;
+    localFailures.push({ at, view: viewFailure(new PluggyError("PLUGGY_AUTH_FAILED", "PLUGGY_AUTH_FAILED", 401)), auth: true, fingerprint });
+  })();
   let ownRun: { runId: number; counts: SyncCounts } | null = null;
   // The cause of this service's last recorded failure, which the ledger row alone cannot always tell.
   let ownFailure: { runId: number; view: FailureView } | null = null;
@@ -168,11 +183,12 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
   const readSchedule = async () => parseSyncSchedule(await options.settings.read()) ?? DEFAULT_SYNC_SCHEDULE;
 
   async function snapshot(): Promise<{ status: SyncStatus; due: boolean }> {
-    const [access, schedule] = await Promise.all([readAccess(), readSchedule()]);
+    const [access, schedule] = await Promise.all([readAccess(), readSchedule(), restore()]);
     const db = options.openDatabase();
     let ledger: LedgerRuns;
     try { ledger = readLedger(db); } finally { db.close(); }
-    const { lastSuccess } = ledger;
+    // A success stamped in the future (the clock was corrected since) is not one that later failures come after.
+    const lastSuccess = credible(ledger.lastSuccess, now());
     const local = localFailures.filter((failure) => !lastSuccess || failure.at > lastSuccess);
     localFailures.splice(0, localFailures.length, ...local.slice(-20));
     const latestLedgerFailure = ledger.failures.at(-1) ?? null, latestLocal = local.at(-1) ?? null;
@@ -193,7 +209,7 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
       lastRun = { at, ok, ...failure, ...(ownRun?.runId === id ? { counts: { ...ownRun.counts } } : {}) };
     }
     return {
-      status: { configured: access !== null, running: active || ledger.lockHeld, lastRun, lastSuccessAt: lastSuccess?.toISOString() ?? null, nextRunAt: policy.nextRunAt?.toISOString() ?? null, schedule },
+      status: { configured: access !== null, running: active || ledger.lockHeld, lastRun, lastSuccessAt: ledger.lastSuccess?.toISOString() ?? null, nextRunAt: policy.nextRunAt?.toISOString() ?? null, schedule },
       due: policy.due,
     };
   }
@@ -208,12 +224,19 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
   }
 
   async function syncOnce(access: PluggyAccess) {
+    await restore();
     const fingerprint = fingerprintOf(access);
     const remember = (error: unknown) => {
-      localFailures.push({ at: now(), view: viewFailure(error), auth: isAuthFailure(error), fingerprint });
+      const at = now(), auth = isAuthFailure(error);
+      localFailures.push({ at, view: viewFailure(error), auth, fingerprint });
+      if (!auth) return;
+      refused = fingerprint;
+      return options.secrets.set(REFUSED_SECRET, JSON.stringify({ fingerprint, at: at.toISOString() })).catch(() => undefined);
     };
     let apiKey: string;
-    try { apiKey = await authenticate({ clientId: access.clientId, clientSecret: access.clientSecret }, { fetchImpl }); } catch (error) { remember(error); throw error; }
+    try { apiKey = await authenticate({ clientId: access.clientId, clientSecret: access.clientSecret }, { fetchImpl }); } catch (error) { await remember(error); throw error; }
+    // Pluggy took this access, so no refusal stands any more.
+    if (refused !== null) { refused = null; await options.secrets.delete(REFUSED_SECRET).catch(() => undefined); }
     let db: SqliteDatabase;
     try { db = options.openDatabase(); } catch (error) { remember(error); throw error; }
     try {

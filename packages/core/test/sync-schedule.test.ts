@@ -21,6 +21,15 @@ describe("sync schedule policy", () => {
     assert.deepEqual(policy({ lastSuccessAt: at("20T05:00:00"), schedule: { kind: "interval", hours: 12 } }), { due: false, nextRunAt: "2026-08-20T17:00:00.000Z" });
   });
 
+  it("is due at once when the last success lies implausibly in the future, as after a clock correction", () => {
+    assert.deepEqual(policy({ lastSuccessAt: at("27T09:00:00") }), { due: true, nextRunAt: "2026-08-20T12:00:00.000Z" });
+    // A failure since then still backs off, from now rather than from a future time.
+    assert.deepEqual(policy({ lastSuccessAt: at("27T09:00:00"), lastFailure: { at: at("20T11:30:00"), auth: false, count: 1 } }), { due: false, nextRunAt: "2026-08-20T12:30:00.000Z" });
+    assert.deepEqual(policy({ lastFailure: { at: at("29T00:00:00"), auth: false, count: 1 } }), { due: false, nextRunAt: "2026-08-20T13:00:00.000Z" });
+    // A few minutes ahead is ordinary clock drift between two writers.
+    assert.deepEqual(policy({ lastSuccessAt: at("20T12:03:00") }), { due: false, nextRunAt: "2026-08-21T12:03:00.000Z" });
+  });
+
   it("never runs on its own when the schedule is off", () => {
     assert.deepEqual(policy({ schedule: { kind: "off" } }), { due: false, nextRunAt: null });
     assert.deepEqual(policy({ schedule: { kind: "off" }, lastSuccessAt: at("01T00:00:00") }), { due: false, nextRunAt: null });

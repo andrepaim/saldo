@@ -199,6 +199,47 @@ describe("sync service", () => {
     }
   });
 
+  it("keeps the schedule stopped across a restart after wrong credentials, keyed by the access and not holding it", async () => {
+    const run = harness();
+    run.pluggy.state.secret = "the-real-secret";
+    await run.service.runIfDue();
+    const restart = () => createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined },
+      fetchImpl: run.pluggy.fetchImpl, now: () => run.clock.now });
+    run.advance(2 * 24 * HOUR);
+    const again = restart();
+    const status = await again.status();
+    assert.deepEqual([status.lastRun?.kind, status.lastRun?.error, status.lastRun?.at, status.nextRunAt], ["credentials", "Pluggy did not accept the Client ID and Client Secret.", "2026-08-17T12:00:00.000Z", null]);
+    await again.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 1, "no attempt with the access that was refused");
+    const kept = String(await run.secrets.get("pluggy.refused"));
+    assert.match(kept, /^\{"fingerprint":"[0-9a-f]{64}","at":"2026-08-17T12:00:00.000Z"\}$/);
+    for (const value of [CLIENT_ID, CLIENT_SECRET]) assert.ok(!kept.includes(value), `${value} is kept`);
+
+    // New access is tried at once, and once it works nothing is suspended after the next restart either.
+    await run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item"], "the-real-secret")));
+    await restart().runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 2);
+    assert.equal(await run.secrets.get("pluggy.refused"), null);
+    run.advance(25 * HOUR);
+    assert.equal((await restart().status()).nextRunAt, "2026-08-20T12:00:00.000Z");
+  });
+
+  it("syncs at once when the last success is in the future, as after a clock correction, and backs off after a failure", async () => {
+    const run = harness();
+    const db = openDatabase(run.file);
+    db.prepare("INSERT INTO sync_runs (started_at, completed_at, status, item_ids_json) VALUES (?, ?, 'completed', '[\"item\"]')").run("2030-01-01T00:00:00+00:00", "2030-01-01T00:00:05+00:00");
+    db.close();
+    assert.equal((await run.service.status()).nextRunAt, "2026-08-17T12:00:00.000Z");
+    run.pluggy.state.down = true;
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 0, "the network was down before /auth answered");
+    assert.equal((await run.service.status()).nextRunAt, "2026-08-17T13:00:00.000Z", "a failure since still backs off");
+    run.pluggy.state.down = false;
+    run.advance(HOUR);
+    await run.service.runIfDue();
+    assert.equal((await run.service.status()).lastRun?.ok, true);
+  });
+
   it("waits an hour after an HTTP failure, then the normal interval", async () => {
     const run = harness();
     await run.service.runNow();
