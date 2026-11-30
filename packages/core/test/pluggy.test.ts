@@ -187,6 +187,20 @@ describe("Pluggy client", () => {
     await assert.rejects(authenticate({ clientId: "client", clientSecret: "the-secret" }, { fetchImpl: refused }), (error: PluggyError) => error.code === "PLUGGY_AUTH_FAILED" && error.status === 401 && !error.message.includes("the-secret"));
   });
 
+  it("calls only a 401 or 403 from /auth a credential rejection; a limit, an outage or a broken reply may pass", async () => {
+    const answer = (response: () => Response) => authenticate({ clientId: "client", clientSecret: "the-secret" }, { fetchImpl: (async () => response()) as typeof fetch });
+    for (const status of [401, 403]) await assert.rejects(answer(() => new Response("no", { status })), (error: PluggyError) => error.code === "PLUGGY_AUTH_FAILED" && error.status === status);
+    for (const status of [400, 408, 429, 500, 502, 503]) {
+      await assert.rejects(answer(() => new Response("busy", { status })), (error: PluggyError) => error.code === "PLUGGY_HTTP_ERROR" && error.status === status && error.endpoint === "/auth", String(status));
+    }
+    for (const body of ['{"apiKey":', "{}", '{"apiKey":""}', '{"apiKey":42}', "", "not json"]) {
+      await assert.rejects(answer(() => new Response(body, { status: 200 })), (error: PluggyError) => error.code === "PLUGGY_INVALID_RESPONSE", body);
+    }
+    // The connection drops while the body is read.
+    const broken = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{"api')); controller.error(new Error("socket hang up")); } });
+    await assert.rejects(answer(() => new Response(broken, { status: 200 })), (error: PluggyError) => error.code === "PLUGGY_UNREACHABLE");
+  });
+
   it("names endpoints without their IDs", () => {
     assert.equal(endpointTemplate("/investments/inv-123/transactions"), "/investments/:id/transactions");
     assert.equal(endpointTemplate("/v2/transactions"), "/v2/transactions");

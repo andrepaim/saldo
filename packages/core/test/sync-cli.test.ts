@@ -69,6 +69,21 @@ describe("saldo sync", () => {
     run.close();
   });
 
+  it("says whether Pluggy refused the credentials or authentication failed for another reason", async () => {
+    const configFile = privateConfig("PLUGGY_CLIENT_ID=client-one\nPLUGGY_CLIENT_SECRET=secret-one\nPLUGGY_ITEM_IDS=item\n");
+    const messages: string[] = [];
+    for (const auth of [{ status: 401 }, { status: 503 }, { body: { message: "no key here" } }] as RecordedResponse[]) {
+      const run = harness({ extra: { "/auth": auth } });
+      const error = await syncCommand(run.context, { itemIds: [], lookbackDays: 7, yes: true, configFile }).then(() => null, (failure: SaldoError) => failure);
+      assert.ok(error instanceof SaldoError);
+      messages.push(error.message);
+      assert.ok(!error.message.includes("secret-one"));
+      run.close();
+    }
+    assert.deepEqual(messages, ["Pluggy authentication failed: Pluggy refused the client ID and client secret (HTTP 401)",
+      "Pluggy authentication failed: Pluggy authentication returned HTTP 503", "Pluggy authentication failed: Pluggy authentication returned no API key"]);
+  });
+
   it("asks for missing credentials and fails cleanly when they cannot be asked for", async () => {
     let asked: unknown;
     const run = harness({ environment: { PLUGGY_ITEM_IDS: "item" }, deps: { promptCredentials: async (missing) => { asked = missing; return { clientId: "typed-id", clientSecret: "typed-secret" }; } } });

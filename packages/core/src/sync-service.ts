@@ -89,8 +89,9 @@ function parseAccess(value: unknown): PluggyAccess | null {
 /** Tells one access from another without keeping it: only this hash is remembered after an authentication failure. */
 const fingerprintOf = (access: PluggyAccess) => createHash("sha256").update(JSON.stringify([access.clientId, access.clientSecret, [...access.itemIds].sort()])).digest("hex");
 
-/** Pluggy refused the credentials. A 429 or 5xx from /auth is Pluggy's trouble, not the credentials'. */
-const isAuthFailure = (error: unknown) => error instanceof PluggyError && error.code === "PLUGGY_AUTH_FAILED" && !(error.status && (error.status === 429 || error.status >= 500));
+/** Pluggy refused the credentials: a 401 or 403 from /auth (or none at all to send). Only this stops automatic sync, so
+ * a stored code from older builds, which used it for any /auth failure, counts only with one of those statuses. */
+const isAuthFailure = (error: unknown) => error instanceof PluggyError && error.code === "PLUGGY_AUTH_FAILED" && (error.status === undefined || error.status === 401 || error.status === 403);
 
 const isMissingItem = (error: PluggyError) => error.endpoint === "/items/:id" && (error.status === 404 || error.status === 403);
 const isBusy = (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT";
@@ -103,7 +104,7 @@ function describeFailure(error: unknown, items?: { index: number; total: number 
   if (error.code === "PLUGGY_UNREACHABLE") return "Could not reach Pluggy. Check the internet connection and try again.";
   if (error.code === "INTERRUPTED") return "The sync was stopped before anything was written.";
   if (error.code === "PLUGGY_INVALID_RESPONSE") return "Pluggy sent a reply Saldo could not read. Try again later.";
-  if (error.status === 429 || (error.status ?? 0) >= 500 || error.code === "PLUGGY_AUTH_FAILED") return `Pluggy is not responding properly right now (HTTP ${error.status}). Try again later.`;
+  if (error.status === 408 || error.status === 429 || (error.status ?? 0) >= 500 || error.code === "PLUGGY_AUTH_FAILED") return `Pluggy is not responding properly right now (HTTP ${error.status}). Try again later.`;
   if (isMissingItem(error)) {
     // By position, not by value: whatever was typed into the field is never echoed.
     if (!items || items.total === 1) return "Pluggy could not find the Item ID. Check that it was copied in full.";

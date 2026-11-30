@@ -174,6 +174,31 @@ describe("sync service", () => {
     for (const secret of [CLIENT_ID, CLIENT_SECRET, "the-real-secret", API_KEY, "bad secret"]) assert.ok(!text.includes(secret), `${secret} leaked`);
   });
 
+  it("retries with the normal backoff when /auth fails for any reason but refused credentials", async () => {
+    const answers: Array<[string, () => Response, string]> = [
+      ["timeout", () => new Response("", { status: 408 }), "Pluggy is not responding properly right now (HTTP 408). Try again later."],
+      ["limit", () => new Response("", { status: 429 }), "Pluggy is not responding properly right now (HTTP 429). Try again later."],
+      ["outage", () => new Response("", { status: 503 }), "Pluggy is not responding properly right now (HTTP 503). Try again later."],
+      ["truncated", () => new Response('{"apiKey":', { status: 200 }), "Pluggy sent a reply Saldo could not read. Try again later."],
+      ["no key", () => Response.json({ message: "ok" }), "Pluggy sent a reply Saldo could not read. Try again later."],
+    ];
+    for (const [label, response, message] of answers) {
+      const run = harness();
+      let failing = true;
+      const fetchImpl = run.pluggy.fetchImpl;
+      const service = createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined },
+        now: () => run.clock.now, fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => failing && String(input).endsWith("/auth") ? response() : fetchImpl(input, init)) as typeof fetch });
+      await service.runIfDue();
+      let status = await service.status();
+      assert.deepEqual([status.lastRun?.ok, status.lastRun?.kind, status.lastRun?.error, status.nextRunAt], [false, "other", message, "2026-08-17T13:00:00.000Z"], label);
+      failing = false;
+      run.advance(HOUR);
+      await service.runIfDue();
+      status = await service.status();
+      assert.deepEqual([status.lastRun?.ok, status.lastSuccessAt], [true, "2026-08-17T13:00:00.000Z"], label);
+    }
+  });
+
   it("waits an hour after an HTTP failure, then the normal interval", async () => {
     const run = harness();
     await run.service.runNow();

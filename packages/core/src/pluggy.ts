@@ -204,12 +204,20 @@ export async function authenticate(credentials: PluggyCredentials, options: { fe
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw new PluggyError("PLUGGY_AUTH_FAILED", `Pluggy authentication returned HTTP ${response.status}`, response.status, "/auth");
+    // Only these refuse the credentials themselves. Anything else (a timeout, a rate limit, an outage) says nothing
+    // about them, so it must not read as a rejection that stops automatic sync.
+    if (response.status === 401 || response.status === 403) throw new PluggyError("PLUGGY_AUTH_FAILED", `Pluggy refused the client ID and client secret (HTTP ${response.status})`, response.status, "/auth");
+    throw new PluggyError("PLUGGY_HTTP_ERROR", `Pluggy authentication returned HTTP ${response.status}`, response.status, "/auth");
   }
-  let payload: unknown;
-  try { payload = await response.json(); } catch { payload = null; }
+  let text: string;
+  try { text = await response.text(); } catch {
+    if (options.signal?.aborted) throw interrupted();
+    throw new PluggyError("PLUGGY_UNREACHABLE", "Pluggy closed the connection during authentication", undefined, "/auth");
+  }
+  let payload: unknown = null;
+  try { payload = JSON.parse(text); } catch { /* reported below as a reply without a key */ }
   const apiKey = isRecord(payload) ? payload.apiKey : undefined;
-  if (typeof apiKey !== "string" || !apiKey) throw new PluggyError("PLUGGY_AUTH_FAILED", "Pluggy authentication returned no API key", response.status, "/auth");
+  if (typeof apiKey !== "string" || !apiKey) throw new PluggyError("PLUGGY_INVALID_RESPONSE", "Pluggy authentication returned no API key", undefined, "/auth");
   return apiKey;
 }
 
