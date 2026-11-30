@@ -608,9 +608,10 @@ nothing is registered for start at login. It runs twelve checks, in order
 4. **health answers with the token**: `/api/health` with the backend's token.
 5. **health refuses a request without the token**: `401`.
 6. **host reports desktop**: `/api/host` says `desktop: true`.
-7. **window renders the dashboard**: the window loads the backend's page and,
-   within 30 seconds, shows one of the screens below other than the start
-   failure; in a smoke run that is first-run setup.
+7. **window opens on first-run setup**: the window loads the backend's page
+   and, within 30 seconds, shows first-run setup and nothing else of the
+   screens below. The profile is empty, so the dashboard here would mean setup
+   was skipped, and it fails the check, as does the start failure.
 8. **window requests carry the token**: a `fetch` from the page gets `200`.
 9. **safe query runs in the backend**: in its worker thread.
 10. **a page of a lost backend reaches nothing on its port**: a second window,

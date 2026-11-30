@@ -12,14 +12,9 @@ import { createWindow, guardRequests } from "./window.js";
 
 export const SMOKE_DEADLINE_MS = 90_000;
 /** What the dashboard rendered, read in the page from the hooks it marks its setup screen, its main view and its
- * start failure with. Empty while it has rendered none of these. */
-const RENDERED = `(() => {
-  const has = (selector) => document.querySelector(selector) !== null;
-  if (has('[data-testid="saldo-start-failed"]')) return "start-failed";
-  if (has('[data-testid="saldo-setup"]')) return "setup";
-  if (has('[data-testid="saldo-dashboard"]')) return "dashboard";
-  return "";
-})()`;
+ * start failure with: the names of those present, joined by "+", so two at once show. Empty while it has rendered
+ * none of these. */
+const RENDERED = `["start-failed", "setup", "dashboard"].filter((name) => document.querySelector('[data-testid="saldo-' + name + '"]') !== null).join("+")`;
 
 /** Polls `read` until `done` accepts its value or `ms` pass; returns the last value either way. */
 async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {
@@ -125,13 +120,15 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
         expect(body.desktop === true, "desktop is not true");
       } },
       // The static page has an empty #root either way; only the dashboard's script, run against the backend, renders
-      // the first-run setup screen an empty ledger without keys opens on (or the dashboard, were there data).
-      { name: "window renders the dashboard", run: async () => {
+      // the first-run setup screen, which is what an empty ledger without keys must open on: the dashboard here would
+      // mean setup was skipped.
+      { name: "window opens on first-run setup", run: async () => {
         await window.loadURL(`${origin}/`);
         const rendered: string = await until(() => window.webContents.executeJavaScript(RENDERED), (seen: string) => seen !== "", 30_000);
         expect(rendered !== "", "the dashboard rendered nothing within 30 s");
-        expect(rendered !== "start-failed", `the dashboard could not start: it shows ${rendered}`);
-        console.log(`     the window shows: ${rendered}`);
+        expect(!rendered.includes("start-failed"), "the dashboard could not start: it shows \"Saldo could not start\"");
+        expect(!rendered.includes("dashboard"), `an empty profile opened on the dashboard, not on first-run setup (it shows ${rendered})`);
+        expect(rendered === "setup", `the window shows ${rendered}, not first-run setup`);
       } },
       { name: "window requests carry the token", run: async () => {
         const status = await window.webContents.executeJavaScript(`fetch("/api/health", { cache: "no-store" }).then((response) => response.status)`);
