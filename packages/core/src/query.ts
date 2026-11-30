@@ -11,6 +11,8 @@ export const SAFE_QUERY_MAX_ROWS = 5_000;
 export const SAFE_QUERY_DEFAULT_TIMEOUT_MS = 5_000;
 export const SAFE_QUERY_MAX_TIMEOUT_MS = 30_000;
 export const SAFE_QUERY_MAX_SQL_BYTES = 100 * 1024;
+/** The serialised size of the rows one result may carry; rows past it are cut as rows past maxRows are. */
+export const SAFE_QUERY_MAX_RESULT_BYTES = 4 * 1024 * 1024;
 const SNAPSHOT_TIMEOUT_MS = 30_000;
 
 type ColumnSchema = { name: string; type: string; description: string };
@@ -146,7 +148,7 @@ export function getSafeQuerySchema() {
 
 /** `redact` builds the snapshot from redacted text (the output mode), so no
  * query, however it slices a column, can read a masked value. */
-export type SafeQueryOptions = { databasePath: string; sql: string; maxRows?: number; timeoutMs?: number; redact?: boolean };
+export type SafeQueryOptions = { databasePath: string; sql: string; maxRows?: number; timeoutMs?: number; redact?: boolean; signal?: AbortSignal };
 export type SafeQueryResult = {
   schemaVersion: number;
   columns: string[];
@@ -217,6 +219,8 @@ export function runSafeQuery(options: SafeQueryOptions): Promise<SafeQueryResult
   const timeoutMs = options.timeoutMs ?? SAFE_QUERY_DEFAULT_TIMEOUT_MS;
   validateSafeQueryInput(options.sql, maxRows, timeoutMs);
   const queryHash = createHash("sha256").update(options.sql).digest("hex");
+  const stopped = () => new SaldoError("INTERRUPTED", "The safe query was stopped.");
+  if (options.signal?.aborted) return Promise.reject(stopped());
 
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL(import.meta.url), {
@@ -231,14 +235,17 @@ export function runSafeQuery(options: SafeQueryOptions): Promise<SafeQueryResult
     let snapshot: SnapshotReceipt | undefined;
     let timer = setTimeout(() => fail(new SaldoError("UNEXPECTED_ERROR", "Safe query snapshot construction exceeded 30000 ms.")), SNAPSHOT_TIMEOUT_MS);
 
+    const onAbort = () => fail(stopped());
     const finish = (callback: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
       callback();
       void worker.terminate();
     };
     const fail = (error: Error) => finish(() => reject(error));
+    options.signal?.addEventListener("abort", onAbort, { once: true });
 
     worker.on("message", (message: WorkerMessage) => {
       if (message.type === "ready") {
@@ -431,9 +438,12 @@ function runWorker(data: QueryWorkerData) {
     if (!statement.reader) throw validationError("Safe queries must produce rows.");
     const columns = statement.columns().map((column) => column.name);
     const rows: Array<Record<string, unknown>> = [];
-    let truncated = false;
+    let truncated = false, bytes = 2;
     for (const row of statement.iterate() as Iterable<Record<string, unknown>>) {
       if (rows.length === data.maxRows) { truncated = true; break; }
+      // Counted as the rows' JSON (with a comma each), so what is posted back stays bounded however wide a row is.
+      bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (bytes > SAFE_QUERY_MAX_RESULT_BYTES) { truncated = true; break; }
       rows.push(row);
     }
     parentPort?.postMessage({ type: "result", columns, rows, truncated, elapsedMs: Math.round(performance.now() - started) } satisfies WorkerMessage);

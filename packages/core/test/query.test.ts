@@ -6,7 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { createCategory } from "../src/categories.js";
 import { openDatabase } from "../src/database.js";
 import { SaldoError } from "../src/errors.js";
-import { getSafeQuerySchema, runSafeQuery, SAFE_QUERY_MAX_ROWS, SAFE_QUERY_MAX_SQL_BYTES, SAFE_QUERY_MAX_TIMEOUT_MS } from "../src/query.js";
+import { getSafeQuerySchema, runSafeQuery, SAFE_QUERY_MAX_RESULT_BYTES, SAFE_QUERY_MAX_ROWS, SAFE_QUERY_MAX_SQL_BYTES, SAFE_QUERY_MAX_TIMEOUT_MS } from "../src/query.js";
 
 describe("safe SQL query snapshot", () => {
   let tempDir: string;
@@ -178,6 +178,28 @@ describe("safe SQL query snapshot", () => {
     const overLimit = base + "é".repeat(Math.floor((SAFE_QUERY_MAX_SQL_BYTES - Buffer.byteLength(base)) / 2) + 1);
     assert.ok(overLimit.length < SAFE_QUERY_MAX_SQL_BYTES && Buffer.byteLength(overLimit) > SAFE_QUERY_MAX_SQL_BYTES);
     await assert.rejects(async () => runSafeQuery({ databasePath, sql: overLimit }), refused(/at most 102400 bytes/));
+  });
+
+  it("bounds the bytes a result carries back from the worker, not only its rows", async () => {
+    const result = await runSafeQuery({ databasePath, maxRows: SAFE_QUERY_MAX_ROWS,
+      sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) SELECT i, printf('%.*c', 2000, 'x') AS pad FROM n" });
+    assert.equal(result.truncated, true);
+    assert.ok(result.rowCount > 0 && result.rowCount < 5000, String(result.rowCount));
+    assert.ok(Buffer.byteLength(JSON.stringify(result.rows)) <= SAFE_QUERY_MAX_RESULT_BYTES);
+    const single = await runSafeQuery({ databasePath, sql: `SELECT printf('%.*c', ${SAFE_QUERY_MAX_RESULT_BYTES + 10}, 'x') AS pad` });
+    assert.deepEqual([single.rowCount, single.truncated], [0, true]);
+  });
+
+  it("stops a running query when its caller gives up", async () => {
+    const controller = new AbortController(), started = Date.now();
+    setTimeout(() => controller.abort(), 200);
+    await assert.rejects(runSafeQuery({ databasePath, timeoutMs: SAFE_QUERY_MAX_TIMEOUT_MS, signal: controller.signal,
+      sql: "WITH RECURSIVE expensive(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM expensive WHERE x<500000000) SELECT SUM(x) FROM expensive" }),
+    (error: SaldoError) => error.code === "INTERRUPTED");
+    assert.ok(Date.now() - started < 5_000);
+    const stopped = new AbortController();
+    stopped.abort();
+    await assert.rejects(runSafeQuery({ databasePath, sql: "SELECT 1", signal: stopped.signal }), (error: SaldoError) => error.code === "INTERRUPTED");
   });
 
   it("terminates a pathological query at its deadline", async () => {

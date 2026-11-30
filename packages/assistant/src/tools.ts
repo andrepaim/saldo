@@ -20,7 +20,8 @@ export interface ToolBridge {
   tools: FunctionToolSpec[];
   /** The capability name a call refers to, or null when it names no offered tool. */
   resolve(call: Pick<FunctionCall, "name" | "namespace">): string | null;
-  run(call: FunctionCall): Promise<ToolResult>;
+  /** Runs one call. When `signal` fires the call is told and its result is no longer waited for. */
+  run(call: FunctionCall, signal?: AbortSignal): Promise<ToolResult>;
 }
 
 /** The same conversion the MCP SDK applies to these schemas, minus the `$schema` marker. */
@@ -41,15 +42,26 @@ export async function withLedger<T>(context: () => CapabilityContext, run: (cont
   }
 }
 
-export function truncate(text: string, max = MAX_TOOL_RESULT_CHARS): string {
+export function truncate(text: string, max = MAX_TOOL_RESULT_CHARS, advice = "Ask again with a narrower period, a filter or a smaller limit."): string {
   if (text.length <= max) return text;
-  let cut = max;
+  let cut = Math.max(0, max);
   const code = text.charCodeAt(cut - 1);
   if (code >= 0xd800 && code <= 0xdbff) cut--;
-  return `${text.slice(0, cut)}\n[TRUNCATED: the result has ${text.length} characters and only the first ${cut} are shown. Ask again with a narrower period, a filter or a smaller limit.]`;
+  return `${text.slice(0, cut)}\n[TRUNCATED: the result has ${text.length} characters and only the first ${cut} are shown. ${advice}]`;
 }
 
 const failure = (code: string, message: string) => ({ error: { code, message } });
+const STOPPED = Symbol("stopped");
+/** The work's result, or STOPPED thrown as soon as the signal fires; the work itself is told through the context. */
+function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.reject(STOPPED);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(STOPPED);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
 const issues = (error: z.ZodError) => error.issues.slice(0, 10).map((issue) => `${issue.path.join(".") || "arguments"}: ${issue.message}`).join("; ");
 
 export function createToolBridge(capabilities: Capability[], context: () => CapabilityContext, options: { maxResultChars?: number } = {}): ToolBridge {
@@ -62,9 +74,10 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
     return offered.has(name) ? name : null;
   };
 
-  async function run(call: FunctionCall): Promise<ToolResult> {
+  async function run(call: FunctionCall, signal?: AbortSignal): Promise<ToolResult> {
     const name = resolve(call), capability = name ? offered.get(name) : undefined;
-    return withLedger(context, async (ledger, opened): Promise<ToolResult> => {
+    const ledgerContext = signal ? () => ({ ...context(), signal }) : context;
+    return withLedger(ledgerContext, async (ledger, opened): Promise<ToolResult> => {
       // Names come from the ledger after the call, so whatever the handler read is covered.
       const finish = (value: unknown, ok: boolean): ToolResult => {
         let body: unknown;
@@ -79,8 +92,9 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
       const parsed = capability.input.safeParse(args);
       if (!parsed.success) return finish(failure("VALIDATION_ERROR", `Invalid arguments. ${issues(parsed.error)}`), false);
       try {
-        return finish(await capability.handler(parsed.data as never, ledger), true);
+        return finish(await untilAborted(Promise.resolve(capability.handler(parsed.data as never, ledger)), signal), true);
       } catch (error) {
+        if (error === STOPPED) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
         // A Saldo error is meant for the caller; anything else may carry internals, so it is not echoed.
         return finish(error instanceof SaldoError ? failure(error.code, error.message) : failure("UNEXPECTED_ERROR", "The tool failed."), false);
       }

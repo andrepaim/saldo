@@ -27,6 +27,8 @@ export interface CapabilityContext {
   redact: boolean;
   /** What turned read-only mode on, when the server runs in it (`status` reports it). */
   readOnly?: string | null;
+  /** Fires when the caller no longer wants the result (a chat answer was stopped); long work should give up. */
+  signal?: AbortSignal;
 }
 
 export interface Capability<Input extends z.ZodObject = z.ZodObject> {
@@ -124,7 +126,7 @@ export const coreCapabilities: Capability[] = [
     input: z.object({ sql: z.string().min(1).max(100 * 1024),
       maxRows: z.number().int().min(1).max(SAFE_QUERY_MAX_ROWS).optional().describe(`default ${SAFE_QUERY_DEFAULT_MAX_ROWS}`),
       timeoutMs: z.number().int().min(100).max(SAFE_QUERY_MAX_TIMEOUT_MS).optional().describe(`default ${SAFE_QUERY_DEFAULT_TIMEOUT_MS}`) }),
-    handler: (args, context) => runSafeQuery({ databasePath: context.databasePath, sql: args.sql, maxRows: args.maxRows, timeoutMs: args.timeoutMs, redact: context.redact }) }),
+    handler: (args, context) => runSafeQuery({ databasePath: context.databasePath, sql: args.sql, maxRows: args.maxRows, timeoutMs: args.timeoutMs, redact: context.redact, signal: context.signal }) }),
   defineCapability({ name: "batch_list", title: "Change batches", access: "read",
     input: z.object({ status: z.enum(["draft", "applied", "undone", "discarded"]).optional(), limit: z.number().int().min(1).max(200).optional() }),
     description: "Audited change batches, newest first (saldo batch list).",

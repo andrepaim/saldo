@@ -3,12 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { coreCapabilities } from "@saldo/core/mcp/registry";
+import { z } from "zod";
+import { type CapabilityContext, coreCapabilities, defineCapability } from "@saldo/core/mcp/registry";
 import { memorySecretStore, type SecretStore } from "@saldo/core/secrets";
 import { engineCapabilities } from "@saldo/engine/mcp";
 // Through the package export, as hosts import it.
 import { createAssistantService } from "@saldo/assistant/service";
-import { capHistory, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, type RoundReport, runTurn } from "../src/turn.js";
+import { capHistory, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, MAX_TURN_TOOL_CHARS, type RoundReport, runTurn } from "../src/turn.js";
 import { readResponseStream } from "../src/chatgpt/protocol.js";
 import { createToolBridge } from "../src/tools.js";
 import type { ChatMessage, TurnEvent } from "@saldo/assistant/types";
@@ -115,6 +116,41 @@ describe("turn loop", () => {
     const stubborn = service([...rounds, toolRequest(callItem("status", {}, "call_extra"))]);
     const refused = await ask(stubborn.assistant, "Loop forever");
     assert.deepEqual(terminal(refused), [{ type: "error", code: "rejected", message: "This question needed more lookups than one answer allows. Try a narrower question." }]);
+  });
+
+  it("bounds what all of a question's tool results add up to, then asks for an answer with what it has", async () => {
+    const big = defineCapability({ name: "big", title: "Big", description: "Large.", access: "read", input: z.object({}), handler: () => ({ text: "MERCADO INVENTADO ".repeat(1_100) }) });
+    const calls = Array.from({ length: 8 }, (_, index) => callItem("big", {}, `call_${index}`));
+    const scripted = [toolRequest(...calls), answer("Done.")], bodies: Array<{ input: Array<Record<string, string>> }> = [];
+    let index = 0;
+    const provider = { stream: (body: unknown, _signal: AbortSignal) => { bodies.push(body as never); return readResponseStream(new Response(frames(scripted[index++])).body); } };
+    const events = await collect(runTurn({ provider, tools: createToolBridge([big], ledger.context()), model: "m", instructions: "i", history: [], question: "All of it?", signal: new AbortController().signal }));
+    assert.deepEqual(terminal(events), [{ type: "done" }]);
+    const outputs = bodies[1].input.filter((item) => item.type === "function_call_output").map((item) => item.output);
+    assert.equal(outputs.length, 8);
+    assert.ok(outputs.join("").length <= MAX_TURN_TOOL_CHARS + 1_000, String(outputs.join("").length));
+    assert.match(outputs.find((output) => output.includes("[TRUNCATED")) ?? "", /reached the limit for one question/);
+    assert.ok(outputs.at(-1)?.includes("TOOL_OUTPUT_LIMIT"), "a call past the budget does not run");
+    assert.equal(events.filter((event) => event.type === "tool" && event.status === "started").length, 5);
+    // The next request may not call tools again.
+    assert.match(bodies[1].input.at(-1)?.content ?? "", /Do not call tools again/);
+    assert.equal(bodies.length, 2);
+  });
+
+  it("stops waiting on a tool that is running when the answer is stopped, and tells the tool", async () => {
+    let seen: CapabilityContext | undefined;
+    const slow = defineCapability({ name: "slow", title: "Slow", description: "Slow.", access: "read", input: z.object({}),
+      handler: (_args, context) => { seen = context; return new Promise((resolve) => setTimeout(resolve, 3_000, { late: true }).unref()); } });
+    const provider = { stream: (_body: unknown, _signal: AbortSignal) => readResponseStream(new Response(frames(toolRequest(callItem("slow", {})))).body) };
+    const controller = new AbortController(), events: TurnEvent[] = [];
+    const started = Date.now();
+    for await (const event of runTurn({ provider, tools: createToolBridge([slow], ledger.context()), model: "m", instructions: "i", history: [], question: "Slow?", signal: controller.signal })) {
+      events.push(event);
+      if (event.type === "tool") setTimeout(() => controller.abort(), 20);
+    }
+    assert.ok(Date.now() - started < 1_000, "the turn did not wait for the tool");
+    assert.deepEqual(events, [{ type: "tool", name: "slow", status: "started" }, { type: "error", code: "cancelled", message: "Stopped." }]);
+    assert.equal(seen?.signal?.aborted, true);
   });
 
   it("is cancelled by its signal mid-stream, with one error event and nothing after it", async () => {

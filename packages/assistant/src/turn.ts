@@ -9,7 +9,7 @@ import {
   type OutputItem, REPLAY_MODE, type ReplayMode, replayItems, responsesRequest, type ToolPlacement, userMessage,
 } from "./chatgpt/protocol.js";
 import { AssistantError, type ErrorDetail, errorEvent } from "./errors.js";
-import type { ToolBridge } from "./tools.js";
+import { type ToolBridge, truncate } from "./tools.js";
 import type { ChatMessage, TurnEvent } from "./types.js";
 
 export const MAX_TOOL_ROUNDS = 8;
@@ -18,6 +18,9 @@ export const MAX_CALLS_PER_ROUND = 8;
 export const MAX_QUESTION_CHARS = 8_000;
 export const MAX_HISTORY_MESSAGES = 20;
 export const MAX_HISTORY_CHARS = 40_000;
+/** Characters of tool output one question may gather, across every round: four full results. */
+export const MAX_TURN_TOOL_CHARS = 96_000;
+const OUTPUT_LIMIT = "The tool results for this question have reached the limit for one question. Answer with what the results so far show.";
 
 const FINAL_ROUND = "You have used every tool call this question allows. Do not call tools again. Answer now with what the results so far show, and say what is missing.";
 
@@ -71,10 +74,10 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
     if (!question) throw new AssistantError("rejected", "Type a question to get an answer.");
     if (question.length > MAX_QUESTION_CHARS) throw new AssistantError("rejected", "That question is too long for one answer. Shorten it and try again.");
     const input: InputItem[] = [...capHistory(options.history), userMessage(question)];
-    let toolRounds = 0, wrote = false, tail = "";
+    let toolRounds = 0, wrote = false, tail = "", budget = MAX_TURN_TOOL_CHARS;
     for (;; round++) {
       if (signal.aborted) throw cancelled();
-      const last = toolRounds >= maxRounds;
+      const last = toolRounds >= maxRounds || budget <= 0;
       const body = responsesRequest({ model: options.model, instructions: options.instructions, input: last ? [...input, developerMessage(FINAL_ROUND)] : input,
         tools: tools.tools, placement: options.placement, replay });
       const output: OutputItem[] = [], calls: FunctionCall[] = [];
@@ -121,12 +124,18 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
           input.push(functionCallOutput(call.callId, JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "Too many tool calls at once. Make fewer calls." } })));
           continue;
         }
+        if (budget <= 0) {
+          input.push(functionCallOutput(call.callId, JSON.stringify({ error: { code: "TOOL_OUTPUT_LIMIT", message: OUTPUT_LIMIT } })));
+          continue;
+        }
         const name = tools.resolve(call) ?? cleanCode(call.name) ?? "unknown";
         yield { type: "tool", name, status: "started" };
-        const result = await tools.run(call);
+        const result = await tools.run(call, signal);
         if (signal.aborted) throw cancelled();
         yield { type: "tool", name, status: result.ok ? "done" : "failed" };
-        input.push(functionCallOutput(call.callId, result.output));
+        const output = truncate(result.output, budget, OUTPUT_LIMIT);
+        budget -= result.output.length;
+        input.push(functionCallOutput(call.callId, output));
       }
     }
   } catch (error) {
