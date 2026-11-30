@@ -126,8 +126,15 @@ While Saldo is running it asks every 15 minutes whether a sync is due. It also
 asks when it starts, and about ten seconds after the computer wakes up or the
 network comes back. A sync is due when the last successful one is older than
 the schedule, or when there has never been one. The last successful sync counts
-whoever ran it, so a sync run from the command line counts too. With **Off**,
-Saldo syncs only when you click **Sync now**.
+whoever ran it, so a sync run from the command line counts too. A time more
+than ten minutes ahead of the computer's clock, left from when the clock was
+set wrong, does not count: a sync recorded then is treated as none, so Saldo
+syncs instead of waiting for that time to come. With **Off**, Saldo syncs only
+when you click **Sync now**.
+
+The app and the command-line tool share the ledger, so they take turns: only
+one sync runs at a time, and the other is told the ledger is busy
+([sync.md](sync.md#incremental-sync)).
 
 Each sync reconciles about the last seven days, like `saldo sync` does
 ([sync.md](sync.md#incremental-sync)). The app has no full sync; see
@@ -143,10 +150,14 @@ icon gets its warning mark.
 Every failure has a kind, which decides what the notice and the notification
 tell you to do:
 
-- **Keys** (`credentials`): Pluggy refuses the Client ID and Client Secret. The
-  notice says they may have changed and has an **Open Settings** button.
-  Saldo stops trying on its own, because trying again cannot help, and starts
-  again after you save different keys or Item IDs in Settings.
+- **Keys** (`credentials`): Pluggy's sign-in refuses the Client ID and Client
+  Secret (it answers HTTP 401 or 403). The notice says they may have changed
+  and has an **Open Settings** button. Saldo stops trying on its own, because
+  trying again cannot help, and starts again after you save different keys or
+  Item IDs in Settings. It remembers the refusal when you quit, so starting
+  Saldo again does not try the same keys again. Any other trouble signing in
+  to Pluggy, such as a timeout or Pluggy being busy, is a network or other
+  failure and is retried as usual.
 - **Item** (`item`): Pluggy cannot find or read an Item ID. The notice says an
   Item ID may be wrong or a bank connection may have ended, with **Open
   Settings**.
@@ -210,9 +221,12 @@ ChatGPT's own settings.
 
 Saldo keeps its registration with ChatGPT after a sign-in that did not allow
 plan use or that has ended, and refuses a sign-in with a different account
-while it does. That is why **Disconnect ChatGPT** stays in Settings even when
-Chat is not connected: to switch accounts, click it, then **Continue with
-ChatGPT** with the other account.
+while it does. That is why **Disconnect ChatGPT** stays in Settings, even when
+Chat is not connected, for as long as Saldo holds such a sign-in. Settings then
+says "Saldo still holds a ChatGPT sign-in on this computer. To use another
+ChatGPT account, disconnect it first." To switch accounts, click **Disconnect
+ChatGPT**, then **Continue with ChatGPT** with the other account. When Saldo
+holds nothing, only **Continue with ChatGPT** is offered.
 
 ### Before your first question
 
@@ -249,7 +263,9 @@ Each question sends OpenAI, from your computer:
 - **The list of tools** it may use, with their names and descriptions.
 - **What the tools return** when the assistant asks for figures: the same data
   the read tools of [Saldo's MCP server](agents.md#mcp-server) return, for
-  the period it asked about. Each result is cut at 24,000 characters.
+  the period it asked about. Each result is cut at 24,000 characters, and one
+  question gets at most 96,000 characters of results in all; after that the
+  assistant is told to answer with what it has.
 
 The assistant, not you, decides which tools to call and with what: a period, a
 category, or words to search for. A search runs on your computer, but what it
@@ -267,7 +283,9 @@ first. It masks:
 
 It does not mask amounts, dates, categories, account names or statuses, and
 card-merchant descriptions stay unless they contain a known name. Raw bank
-records are never returned, and file paths are replaced by `[PATH]`. The name
+records are never returned, and file paths, Windows ones such as
+`C:\Users\...` and network paths such as `\\server\share` included, are
+replaced by `[PATH]`. The name
 detection is heuristic: it reduces what leaves your computer and cannot
 guarantee that nothing personal does.
 
@@ -310,7 +328,7 @@ usage is the problem, because only waiting helps
 | What | Where | Notes |
 | --- | --- | --- |
 | The ledger | `.saldo\finance.db` in your Windows user folder (`C:\Users\<you>\.saldo`), with `finance.db-wal` and `finance.db-shm` beside it | The same place the command-line `saldo` uses by default. Not encrypted |
-| Your keys and ChatGPT sign-in | `Saldo\secrets.bin` in your Windows `AppData\Roaming` folder | Encrypted with Windows' own protection for your account |
+| Your keys and ChatGPT sign-in | `Saldo\secrets.bin` in your Windows `AppData\Roaming` folder | Encrypted with Windows' own protection for your account. After Pluggy refuses keys, it also holds a fingerprint of them, not the keys, so a restart does not try them again |
 | Settings of the app | `Saldo\preferences.json` in the same folder | The schedule, window position, whether the tray notice was shown, and the port the window talks to |
 
 Saldo does not use the `pluggy_config` file of the command-line tool.
@@ -353,6 +371,7 @@ keys again. Saldo moves a file it cannot read aside, as
 | "ChatGPT could not answer just now. Try again." or "ChatGPT is not reachable right now. Try again in a few minutes." | ChatGPT was unreachable or cut the answer off. Click **Try again** |
 | "Saldo could not read the keys saved on this computer. Enter them again in Settings." | The keys file was damaged, or copied from another account or computer. Enter them again |
 | "Saldo cannot keep your keys safe on this computer because the system's credential protection is not available." | Windows' protection for your account is not available, so Saldo refuses to store keys without it |
+| A page "Saldo is starting again" | Saldo's background service stopped, and Saldo is starting it again. The page goes away on its own. Your data is not affected |
 | A page "Saldo stopped working" with **Try again** | Saldo's background service stopped twice within ten minutes. Click **Try again**. Your data is not affected |
 
 # For developers
@@ -398,8 +417,10 @@ main (Electron)                     backend (utilityProcess)               windo
   `shell.startAtLogin`, `shell.setStartAtLogin` and `shell.notify`. Main asks
   the backend for `init`, `sync.runNow` (from the tray), `stop` and, in a
   smoke run, `smoke.query`. The backend emits `sync.status` for the tray;
-  main emits `wake`. A backend that exits on its own is restarted once; a
-  second exit within ten minutes shows `assets/error.html`.
+  main emits `wake`. A backend that exits on its own is restarted once, and
+  the window shows the "starting again" state of `assets/error.html`
+  (`#restarting`) meanwhile; a second exit within ten minutes shows the page's
+  "Saldo stopped working" state (`src/restart-policy.ts`).
 - **The ledger** is opened by the backend only, at `config.databasePath`: the
   same `SALDO_HOME` (default `~/.saldo`) as the CLI, so a CLI sync and the app
   share the ledger and the sync lock.
@@ -432,41 +453,82 @@ choose their wording and their next step from the kind, not by reading the
 message. The backend reports a status to main when a run ends and when the
 stored keys are saved or removed, so the tray follows both.
 
+Only a `401` or `403` from Pluggy's `POST /auth` is a `credentials` failure,
+and only that one stops the schedule (`isAuthFailure`); a timeout, a rate limit
+or an outage at `/auth` is `network` or `other` and is retried. The refusal is
+also written to the `SecretStore` as `pluggy.refused`: a SHA-256 fingerprint of
+the Client ID, the secret and the sorted Item IDs, and the time, never the
+access itself. After a restart the service reads it back, so the same access is
+not tried again; a different access makes it stale, and the next accepted
+authentication deletes it. `credible()` in `sync-schedule.ts` ignores a time
+more than ten minutes ahead of the clock: a success stamped then counts as none
+and a failure as now, so a clock that was corrected backwards cannot postpone
+a sync.
+
 On the dashboard side, `ChatPage` stays mounted, hidden, once opened, so its
 conversation and any turn in progress live in that component while the window
 is open. Every `AssistantAccount` the dashboard receives, from Chat or
 Settings, passes through `frontend/src/assistant-account.ts`, which starts a
 new epoch whenever the account changes or disconnects; the conversation, the
 draft and any turn in progress belong to one epoch and are dropped when it
-ends. Chat also asks for the account each time it is shown and sends nothing
-until that answer arrives. Settings and the sync indicator read
-`SyncStatus.configured` to show the not-syncing state. First-run setup opens
-only when `configured` is false, `lastSuccessAt` is null (no completed run in
-`sync_runs`, whoever ran it) and `GET /api/meta` reports no `items` row and no
-`synced_at` on any account, transaction or investment; a failed `/api/meta`
-also opens it, since setup can be left with **Open Saldo without keys**.
+ends. "Changes" is decided by `AssistantAccount.connectionId`, an opaque random
+ID the session gives a signed-in account and keeps while the same subject stays
+signed in on the same registration (it is neither the client ID nor the
+subject), not by the label, which two accounts can share; a host that sends no
+ID falls back to the label. Settings offers **Disconnect ChatGPT** when the
+account is connected or `canDisconnect` is true, that is while the session
+still holds a registration or tokens. Chat also asks for the account each time
+it is shown and sends nothing until that answer arrives. Settings and the sync
+indicator read `SyncStatus.configured` to show the not-syncing state. First-run
+setup opens only when `configured` is false, `lastSuccessAt` is null (no
+completed run in `sync_runs`, whoever ran it) and `GET /api/meta` reports no
+`items` row and no `synced_at` on any account, transaction or investment; a
+failed `/api/meta` also opens it, since setup can be left with **Open Saldo
+without keys**.
 
-### The per-launch token
+### The API token, and a backend that is lost
 
-Main creates 32 random bytes per launch (hex), gives them to the backend in
-`init`, and adds them as the `X-Saldo-Token` header to every request the
-window's session makes to the backend's exact origin and to nothing else
-(`attachTokenHeader`). The page's own script never holds it. With `apiToken` set
-(at least 16 characters), `createApp` answers `401` to any `/api` request
-without it, before a handler runs, comparing SHA-256 digests with
-`timingSafeEqual`. A path that matches no route is also refused, and so is one
-the router refuses before any hook runs (a path it cannot decode, or a
+`src/backend-host.ts` draws 32 random bytes (hex) on every start of a backend,
+gives them to it in `init`, and forgets them when it exits. Main adds them as
+the `X-Saldo-Token` header to every request the window's session makes to that
+backend's exact origin and to nothing else (`attachTokenHeader`), and adds
+nothing while no backend runs. The page's own script never holds it. With
+`apiToken` set (at least 16 characters), `createApp` answers `401` to any
+`/api` request without it, before a handler runs, comparing SHA-256 digests
+with `timingSafeEqual`. A path that matches no route is also refused, and so is
+one the router refuses before any hook runs (a path it cannot decode, or a
 parameter longer than 100 characters): those go through the same checks, and
-with the token they get `400` or `414` with `no-store`. The existing
-Host, Origin and `X-Saldo-Request` checks stay. Static files need no token and
-hold no data. See [privacy-and-security.md](privacy-and-security.md#the-desktop-app).
+with the token they get `400` or `414` with `no-store`. The existing Host,
+Origin and `X-Saldo-Request` checks stay. Static files need no token and hold
+no data.
+
+A lost backend frees its port, and another program may take it, so main does
+three things (`src/main.ts`, `src/window.ts`, `src/guards.ts`):
+
+- `confineRequests` cancels every request of the window's session except to
+  the live origin, the local error page and `data:`, `blob:` and `devtools:`
+  URLs (`allowRequest`). The origin is live only while `backend.alive()`, which
+  asks the OS whether the process exists (`process.kill(pid, 0)`), so it stops
+  counting before main receives the exit event.
+- On that event main clears the origin and moves the window to the error page
+  (`pageToShow`); `boot()` waits for that load (`retiring`) before it starts a
+  replacement, which may listen on the same port, so a page of the lost backend
+  never gets a working origin back.
+- The replacement has a new token, so one that reached the old port is
+  refused.
+
+What remains is the time between the process dying and the OS reporting it
+gone, milliseconds, in which the filter still lets a request through to the old
+port. [privacy-and-security.md](privacy-and-security.md#when-the-server-stops)
+describes what that exposes. The self-test checks the rest end to end.
 
 ### The vault
 
 `src/vault.ts` keeps one JSON map of name to value, encrypted as a whole with
 Electron's `safeStorage` (DPAPI on Windows), in `userData/secrets.bin`, and
 replaces the file atomically on every change. The names in use are `pluggy`
-(the access as JSON) and `chatgpt` (account, tokens, registration). Names must
+(the access as JSON), `pluggy.refused` (the fingerprint of an access Pluggy
+refused, above) and `chatgpt` (account, tokens, registration). Names must
 match `^[a-z][a-z0-9_.-]{0,63}$` and values are at most 1 MiB. A file that
 cannot be decrypted is renamed to `secrets.bin.unreadable-<ms>`. Where the
 system cannot encrypt (a Linux machine with no keyring, or the fixed-key
@@ -485,10 +547,17 @@ builds the requests: `POST https://api.openai.com/v1/responses` with
 instructions in `instructions` (`instructions.ts`). `tools.ts` offers the
 capabilities whose access is `read`, in one `saldo` namespace; each call is
 validated with the capability's own schema, run with redaction forced on,
-sanitised and redacted like the MCP server's output, and cut at 24,000
-characters. `turn.ts` runs at most eight tool rounds and at most eight calls
-per round, one turn at a time, and the engine caps history at 20 messages and
-40,000 characters.
+sanitised and redacted like the MCP server's output (`sanitizeToolValue` in
+`packages/core/src/mcp/server.ts` replaces POSIX, Windows drive and UNC paths
+with `[PATH]`), and cut at 24,000 characters. `turn.ts` runs at most eight tool
+rounds and at most eight calls per round, one turn at a time, and gives one
+question a budget of 96,000 characters of tool output across its rounds
+(`MAX_TURN_TOOL_CHARS`): a call past it gets a `TOOL_OUTPUT_LIMIT` error result
+and the next request asks for the answer. The engine caps history at 20
+messages and 40,000 characters. Every request that carries a token or leads to
+one (the sign-in, the token refresh, revocation, the model list and the
+Responses API) is sent with `redirect: "error"`, so a redirect fails it instead
+of forwarding the token.
 
 ## The scripts
 
@@ -517,15 +586,37 @@ npm run desktop:smoke
 
 Starts the app with `--smoke`: `userData` and `SALDO_HOME` are in a new
 temporary directory, every `SALDO_*` and `FINANCE_*` variable is dropped, and
-nothing is registered for start at login. It runs, in order: the tray icons
-load, the backend starts, the empty ledger exists in the temporary home,
-`/api/health` answers with the token and answers `401` without it,
-`/api/host` reports `desktop`, the window loads the dashboard and its requests
-carry the token, and a safe query runs in the backend's worker thread. It
-prints one `ok` or `FAIL` line per check and exits `0` only if all pass; a run
-that hangs is ended after 90 seconds. On Linux it needs a display (CI uses a
-virtual one; the script uses `xvfb-run` when there is none and it is
-installed). The temporary directory is removed after the process exits.
+nothing is registered for start at login. It runs twelve checks, in order
+(`packages/desktop/src/smoke.ts`, run by `smoke-checks.ts`):
+
+1. **tray icons**: both tray images load.
+2. **backend starts**: the backend answers `init` with its port.
+3. **ledger is in the temporary SALDO_HOME**: the empty ledger exists there.
+4. **health answers with the token**: `/api/health` with the backend's token.
+5. **health refuses a request without the token**: `401`.
+6. **host reports desktop**: `/api/host` says `desktop: true`.
+7. **window renders the dashboard**: the window loads the backend's page and,
+   within 30 seconds, shows one of the screens below other than the start
+   failure; in a smoke run that is first-run setup.
+8. **window requests carry the token**: a `fetch` from the page gets `200`.
+9. **safe query runs in the backend**: in its worker thread.
+10. **a page of a lost backend reaches nothing on its port**: a second window,
+    which main does not know of, holds a page of the backend; the check kills
+    the backend, listens on its port as another program could, and has that
+    page send a settings save. The request must be cancelled and the new
+    listener must see nothing of it.
+11. **main's window leaves the lost backend's page**: main's own window is on
+    the error page, and the page shows only "Saldo stopped working", or only
+    "Saldo is starting again" in its `#restarting` state.
+12. **a restarted backend takes a new token**: a new backend starts, refuses
+    the old token with `401`, and the window's requests reach it again.
+
+It prints one `ok` or `FAIL` line per check (and, when check 10 kills the
+backend, main's own line that the background service stopped unexpectedly), and
+exits `0` only if all pass; a run that hangs is ended after 90 seconds. On
+Linux it needs a display (CI uses a virtual one; the script uses `xvfb-run`
+when there is none and it is installed). The temporary directory is removed
+after the process exits.
 
 The dashboard marks what it has rendered with one `data-testid` per screen,
 which a check can wait for to know the bundle mounted rather than only that
@@ -582,6 +673,25 @@ CI builds the installer on a Windows runner for every pull request and for
 manual runs, not for pushes to `main`, runs `smoke:packaged` on it and offers
 the file as the `saldo-windows-installer` artifact (kept for seven days).
 Nothing is published as a release.
+
+The same job then runs `packages/desktop/scripts/installer-check.ps1`, which
+uses the installer as a user would, on the runner's real profile:
+
+1. it installs silently (`/S`) and checks the single uninstall entry named
+   Saldo, the folder `%LOCALAPPDATA%\Programs\Saldo` (listed with that exact
+   case), `Saldo.exe`, the uninstaller and the Start menu shortcut, and that
+   the silent install did not start Saldo;
+2. it writes a marker file into `%APPDATA%\Saldo` and `%USERPROFILE%\.saldo`,
+   runs the installed app's self-test (`node packages/desktop/scripts/smoke.mjs
+   --app <Saldo.exe>`), and checks that nothing in those two folders changed;
+3. it writes the start-at-login value Electron would write, uninstalls
+   silently (`/currentuser /S`), waits for the uninstaller to finish, and
+   checks that the program folder, the uninstall entry, the shortcut and the
+   start-at-login value are gone and that both markers are still there,
+   unchanged.
+
+It refuses to run on a machine where Saldo is installed or running. It cannot
+run outside Windows.
 
 ## The live check
 

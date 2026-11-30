@@ -13,7 +13,10 @@ consent depends on Pluggy and the institution.
 Saldo's Pluggy client sends one `POST /auth` to exchange your Client ID and
 Secret for an API key, and otherwise only `GET` requests to items, consents,
 identity, accounts, transactions, bills, investments and loans. It never calls
-a payment endpoint, so it cannot move or change anything at the bank.
+a payment endpoint, so it cannot move or change anything at the bank. The
+`POST /auth` carries the Client Secret and every `GET` the API key, so none of
+them follows a redirect: Pluggy answering with one fails the request instead of
+sending the secret or the key to wherever it points.
 
 You set up two things once:
 
@@ -48,7 +51,15 @@ It runs the incremental sync on a schedule; it has no `sync --full`, which
 you can still run from the command line against the same ledger. Its keys can
 be changed or removed in Settings; each failed sync carries a kind
 (`credentials`, `item`, `network`, `busy` or `other`) that decides what the app
-tells you to do ([desktop.md](desktop.md#when-a-sync-fails)).
+tells you to do ([desktop.md](desktop.md#when-a-sync-fails)). Only Pluggy
+refusing the Client ID and Secret at `POST /auth`, with HTTP 401 or 403, is a
+`credentials` failure. It stops the app's automatic sync until different keys
+or Item IDs are saved, and the app remembers it across restarts as a
+fingerprint of the refused keys in its encrypted file. Any other failure to
+authenticate (a timeout, a rate limit, an outage) is retried. A last sync
+recorded more than ten minutes ahead of the computer's clock, as after a clock
+that was set wrong and corrected, counts as none, so it cannot postpone the
+next one.
 
 ## Credentials
 
@@ -105,9 +116,18 @@ ID. An Item that has never completed a sync is fetched in full.
 
 Sync fetches everything from Pluggy first, with no transaction open, then
 writes it in one short write transaction. The dashboard can stay open. Only one
-sync of a database runs at a time: a lock file `finance.db.sync-lock` sits next
-to the database while it runs, and a second sync exits with `CONFLICT` (a lock
-left by a sync whose process has died is cleared automatically). Ctrl-C
+sync of a database runs at a time, whether the command line or the
+[desktop app](desktop.md#syncing) runs it, since both use the same ledger: a
+lock file `finance.db.sync-lock` sits next to the database while it runs, and a
+second sync exits with `CONFLICT`. The lock is taken in one step: its content
+(the process ID, the start time and a random owner token) is written to a
+private temporary file that is then hard-linked into place, which fails when a
+lock already exists, so two syncs starting together cannot both win and no one
+ever reads a half-written lock. A sync removes the lock at the end only while
+it still holds its own owner token. A lock left by a sync whose process has
+died is cleared automatically, under a short-lived guard file, so two
+processes that find it at once cannot remove each other's new lock. Where the
+file system has no hard links, an exclusive create takes their place. Ctrl-C
 or SIGTERM stops the run before anything is written; it exits `130` with
 `INTERRUPTED` and the run is recorded as interrupted.
 

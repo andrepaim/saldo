@@ -38,7 +38,7 @@ personal-data scan, golden digests) are in `test/`; development scripts are in
 | --- | --- | --- |
 | Main (Electron) | `src/main.ts` | The window, tray, notifications, start at login, the secret vault and `preferences.json`; never opens the ledger |
 | Backend (`utilityProcess`) | `src/backend.ts` | Opens the ledger, builds `createApp` with `HostServices`, listens on `127.0.0.1` on the port of the last launch when it is free (any free port otherwise), runs the sync service and the chat engine |
-| Window (renderer) | the dashboard | Loads the backend's origin; sandboxed; every request carries the per-launch token main adds |
+| Window (renderer) | the dashboard | Loads the backend's origin; sandboxed; every request to it carries the running backend's token, which main adds, and requests anywhere else are cancelled |
 
 The two Node processes talk over a message channel. `HostServices` is how
 `packages/web` gets a secret store, a sync service and an assistant without

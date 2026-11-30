@@ -36,9 +36,11 @@ terminal. You paste your Pluggy keys into a settings screen (and can remove them
 there), the app keeps the ledger current in the background from a tray icon,
 and a chat answers questions about your money on your own ChatGPT plan. The
 chat can only read. The app is in the same repository and uses the same
-ledger; its per-user installer is built by CI on pull requests and manual
-runs, offered as a build artifact, and is not code-signed. [docs/desktop.md](docs/desktop.md) covers installing
-and using it, and building it.
+ledger. Its per-user installer, which installs into
+`%LOCALAPPDATA%\Programs\Saldo`, is built by CI on pull requests and manual
+runs, installed, self-tested and uninstalled there, offered as a build
+artifact, and is not code-signed. [docs/desktop.md](docs/desktop.md) covers
+installing and using it, and building it.
 
 ## What your agent can do
 

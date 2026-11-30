@@ -103,7 +103,10 @@ exchanges them for a Pluggy API key, which Saldo does not store, but they can
 mint new keys indefinitely. Keep them in `~/.saldo/pluggy_config` with mode
 `600` or in the environment, and never commit them. Saldo never accepts
 credentials as command arguments, and a failed sync records only an error code
-and HTTP status, never Pluggy's response text.
+and HTTP status, never Pluggy's response text. Saldo's requests to Pluggy carry
+the secret or the API key, so they follow no redirect: an answer that points
+elsewhere fails the request instead of sending the secret on
+([sync.md](sync.md#how-saldo-reads-from-pluggy)).
 
 If the credentials leak:
 
@@ -124,7 +127,7 @@ revoke and reconnect the affected consents from your Pluggy account.
 ## Local HTTP API
 
 The dashboard's API is unauthenticated by design when you run `saldo serve`
-(the desktop app adds a [per-launch token](#the-per-launch-token)). To keep other web pages out,
+(the desktop app adds a [token](#the-api-token)). To keep other web pages out,
 it:
 
 - answers only to a loopback `Host` header (`127.0.0.1`, `localhost`,
@@ -141,7 +144,7 @@ it:
 Binding to another address with `saldo serve --host` exposes the
 unauthenticated API to that network. Routes are listed in
 [dashboard.md](dashboard.md#local-http-api). The desktop app adds a token to
-this API ([below](#the-per-launch-token)).
+this API ([below](#the-api-token)).
 
 ## The desktop app
 
@@ -156,31 +159,62 @@ ChatGPT sign-in (tokens and registration) in one file, `secrets.bin`, in its
 `userData` folder (`AppData\Roaming\Saldo` on Windows). The file is encrypted
 as a whole with Electron's `safeStorage`, which uses the operating system's
 protection for your account (DPAPI on Windows), and is replaced atomically on
-every change. You can remove the stored Pluggy keys in Settings, under
-**Remove these keys**; the ledger already downloaded stays. A copy of the file
-does not decrypt on another account or computer;
-the app then moves it aside and starts with no saved keys. Where the system
-cannot encrypt, the app refuses to store secrets. The ledger itself, in
-`~/.saldo`, and the app's `preferences.json` are not encrypted. Only the main
-process touches the vault: the process that serves the API asks it for a value
-over a private channel, and the keys never reach the page.
+every change. You can remove the stored Pluggy keys in Settings, under **Remove
+these keys**; the ledger already downloaded stays. When Pluggy refuses the
+stored keys, the same file also keeps a SHA-256 fingerprint of them and of the
+Item IDs, with the time, so that a restart does not try the same keys again; it
+is not the keys, and it is removed once Pluggy accepts keys again. A copy of
+the file does not decrypt on another account or computer; the app then moves it
+aside and starts with no saved keys. Where the system cannot encrypt, the app
+refuses to store secrets. The ledger itself, in `~/.saldo`, and the app's
+`preferences.json` are not encrypted. Only the main process touches the vault:
+the process that serves the API asks it for a value over a private channel, and
+the keys never reach the page.
 
-### The per-launch token
+### The API token
 
-Each launch, the app's main process creates a random 256-bit token. The server
-refuses every `/api` request that does not carry it in an `X-Saldo-Token`
-header, with `401`, before any handler runs. Main adds the header to the app
-window's requests to the server's own address and to nothing else, so the page
-never holds it. The server listens on the port it used last time, when it is
-free, so that the dashboard keeps its settings; the port is not a secret, and
-the token is what protects the API.
+Each time the app's main process starts the server (at launch, and again if
+the server stops and is restarted), it creates a new random 256-bit token for
+it. The server refuses every `/api` request that does not carry it in an
+`X-Saldo-Token` header, with `401`, before any handler runs. Main adds the
+header to the app window's requests to that server's own address and to
+nothing else, so the page never holds it. The server listens on the port it
+used last time, when it is free, so that the dashboard keeps its settings; the
+port is not a secret, and the token is what protects the API.
 
 Without it, anything else on the machine that can open a connection to the
 loopback port, another Windows user or any program, could read the ledger from
 the API, which the Host and Origin checks above do not stop. With it, they
-cannot. The token lives in memory and is new on every launch. The window's
-sandbox, the blocked navigation off the server's address and the denied
-permission requests keep the page itself from reaching further.
+cannot. The token lives in memory only. The window's sandbox, the blocked
+navigation off the server's address and the denied permission requests keep
+the page itself from reaching further.
+
+### When the server stops
+
+If the server process ends unexpectedly, its port is free, and another program
+could start listening on it. Three things keep the window from talking to that
+program:
+
+- **Every request the window makes is filtered.** Main lets through only
+  requests to the address of the server that is running now (and the app's
+  local error page); anything else is cancelled before it leaves. The address
+  counts as running only while the operating system still reports the server's
+  process, which it knows before main is told the process has ended.
+- **The page of the lost server is retired.** As soon as main hears that the
+  server ended, it moves the window to the local "Saldo is starting again" (or
+  "Saldo stopped working") page, and a new server is given the window only once
+  that has happened, so a page of the old server never gets a working address
+  back.
+- **The new server has a new token.** A request that reached the old port
+  carried the old token, which no later server accepts.
+
+What is left is a gap of milliseconds: between the moment the server process
+dies and the moment the operating system reports it gone, the filter still
+lets a request from the window through to the old port, with the old token.
+If another program took the port within that gap, it would receive that
+request: for example a settings save, which can hold the Pluggy secret, or a
+chat question. It would need to be running on this computer already and
+waiting for the port. The old token it would see opens nothing.
 
 ### What the chat sends
 
@@ -191,14 +225,20 @@ ledger's main currency, the names and descriptions of the read tools, and what
 the tools return when the model calls them. The question and the earlier
 messages are not redacted. Tool results are, with the same rules as the MCP
 server ([agents.md](agents.md#redacted-output)), with raw provider payloads
-removed, paths replaced and each result cut at 24,000 characters. Amounts,
+removed and file paths replaced, POSIX ones as well as Windows drive and
+network (UNC) paths. Each result is cut at 24,000 characters, and one question
+gathers at most 96,000 characters of tool results across all its lookups;
+past that, the model is told to answer with what it has. Amounts,
 dates, categories and account names are sent, and the name detection is
 heuristic. The model chooses which read tools to call and with which
 arguments; a search runs locally, but its result tells OpenAI whether matching
 transactions exist, so a search for a name reveals whether the name appears in
-the ledger even when the result masks it. Requests ask OpenAI not to store the response; beyond that, OpenAI's
-terms and your account's settings apply, not Saldo's. Signing in and listing
-models also contact OpenAI's servers.
+the ledger even when the result masks it. Requests ask OpenAI not to store the
+response; beyond that, OpenAI's terms and your account's settings apply, not
+Saldo's. Signing in and listing models also contact OpenAI's servers. Every
+request to OpenAI carries a token or leads to one, so none follows a redirect:
+one that points elsewhere fails instead of forwarding the token, the question
+or the tool results.
 
 The assistant is offered read tools only: no write tool, no sync, no network
 tool. Text in transaction descriptions can still try to steer the model, and
@@ -209,11 +249,24 @@ runs, survive a visit to another page and are cleared by **New chat**, by
 quitting the app, and whenever the ChatGPT account disconnects or changes, so
 one account's conversation is never sent under another's sign-in.
 
-Before the first question the chat shows a notice that says the same in short:
-what you type goes as typed, looked-up figures go through an automatic filter
-that can miss things, and a search for a name can reveal whether it is in your
-records. The acceptance is stored with the notice's version, so a change in
-what the notice says asks again.
+Before the first question the chat shows a notice
+([its full text](desktop.md#before-your-first-question)) that says the same in
+short. It begins:
+
+> What you type is sent to OpenAI exactly as you type it, under your own
+> ChatGPT account, with the recent messages of this chat. Nothing you type is
+> masked.
+>
+> The assistant chooses which of Saldo's read-only lookups to use. The figures
+> and transaction details they find are sent to OpenAI with names and
+> identifiers, such as people, account numbers and document numbers, masked by
+> an automatic filter. The filter can miss some.
+>
+> If you ask about a name, OpenAI can learn whether any of your transactions
+> match it, even though the name is masked in what Saldo sends back.
+
+The acceptance is stored with the notice's version, so a change in what the
+notice says asks again.
 
 ### What the app does not protect against
 

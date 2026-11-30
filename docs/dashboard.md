@@ -60,8 +60,8 @@ rules (loopback `Host` only, no foreign `Origin`, `X-Saldo-Request: 1` on every
 state-changing request) are described in
 [privacy-and-security.md](privacy-and-security.md#local-http-api). That API is
 unauthenticated under `saldo serve`; the desktop app additionally requires a
-per-launch token on every request
-([the token](privacy-and-security.md#the-per-launch-token)).
+token, new each time its server starts, on every request
+([the token](privacy-and-security.md#the-api-token)).
 
 | Method and path | Purpose |
 | --- | --- |
