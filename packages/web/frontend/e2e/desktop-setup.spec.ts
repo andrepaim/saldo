@@ -116,6 +116,25 @@ test.describe("desktop first-run setup", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Welcome to Saldo" })).toBeVisible();
   });
 
+  test("the setup screen and the dashboard each carry the hook the desktop self-test waits for", async ({ page }) => {
+    const mock = await mockDesktopHost(page, unconfigured());
+    await page.goto("/");
+    const setup = page.getByTestId("saldo-setup");
+    await expect(setup).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Save and sync" })).toBeEnabled();
+    await expect(page.getByTestId("saldo-dashboard")).toHaveCount(0);
+    await setup.getByRole("button", { name: "Open Saldo without keys" }).click();
+    const dashboard = page.getByTestId("saldo-dashboard");
+    await expect(dashboard).toBeVisible();
+    await expect(dashboard.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.getByTestId("saldo-setup")).toHaveCount(0);
+    // A host that cannot be asked shows neither, and says so through its own hook.
+    mock.on["GET /api/host"] = () => ({ status: 500, json: { error: "Invented failure" } });
+    await page.reload();
+    await expect(page.getByTestId("saldo-start-failed")).toContainText("Saldo could not start");
+    await expect(page.getByTestId("saldo-dashboard")).toHaveCount(0);
+  });
+
   test("keys that cannot be saved are reported and nothing syncs", async ({ page }) => {
     const mock = await mockDesktopHost(page, { ...unconfigured(), on: {
       "PUT /api/settings/pluggy": () => ({ status: 500, json: { error: "Invented storage failure" } }),

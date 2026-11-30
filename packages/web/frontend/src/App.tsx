@@ -160,7 +160,9 @@ function App() {
   }, [theme]);
 
   const themeToggle = <ThemeToggle isDark={isDark} onToggle={() => setTheme(isDark ? "light" : "dark")} />;
-  if (hostError) return <div className="boot"><div className="empty error"><h2>Saldo could not start</h2><p>{hostError}</p><button type="button" className="secondary" onClick={askHost}>Try again</button></div></div>;
+  // The desktop self-test waits for one of the three data-testid hooks (saldo-setup, saldo-dashboard, saldo-start-failed)
+  // to know the dashboard rendered: keep their names.
+  if (hostError) return <div className="boot"><div className="empty error" data-testid="saldo-start-failed"><h2>Saldo could not start</h2><p>{hostError}</p><button type="button" className="secondary" onClick={askHost}>Try again</button></div></div>;
   if (host === undefined) return <div className="boot"><Loading /></div>;
   if (host && setupOpen) return <SetupPage runSync={sync.runNow} themeToggle={themeToggle} onDone={(status) => { if (status) sync.setStatus(status); setSetupOpen(false); goTo("plan"); }} />;
   const title = PAGE_TITLES[page];
@@ -169,7 +171,7 @@ function App() {
     const label = PAGE_LABELS[item];
     return <button key={item} className={page === item ? "active" : ""} aria-current={page === item ? "page" : undefined} onClick={() => { if (item === "review" && (page === "plan" || page === "flexible")) setReviewMonth(planMonth); setPage(item); }} title={label}><Icon page={item} /><span className="nav-label">{label}</span></button>;
   };
-  return <div className={`shell${host ? " desktop" : ""}${railCollapsed ? " rail-collapsed" : ""}`}>
+  return <div className={`shell${host ? " desktop" : ""}${railCollapsed ? " rail-collapsed" : ""}`} data-testid="saldo-dashboard">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">S</div><div className="nav-label"><strong>Saldo</strong><span>Personal finance</span></div></div>
       <nav>

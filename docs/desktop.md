@@ -527,6 +527,20 @@ that hangs is ended after 90 seconds. On Linux it needs a display (CI uses a
 virtual one; the script uses `xvfb-run` when there is none and it is
 installed). The temporary directory is removed after the process exits.
 
+The dashboard marks what it has rendered with one `data-testid` per screen,
+which a check can wait for to know the bundle mounted rather than only that
+`index.html` arrived:
+
+| Selector | Rendered when |
+| --- | --- |
+| `[data-testid="saldo-setup"]` | First-run setup is showing (no keys and a ledger that never held data, as in a smoke run); its **Save and sync** button is inside it |
+| `[data-testid="saldo-dashboard"]` | The dashboard shell, with the sidebar and the page title, is showing |
+| `[data-testid="saldo-start-failed"]` | The dashboard could not ask the backend for `/api/host` and shows "Saldo could not start" |
+
+Exactly one of them is present once the dashboard has asked the backend what
+to show (`/api/host`, and `/api/meta` when no keys are stored); before that the
+page shows only a loading indicator.
+
 `smoke:packaged` runs the same checks on the packaged app. It copies the
 unpacked app to a temporary directory first, so a package missing from the
 app cannot be found in the checkout's `node_modules` and pass for the wrong

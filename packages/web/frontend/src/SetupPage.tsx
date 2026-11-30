@@ -32,7 +32,7 @@ export function SetupPage({ runSync, onDone, themeToggle }: {
     setPhase("failed");
   };
 
-  return <div className="setup-screen">
+  return <div className="setup-screen" data-testid="saldo-setup">
     <header className="setup-header">
       <div className="brand"><div className="brand-mark">S</div><div><strong>Saldo</strong><span>Personal finance</span></div></div>
       {themeToggle}
