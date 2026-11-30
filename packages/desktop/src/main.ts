@@ -6,7 +6,7 @@ import { app, type BrowserWindow, Notification, net, powerMonitor, safeStorage, 
 import type { SyncStatus } from "@saldo/core/sync-service";
 import { createBackend } from "./backend-host.js";
 import { removeAfterExit } from "./cleanup.js";
-import { backendOrigin, externalUrl, onBackend } from "./guards.js";
+import { backendOrigin, externalUrl, localPage, pageToShow } from "./guards.js";
 import { HIDDEN_FLAG, loginArguments } from "./login-item.js";
 import { createPreferences, parsePreferences } from "./preferences.js";
 import type { MainMethods } from "./protocol.js";
@@ -70,6 +70,11 @@ function start() {
   let tray: ReturnType<typeof createTray> | undefined;
   let quitting = false;
   let shownOnce = false;
+  /** Settles once the window has left the page of a backend that was lost; a new backend's origin waits for it. */
+  let retiring: Promise<void> = Promise.resolve();
+  let loading: { target: BrowserWindow; url: string; done: Promise<void> } | undefined;
+  /** Smoke runs only: told when a backend is lost. */
+  const losses: Array<() => void> = [];
 
   const savePrefs = (patch: Parameters<typeof prefs.update>[0]) => {
     try { prefs.update(patch); } catch (error) { console.error("saldo: could not save preferences:", error); }
@@ -129,10 +134,17 @@ function start() {
     output: smoke ? { stderr: process.stderr } : { stdout: process.stdout, stderr: process.stderr },
     onStatus: (status) => { lastStatus = status; if (state.kind === "ready") state = { kind: "ready", status }; refreshTray(); },
     onCrash: (code) => {
-      if (smoke) return;
       console.error(`saldo: the background service stopped unexpectedly (code ${code})`);
+      const restart = !smoke && restarts.onCrash(Date.now()) === "restart";
+      // The page the lost backend served goes at once, before any replacement exists: left up, it could still send a
+      // settings save or a chat question, and the request filter is all that would stop it.
       origin = null;
-      if (restarts.onCrash(Date.now()) === "restart") void boot();
+      state = restart ? { kind: "starting" } : { kind: "stopped" };
+      refreshTray();
+      if (window && !window.isDestroyed()) retiring = load(window);
+      for (const notify of losses.splice(0)) notify();
+      if (smoke) return;
+      if (restart) void boot();
       else showError();
     },
   });
@@ -162,13 +174,27 @@ function start() {
     return window = created;
   }
 
-  /** Loads what the window should show now, unless it already does: the dashboard while the backend runs, the error
-   * page once it gave up, nothing while it starts. A window recreated after a page closed it comes back this way. */
+  /** Loads what `target` should show now; a load already on its way there is not started again. A window that cannot
+   * leave a page of a lost backend is destroyed instead, and comes back through showWindow if it was on screen. */
+  function load(target: BrowserWindow): Promise<void> {
+    const wanted = pageToShow(target.webContents.getURL(), { origin, stopped: state.kind === "stopped", errorPage });
+    if (!wanted) return Promise.resolve();
+    if (loading?.target === target && loading.url === wanted) return loading.done;
+    const done: Promise<void> = target.loadURL(wanted).catch((error) => {
+      console.error("saldo: the window did not load:", error);
+      if (origin || target.isDestroyed() || localPage(target.webContents.getURL(), errorPage)) return;
+      const visible = target.isVisible();
+      target.destroy();
+      if (visible && !quitting) showWindow();
+    }).finally(() => { if (loading?.done === done) loading = undefined; });
+    loading = { target, url: wanted, done };
+    return done;
+  }
+
+  /** The window, created when there is none (a page can close it), loading what it should show now. */
   function present(): BrowserWindow {
     const target = ensureWindow();
-    const loaded = target.webContents.getURL();
-    const wanted = origin ? (onBackend(loaded, origin) ? null : `${origin}/`) : state.kind === "stopped" && loaded.split(/[?#]/)[0] !== errorPage ? errorPage : null;
-    if (wanted) void target.loadURL(wanted).catch((error) => console.error("saldo: the window did not load:", error));
+    void load(target);
     return target;
   }
 
@@ -191,6 +217,9 @@ function start() {
   async function boot() {
     state = { kind: "starting" };
     refreshTray();
+    // The new backend may listen on the port the lost one had, so it starts only once no page of the lost one is left
+    // to use it; nothing else loads into the window meanwhile.
+    await retiring;
     try {
       const port = await backend.start();
       origin = backendOrigin(port);
@@ -235,7 +264,11 @@ function start() {
     if (smoke) {
       // The runner ends a check that hangs; this ends a run whose cleanup hangs as well.
       setTimeout(() => { console.log("FAIL deadline: the smoke run did not end"); app.exit(1); }, SMOKE_DEADLINE_MS + 20_000);
-      const code = await runSmoke({ backend, errorPage, trayIcons: trayIcons(), ledgerFile: path.join(env.SALDO_HOME ?? "", "finance.db"), preload: here("./preload.cjs"), setOrigin: (value) => { origin = value; } });
+      const code = await runSmoke({
+        backend, errorPage, trayIcons: trayIcons(), ledgerFile: path.join(env.SALDO_HOME ?? "", "finance.db"), preload: here("./preload.cjs"),
+        setOrigin: (value) => { origin = value; }, adopt: (target) => { window = target; },
+        backendLost: () => new Promise((resolve) => losses.push(resolve)), retired: () => retiring,
+      });
       await backend.stop().catch(() => {});
       stopped = true;
       app.exit(code);

@@ -14,14 +14,24 @@
   p { color: var(--muted); margin: 0 0 1.5rem; }
   button { font: inherit; padding: .55rem 1.4rem; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
   button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  /* error.html#restarting: main shows this while it starts the background service again, with no script. */
+  #restarting { display: none; }
+  #restarting:target { display: block; }
+  main:has(#restarting:target) #stopped { display: none; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Saldo stopped working</h1>
-  <p>Its background service closed unexpectedly. Your data is safe. Saldo stays in the tray while you decide.</p>
-  <!-- Submitting reloads this page with ?retry, which main turns into a restart; the page needs no script. -->
-  <form method="get"><button type="submit" name="retry" value="1" autofocus>Try again</button></form>
+  <section id="stopped">
+    <h1>Saldo stopped working</h1>
+    <p>Its background service closed unexpectedly. Your data is safe. Saldo stays in the tray while you decide.</p>
+    <!-- Submitting reloads this page with ?retry, which main turns into a restart; the page needs no script. -->
+    <form method="get"><button type="submit" name="retry" value="1" autofocus>Try again</button></form>
+  </section>
+  <section id="restarting">
+    <h1>Saldo is starting again</h1>
+    <p>Its background service closed unexpectedly and is starting again. Your data is safe. This page goes away on its own.</p>
+  </section>
 </main>
 </body>
 </html>

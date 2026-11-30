@@ -22,8 +22,14 @@ export const attachToken = (url: string, origin: string | null) => onBackend(url
 
 /** The window may navigate only within the backend, or to the local error page when the backend is down. */
 export function allowNavigation(url: string, origin: string | null, errorPage: string): boolean {
-  return onBackend(url, origin) || stripQuery(url) === errorPage;
+  return onBackend(url, origin) || localPage(url, errorPage);
 }
+
+/** The error page in its other state, saying the background service is starting again; it needs no backend. */
+export const restartingPage = (errorPage: string) => `${errorPage}#restarting`;
+
+/** True for the local error page, in any of its states (`#restarting`, `?retry`). */
+export const localPage = (url: string, errorPage: string) => stripQuery(url) === errorPage;
 
 const stripQuery = (url: string) => url.split(/[?#]/)[0];
 
@@ -32,6 +38,15 @@ const stripQuery = (url: string) => url.split(/[?#]/)[0];
  * from a page of a backend that is gone to its old port, where another program may be listening by now. */
 export function allowRequest(url: string, origin: string | null, errorPage: string): boolean {
   return allowNavigation(url, origin, errorPage) || /^(data|blob|devtools):/i.test(url);
+}
+
+/** What the window should show instead of `loaded`, or null when it already does: the dashboard while a backend runs,
+ * the error page once main gave up on it, and while one starts, the restarting page in place of anything a backend
+ * served (a new, empty window shows nothing until the backend is ready). */
+export function pageToShow(loaded: string, now: { origin: string | null; stopped: boolean; errorPage: string }): string | null {
+  if (now.origin) return onBackend(loaded, now.origin) ? null : `${now.origin}/`;
+  if (now.stopped) return loaded === now.errorPage ? null : now.errorPage;
+  return !loaded || localPage(loaded, now.errorPage) ? null : restartingPage(now.errorPage);
 }
 
 /** The error page's "Try again" button submits the page to itself with `?retry`. */

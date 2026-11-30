@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { allowNavigation, allowRequest, attachToken, backendOrigin, externalUrl, isRetryRequest, onBackend } from "../src/guards.js";
+import { allowNavigation, allowRequest, attachToken, backendOrigin, externalUrl, isRetryRequest, onBackend, pageToShow } from "../src/guards.js";
 import { loginArguments } from "../src/login-item.js";
 
 const origin = backendOrigin(51234);
@@ -48,6 +48,24 @@ describe("request filter", () => {
       "http://user:pass@127.0.0.1:51234/api/health", "https://api.openai.com/v1/responses", "https://fonts.example.com/font.woff2", "file:///etc/passwd",
       "file:///opt/saldo/resources/app/assets/other.html", "javascript:alert(1)", "not a url",
     ]) assert.equal(allowRequest(url, origin, errorPage), false, url);
+  });
+});
+
+describe("what the window shows", () => {
+  const oldOrigin = backendOrigin(51200);
+  const restarting = `${errorPage}#restarting`;
+
+  it("replaces a page of a lost backend with the restarting page at once, while the next one starts", () => {
+    for (const loaded of [`${origin}/#plan`, `${oldOrigin}/#settings`, "chrome-error://chromewebdata/"]) assert.equal(pageToShow(loaded, { origin: null, stopped: false, errorPage }), restarting, loaded);
+    for (const loaded of ["", errorPage, restarting]) assert.equal(pageToShow(loaded, { origin: null, stopped: false, errorPage }), null, loaded);
+  });
+
+  it("shows the error page once main gives up, and the dashboard of the running backend only", () => {
+    for (const loaded of [`${origin}/#plan`, restarting, ""]) assert.equal(pageToShow(loaded, { origin: null, stopped: true, errorPage }), errorPage, loaded);
+    assert.equal(pageToShow(errorPage, { origin: null, stopped: true, errorPage }), null);
+    assert.equal(pageToShow(`${oldOrigin}/#plan`, { origin, stopped: false, errorPage }), `${origin}/`);
+    assert.equal(pageToShow(restarting, { origin, stopped: false, errorPage }), `${origin}/`);
+    assert.equal(pageToShow(`${origin}/#activity`, { origin, stopped: false, errorPage }), null);
   });
 });
 
