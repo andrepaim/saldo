@@ -1,0 +1,24 @@
+/** The ChatGPT connection as the app shows it: `busy` while a sign-in is in progress, `label` naming the signed-in
+ * account, the models the plan offers and the selected one's id, and `message`, a short note for the user. */
+export type AssistantAccount = { connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null };
+
+/** What one turn streams: answer text as it arrives, the read tools the model calls, and a final `done` or `error`. */
+export type TurnEvent =
+  | { type: "text"; delta: string }
+  | { type: "tool"; name: string; status: "started" | "done" | "failed" }
+  | { type: "done" }
+  | { type: "error"; code: "not_connected" | "quota" | "entitlement" | "unavailable" | "cancelled" | "rejected" | "internal"; message: string };
+
+/** One earlier message of the conversation, resent with every turn. */
+export type ChatMessage = { role: "user" | "assistant"; text: string };
+
+/** The chat engine a host offers: the user's own ChatGPT plan answering with Saldo's read tools. */
+export interface AssistantService {
+  account(): Promise<AssistantAccount>;
+  connect(): Promise<AssistantAccount>;      // opens the browser; state changes are polled through account()
+  cancelConnect(): Promise<AssistantAccount>;
+  disconnect(): Promise<AssistantAccount>;
+  selectModel(id: string): Promise<AssistantAccount>;
+  /** One user turn. History is resent by the caller; nothing is stored upstream. */
+  turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal }): AsyncIterable<TurnEvent>;
+}

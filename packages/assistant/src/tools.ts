@@ -1,0 +1,101 @@
+/**
+ * Saldo's read capabilities as model tools. The bridge offers only `access === "read"`, validates the model's
+ * arguments with the capability's own schema, runs the handler with redaction on whatever the host asked for,
+ * sanitizes and redacts the result as `saldo mcp` does, and caps what goes back into the request.
+ */
+import { z } from "zod";
+import type { SqliteDatabase } from "@saldo/core/database";
+import { SaldoError } from "@saldo/core/errors";
+import { createOutputRedactor, readRedactionNamesAt } from "@saldo/core/ledger-redaction";
+import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
+import { sanitizeToolValue } from "@saldo/core/mcp/server";
+import { type FunctionCall, type FunctionToolSpec, TOOL_NAMESPACE } from "./chatgpt/protocol.js";
+
+/** Characters of one serialised result; beyond it the text is cut with a marker the model can read. */
+export const MAX_TOOL_RESULT_CHARS = 24_000;
+
+export interface ToolResult { ok: boolean; output: string }
+
+export interface ToolBridge {
+  tools: FunctionToolSpec[];
+  /** The capability name a call refers to, or null when it names no offered tool. */
+  resolve(call: Pick<FunctionCall, "name" | "namespace">): string | null;
+  run(call: FunctionCall): Promise<ToolResult>;
+}
+
+/** The same conversion the MCP SDK applies to these schemas, minus the `$schema` marker. */
+export function toolParameters(schema: z.ZodObject): Record<string, unknown> {
+  const { $schema: _ignored, ...parameters } = z.toJSONSchema(schema, { target: "draft-2020-12", io: "input" }) as Record<string, unknown>;
+  return { type: "object", ...parameters };
+}
+
+/** The host's context for one call, with redaction forced on and the database opened at most once and closed after,
+ * as the MCP server does around each tool call. */
+export async function withLedger<T>(context: () => CapabilityContext, run: (context: CapabilityContext, opened: () => SqliteDatabase | undefined) => T | Promise<T>): Promise<T> {
+  const base = context();
+  let db: SqliteDatabase | undefined;
+  try {
+    return await run({ ...base, redact: true, db: () => db ??= base.db() }, () => db);
+  } finally {
+    if (db?.open) db.close();
+  }
+}
+
+export function truncate(text: string, max = MAX_TOOL_RESULT_CHARS): string {
+  if (text.length <= max) return text;
+  let cut = max;
+  const code = text.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut--;
+  return `${text.slice(0, cut)}\n[TRUNCATED: the result has ${text.length} characters and only the first ${cut} are shown. Ask again with a narrower period, a filter or a smaller limit.]`;
+}
+
+const failure = (code: string, message: string) => ({ error: { code, message } });
+const issues = (error: z.ZodError) => error.issues.slice(0, 10).map((issue) => `${issue.path.join(".") || "arguments"}: ${issue.message}`).join("; ");
+
+export function createToolBridge(capabilities: Capability[], context: () => CapabilityContext, options: { maxResultChars?: number } = {}): ToolBridge {
+  const offered = new Map(capabilities.filter((capability) => capability.access === "read").map((capability) => [capability.name, capability]));
+  const tools = [...offered.values()].map((capability) => ({ name: capability.name, description: `${capability.title}. ${capability.description}`, parameters: toolParameters(capability.input) }));
+  const resolve = (call: Pick<FunctionCall, "name" | "namespace">) => {
+    if (call.namespace && call.namespace !== TOOL_NAMESPACE) return null;
+    // The name may come back qualified with the namespace.
+    const name = call.name.replace(new RegExp(`^${TOOL_NAMESPACE}(?:\\.|__)`), "");
+    return offered.has(name) ? name : null;
+  };
+
+  async function run(call: FunctionCall): Promise<ToolResult> {
+    const name = resolve(call), capability = name ? offered.get(name) : undefined;
+    return withLedger(context, async (ledger, opened): Promise<ToolResult> => {
+      // Names come from the ledger after the call, so whatever the handler read is covered.
+      const finish = (value: unknown, ok: boolean): ToolResult => {
+        let body: unknown;
+        try { body = createOutputRedactor(readRedactionNamesAt(ledger.databasePath, opened())).value(sanitizeToolValue(value)); } catch {
+          return { ok: false, output: JSON.stringify(failure("UNEXPECTED_ERROR", "The tool failed, and its result could not be redacted.")) };
+        }
+        return { ok, output: truncate(JSON.stringify(body) ?? "null", options.maxResultChars) };
+      };
+      if (!capability) return finish(failure("NOT_FOUND", `There is no tool named ${call.name}. Use one of the tools offered.`), false);
+      let args: unknown;
+      try { args = call.arguments.trim() ? JSON.parse(call.arguments) : {}; } catch { return finish(failure("VALIDATION_ERROR", "The arguments are not valid JSON."), false); }
+      const parsed = capability.input.safeParse(args);
+      if (!parsed.success) return finish(failure("VALIDATION_ERROR", `Invalid arguments. ${issues(parsed.error)}`), false);
+      try {
+        return finish(await capability.handler(parsed.data as never, ledger), true);
+      } catch (error) {
+        // A Saldo error is meant for the caller; anything else may carry internals, so it is not echoed.
+        return finish(error instanceof SaldoError ? failure(error.code, error.message) : failure("UNEXPECTED_ERROR", "The tool failed."), false);
+      }
+    }).catch(() => ({ ok: false, output: JSON.stringify(failure("UNEXPECTED_ERROR", "The ledger could not be opened for this tool.")) }));
+  }
+
+  return { tools, resolve, run };
+}
+
+/** The ledger's main currency (the one most accounts use), for the standing instructions. */
+export async function ledgerCurrency(context: () => CapabilityContext): Promise<string | null> {
+  try {
+    return await withLedger(context, (ledger) => {
+      const row = ledger.db().prepare("SELECT currency_code FROM accounts WHERE currency_code IS NOT NULL AND currency_code <> '' GROUP BY currency_code ORDER BY COUNT(*) DESC, currency_code LIMIT 1").get() as { currency_code?: string } | undefined;
+      return row?.currency_code && /^[A-Z]{3}$/.test(row.currency_code) ? row.currency_code : null;
+    });
+  } catch { return null; }
+}

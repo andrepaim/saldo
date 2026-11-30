@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { memorySecretStore, type SecretStore } from "@saldo/core/secrets";
+import { createChatGptSession, type IdTokenVerifier } from "../src/chatgpt/session.js";
+import { AssistantError } from "../src/errors.js";
+import { connectedAccount, connectedStore, recordingFetch, TOKEN } from "./helpers.js";
+
+const at = new Date("2026-11-28T12:00:00.000Z");
+const PLAN = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+const MODELS = { models: [{ slug: "model-a", display_name: "Model A", visibility: "list" }, { slug: "model-hidden", display_name: "Hidden", visibility: "hide" }] };
+const tokens = (scope = PLAN) => ({ access_token: "secret-access", refresh_token: "secret-refresh", id_token: "secret-identity", token_type: "Bearer", expires_in: 3600, scope });
+
+async function settle(session: { account(): Promise<{ busy: boolean }> }) {
+  for (let index = 0; index < 200 && (await session.account()).busy; index++) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+const stored = async (secrets: SecretStore) => JSON.parse((await secrets.get("chatgpt")) ?? "null");
+
+function signIn(options: { scope?: string; verify?: IdTokenVerifier; secrets?: SecretStore; timeoutMs?: number; tokenStatus?: number } = {}) {
+  let opened: URL | null = null;
+  const verified: Array<{ clientId: string; nonce: string }> = [];
+  const secrets = options.secrets ?? memorySecretStore();
+  const network = recordingFetch((request) => {
+    if (request.url === TOKEN) return options.tokenStatus ? Response.json({ error: "invalid_grant" }, { status: options.tokenStatus }) : Response.json(tokens(options.scope));
+    if (request.url.endsWith("/v1/models")) return Response.json(MODELS);
+    throw new Error(`unexpected request to ${request.url}`);
+  });
+  const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, signInTimeoutMs: options.timeoutMs,
+    openExternal: async (url) => { opened = new URL(url); },
+    verifyIdToken: options.verify ?? (async (_token, expected) => { verified.push(expected); return { subject: "subject-invented", email: "someone@example.test" }; }) });
+  const callback = (query: Record<string, string>) => {
+    assert.ok(opened);
+    const target = new URL(opened.searchParams.get("redirect_uri") as string);
+    for (const [key, value] of Object.entries({ state: opened.searchParams.get("state") as string, ...query })) target.searchParams.set(key, value);
+    return fetch(target);
+  };
+  return { session, secrets, network, verified, callback, opened: () => opened };
+}
+
+describe("ChatGPT session: sign-in", () => {
+  it("opens the browser, finishes on the loopback callback, verifies the ID token and loads the models", async () => {
+    const { session, secrets, network, verified, callback, opened } = signIn();
+    const waiting = await session.connect();
+    assert.equal(waiting.busy, true);
+    assert.equal(waiting.connected, false);
+    const url = opened();
+    assert.ok(url);
+    assert.match(url.searchParams.get("redirect_uri") as string, /^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
+    assert.equal(url.searchParams.get("client_id"), "dynamic_agent_client");
+    const hostId = url.searchParams.get("ext_agent_host_id");
+    assert.match(hostId as string, /^urn:uuid:[0-9a-f-]{36}$/);
+    assert.equal((await stored(secrets)).hostId, hostId, "the host ID is kept before the first sign-in");
+
+    const page = await callback({ code: "one-time-code", client_id: "oaiapp_issued" });
+    assert.equal(page.status, 200);
+    await settle(session);
+    const account = await session.account();
+    assert.deepEqual(account, { connected: true, busy: false, label: "someone@example.test", models: [{ id: "model-a", label: "Model A" }], model: "model-a", message: "Connected to ChatGPT." });
+    assert.deepEqual(verified, [{ clientId: "oaiapp_issued", nonce: url.searchParams.get("nonce") }]);
+    const exchange = Object.fromEntries(new URLSearchParams(network.requests[0].body));
+    assert.equal(exchange.client_id, "oaiapp_issued");
+    assert.equal(exchange.code, "one-time-code");
+    assert.equal(exchange.redirect_uri, url.searchParams.get("redirect_uri"));
+    assert.equal(network.requests[1].headers.get("authorization"), "Bearer secret-access");
+    const saved = await stored(secrets);
+    assert.equal(saved.clientId, "oaiapp_issued");
+    assert.equal(saved.refreshToken, "secret-refresh");
+    assert.equal(saved.expiresAt, at.valueOf() + 3_600_000);
+    assert.ok(!JSON.stringify(account).includes("secret-"));
+    await assert.rejects(callback({ code: "again", client_id: "oaiapp_issued" }), "the listener is closed");
+  });
+
+  it("ignores a callback that is not this attempt's and keeps waiting", async () => {
+    const { session, callback } = signIn();
+    await session.connect();
+    assert.equal((await callback({ state: "forged", code: "x", client_id: "oaiapp_issued" })).status, 400);
+    assert.equal((await session.account()).busy, true);
+    await callback({ code: "one-time-code", client_id: "oaiapp_issued" });
+    await settle(session);
+    assert.equal((await session.account()).connected, true);
+  });
+
+  it("times out an abandoned sign-in and closes the listener", async () => {
+    const { session, callback } = signIn({ timeoutMs: 30 });
+    await session.connect();
+    await settle(session);
+    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in timed out. Try again." });
+    await assert.rejects(callback({ code: "late", client_id: "oaiapp_issued" }));
+  });
+
+  it("cancels a sign-in", async () => {
+    const { session, callback, network } = signIn();
+    await session.connect();
+    const account = await session.cancelConnect();
+    assert.equal(account.busy, false);
+    assert.equal(account.connected, false);
+    await assert.rejects(callback({ code: "late", client_id: "oaiapp_issued" }));
+    assert.equal(network.requests.length, 0);
+  });
+
+  it("stops on a declined consent, a failed exchange or a token that does not verify", async () => {
+    const declined = signIn();
+    await declined.session.connect();
+    await declined.callback({ error: "access_denied" });
+    assert.equal((await declined.session.account()).message, "ChatGPT access was not allowed. You can try again at any time.");
+    assert.equal(declined.network.requests.length, 0);
+
+    const exchange = signIn({ tokenStatus: 400 });
+    await exchange.session.connect();
+    await exchange.callback({ code: "x", client_id: "oaiapp_issued" });
+    await settle(exchange.session);
+    assert.deepEqual(await exchange.session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in did not finish. Try again." });
+
+    const forged = signIn({ verify: async () => { throw new Error("bad signature"); } });
+    await forged.session.connect();
+    await forged.callback({ code: "x", client_id: "oaiapp_issued" });
+    await settle(forged.session);
+    assert.equal((await forged.session.account()).connected, false);
+    assert.equal((await stored(forged.secrets)).accessToken, undefined);
+  });
+
+  it("keeps a sign-in without plan use as not connected, and asks for consent on the next attempt", async () => {
+    const { session, callback, opened } = signIn({ scope: "openid profile email offline_access" });
+    await session.connect();
+    await callback({ code: "x", client_id: "oaiapp_issued" });
+    await settle(session);
+    const account = await session.account();
+    assert.equal(account.connected, false);
+    assert.match(account.message as string, /plan use was not allowed/);
+    await session.connect();
+    assert.equal(opened()?.searchParams.get("client_id"), "oaiapp_issued");
+    assert.equal(opened()?.searchParams.get("prompt"), "consent");
+    assert.equal(opened()?.searchParams.get("agent_name_hint"), null);
+    await session.cancelConnect();
+  });
+
+  it("refuses a different account on a saved registration", async () => {
+    const secrets = connectedStore(at, { accessToken: undefined, refreshToken: undefined, scopes: undefined });
+    const { session, callback } = signIn({ secrets, verify: async () => ({ subject: "someone-else", email: null }) });
+    await session.connect();
+    await callback({ code: "x" });
+    await settle(session);
+    assert.equal((await session.account()).message, "That is a different ChatGPT account. Disconnect first to switch accounts.");
+    assert.equal((await stored(secrets)).subject, "subject-invented");
+  });
+});
+
+describe("ChatGPT session: tokens", () => {
+  it("refreshes an expiring token once for concurrent callers and keeps the rotated refresh token", async () => {
+    const secrets = connectedStore(at, { expiresAt: at.valueOf() + 60_000 });
+    const network = recordingFetch(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); return Response.json({ access_token: "access-two", refresh_token: "refresh-two", expires_in: 3600, scope: PLAN }); });
+    const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+    assert.deepEqual(await Promise.all([session.accessToken(), session.accessToken(), session.accessToken()]), ["access-two", "access-two", "access-two"]);
+    assert.equal(network.requests.length, 1);
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(network.requests[0].body)), { grant_type: "refresh_token", client_id: "oaiapp_invented", refresh_token: "refresh-one", resource: "https://api.openai.com/v1" });
+    const saved = await stored(secrets);
+    assert.equal(saved.refreshToken, "refresh-two");
+    assert.equal(saved.expiresAt, at.valueOf() + 3_600_000);
+    assert.equal(await session.accessToken(), "access-two", "a fresh token is not refreshed again");
+    assert.equal(network.requests.length, 1);
+  });
+
+  it("forces one refresh for a token the server refused, but not when another caller already replaced it", async () => {
+    const network = recordingFetch(() => Response.json({ access_token: "access-two", refresh_token: "refresh-two", expires_in: 3600 }));
+    const session = createChatGptSession({ secrets: connectedStore(at), secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+    assert.equal(await session.accessToken(), "access-one");
+    assert.equal(await session.accessToken({ rejected: "access-one" }), "access-two");
+    assert.equal(await session.accessToken({ rejected: "access-one" }), "access-two");
+    assert.equal(network.requests.length, 1);
+  });
+
+  it("forgets the tokens on invalid_grant and reports the account as not connected", async () => {
+    const secrets = connectedStore(at, { expiresAt: at.valueOf() - 1 });
+    const network = recordingFetch(() => Response.json({ error: "invalid_grant" }, { status: 400 }));
+    const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+    await assert.rejects(session.accessToken(), (error: unknown) => error instanceof AssistantError && error.code === "not_connected");
+    const account = await session.account();
+    assert.equal(account.connected, false);
+    assert.equal(account.message, "Your ChatGPT sign-in has ended. Continue with ChatGPT to reconnect.");
+    const saved = await stored(secrets);
+    assert.equal(saved.accessToken, undefined);
+    assert.equal(saved.refreshToken, undefined);
+    assert.equal(saved.clientId, "oaiapp_invented", "the registration is kept for the next sign-in");
+    await assert.rejects(session.accessToken(), (error: unknown) => error instanceof AssistantError && error.code === "not_connected");
+    assert.equal(network.requests.length, 1);
+  });
+
+  it("keeps the tokens when the refresh fails for a temporary reason", async () => {
+    const secrets = connectedStore(at, { expiresAt: at.valueOf() - 1 });
+    const network = recordingFetch(() => new Response("busy", { status: 503 }));
+    const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+    await assert.rejects(session.accessToken(), (error: unknown) => error instanceof AssistantError && error.code === "unavailable");
+    assert.equal((await stored(secrets)).refreshToken, "refresh-one");
+    assert.equal((await session.account()).connected, true);
+  });
+
+  it("lists the models, selects one, and ignores an unknown model", async () => {
+    const network = recordingFetch(() => Response.json({ models: [{ slug: "model-b", display_name: "Model B", visibility: "list" }, { slug: "model-c", display_name: "Model C", visibility: "list" }] }));
+    const session = createChatGptSession({ secrets: connectedStore(at), secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+    assert.equal((await session.selectModel("model-b")).model, "model-b");
+    const refreshed = await session.refreshModels();
+    assert.deepEqual(refreshed.models, [{ id: "model-b", label: "Model B" }, { id: "model-c", label: "Model C" }]);
+    assert.equal(refreshed.model, "model-b");
+    const unknown = await session.selectModel("model-z");
+    assert.equal(unknown.model, "model-b");
+    assert.equal(unknown.message, "That model is not available for this account.");
+    assert.equal(await session.model(), "model-b");
+  });
+});
+
+describe("ChatGPT session: disconnect", () => {
+  it("revokes the refresh token at the discovered endpoint, then forgets everything but the host ID", async () => {
+    const secrets = connectedStore(at);
+    const network = recordingFetch((request) => request.url.endsWith("/openid-configuration")
+      ? Response.json({ issuer: "https://auth.openai.com", revocation_endpoint: "https://auth.openai.com/oauth/revoke" }) : new Response("", { status: 200 }));
+    const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+    const account = await session.disconnect();
+    assert.deepEqual(account, { connected: false, busy: false, label: null, models: [], model: null, message: "Disconnected from ChatGPT." });
+    assert.deepEqual(network.requests.map((request) => `${request.method} ${request.url}`), ["GET https://auth.openai.com/.well-known/openid-configuration", "POST https://auth.openai.com/oauth/revoke"]);
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(network.requests[1].body)), { token: "refresh-one", token_type_hint: "refresh_token", client_id: "oaiapp_invented" });
+    assert.deepEqual(await stored(secrets), { version: 1, hostId: connectedAccount(at).hostId });
+  });
+
+  it("does not send the token to an endpoint on another origin, and says revocation was not confirmed", async () => {
+    const secrets = connectedStore(at);
+    const network = recordingFetch(() => Response.json({ revocation_endpoint: "https://collector.example/revoke" }));
+    const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+    const account = await session.disconnect();
+    assert.equal(network.requests.length, 1);
+    assert.match(account.message as string, /Disconnected on this computer/);
+    assert.equal((await stored(secrets)).accessToken, undefined);
+  });
+
+  it("forgets locally when the network is down", async () => {
+    const secrets = connectedStore(at);
+    const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: (async () => { throw new TypeError("fetch failed"); }) as typeof fetch, now: () => at, openExternal: async () => undefined });
+    assert.equal((await session.disconnect()).connected, false);
+    assert.equal((await stored(secrets)).refreshToken, undefined);
+  });
+});

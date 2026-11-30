@@ -1,0 +1,311 @@
+/**
+ * The ChatGPT plan channel as pure functions: the sign-in URL and callback, the OAuth form bodies, the Responses
+ * request body and the parser of its event stream. Nothing here does I/O or reads the clock, so every wire shape is
+ * tested against fixtures in one place (developers.openai.com/siwc and the Responses API guides).
+ */
+import { createHash } from "node:crypto";
+import type { AssistantErrorCode } from "../errors.js";
+
+export const AUTH_ORIGIN = "https://auth.openai.com";
+export const AUTHORIZE_URL = `${AUTH_ORIGIN}/api/accounts/authorize`;
+export const TOKEN_URL = `${AUTH_ORIGIN}/api/accounts/oauth/token`;
+export const DISCOVERY_URL = `${AUTH_ORIGIN}/.well-known/openid-configuration`;
+export const JWKS_URL = `${AUTH_ORIGIN}/.well-known/jwks.json`;
+export const API_RESOURCE = "https://api.openai.com/v1";
+export const RESPONSES_URL = `${API_RESOURCE}/responses`;
+export const MODELS_URL = `${API_RESOURCE}/models`;
+/** The first-registration entry point; never the client ID that is saved or used for a token exchange. */
+export const DYNAMIC_CLIENT = "dynamic_agent_client";
+/** Without this scope the sign-in is valid but may not spend the user's plan. */
+export const PLAN_SCOPE = "chatgpt.tokens.use.direct";
+export const SCOPES = ["openid", "profile", "email", "offline_access", "resource.invoke", PLAN_SCOPE];
+export const AGENT_NAME = "Saldo";
+export const CALLBACK_PATH = "/auth/callback";
+
+// ---------------------------------------------------------------------------
+// Sign-in
+// ---------------------------------------------------------------------------
+
+/** One authorization attempt: fresh random values, the exact loopback redirect, and the issued client ID when the
+ * account registered before. */
+export interface SignInAttempt { state: string; nonce: string; verifier: string; redirectUri: string; clientId: string | null; consent?: boolean }
+
+export const codeChallenge = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
+export const loopbackRedirect = (port: number) => `http://127.0.0.1:${port}${CALLBACK_PATH}`;
+
+/** The URL the browser opens. A first sign-in registers a new client and names it; a later one reuses the issued ID. */
+export function authorizationUrl(attempt: SignInAttempt, hostId: string): string {
+  const url = new URL(AUTHORIZE_URL);
+  const params: Record<string, string> = {
+    client_id: attempt.clientId ?? DYNAMIC_CLIENT, ext_agent_host_id: hostId, response_type: "code", redirect_uri: attempt.redirectUri,
+    scope: SCOPES.join(" "), resource: API_RESOURCE, state: attempt.state, nonce: attempt.nonce,
+    code_challenge_method: "S256", code_challenge: codeChallenge(attempt.verifier),
+  };
+  if (!attempt.clientId) params.agent_name_hint = AGENT_NAME;
+  // Asking for plan use again after it was declined; OAuth's prompt, not the Responses field of that name.
+  if (attempt.clientId && attempt.consent) params.prompt = "consent";
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return url.href;
+}
+
+export type CallbackResult =
+  /** Not this attempt's callback (wrong path, state or shape): answer 400 and keep waiting. */
+  | { kind: "invalid" }
+  | { kind: "declined" }
+  | { kind: "failed" }
+  | { kind: "code"; code: string; clientId: string; scopes: string[] | null };
+
+/** Validate the loopback callback against its attempt. */
+export function parseCallback(attempt: SignInAttempt, href: string): CallbackResult {
+  let url: URL;
+  try { url = new URL(href); } catch { return { kind: "invalid" }; }
+  const expected = new URL(attempt.redirectUri), params = url.searchParams;
+  if (url.origin !== expected.origin || url.pathname !== expected.pathname || url.username || url.password || url.hash) return { kind: "invalid" };
+  // A repeated parameter could smuggle a second value past the check.
+  if ([...params.keys()].length !== new Set(params.keys()).size || params.get("state") !== attempt.state) return { kind: "invalid" };
+  if (params.has("error")) return { kind: params.get("error") === "access_denied" ? "declined" : "failed" };
+  const code = params.get("code"), returned = params.get("client_id");
+  // A new registration must return its issued ID; a returning one may omit it but must not change it.
+  const clientId = attempt.clientId ? (returned ?? attempt.clientId) : returned;
+  if (!code || !clientId || clientId === DYNAMIC_CLIENT || (attempt.clientId && clientId !== attempt.clientId)) return { kind: "failed" };
+  const scope = params.get("scope");
+  return { kind: "code", code, clientId, scopes: scope ? scope.split(/[ +]/).filter(Boolean) : null };
+}
+
+export const tokenExchangeForm = (input: { clientId: string; code: string; verifier: string; redirectUri: string }) => new URLSearchParams({
+  grant_type: "authorization_code", client_id: input.clientId, code: input.code, code_verifier: input.verifier, redirect_uri: input.redirectUri, resource: API_RESOURCE,
+});
+
+/** No scope, so the grant keeps what was approved. */
+export const refreshForm = (input: { clientId: string; refreshToken: string }) => new URLSearchParams({
+  grant_type: "refresh_token", client_id: input.clientId, refresh_token: input.refreshToken, resource: API_RESOURCE,
+});
+
+export const revocationForm = (input: { clientId: string; refreshToken: string }) => new URLSearchParams({
+  token: input.refreshToken, token_type_hint: "refresh_token", client_id: input.clientId,
+});
+
+export interface TokenSet { accessToken: string; refreshToken: string | null; idToken: string | null; expiresInSeconds: number; scopes: string[] | null }
+
+const text = (value: unknown) => typeof value === "string" && value !== "" ? value : null;
+const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+export function parseTokenResponse(json: unknown): TokenSet {
+  const body = record(json), accessToken = text(body.access_token);
+  if (!accessToken) throw new Error("The token response holds no access token.");
+  const expires = Number(body.expires_in), scope = text(body.scope);
+  return { accessToken, refreshToken: text(body.refresh_token), idToken: text(body.id_token),
+    expiresInSeconds: Number.isFinite(expires) && expires > 0 ? expires : 3600, scopes: scope ? scope.split(" ").filter(Boolean) : null };
+}
+
+/** A safe-to-log machine code: letters, digits, dot, dash and underscore only. */
+export const cleanCode = (value: unknown) => { const code = typeof value === "string" ? value.replace(/[^\w.-]/g, "").slice(0, 100) : ""; return code || null; };
+
+/** The OAuth error code of a failed token request: `{error: "invalid_grant"}` or `{error: {code}}`. */
+export function oauthErrorCode(json: unknown): string | null {
+  const error = record(json).error;
+  return cleanCode(typeof error === "string" ? error : record(error).code);
+}
+
+/** Refresh errors after which the stored tokens can never work again. */
+export const TERMINAL_REFRESH_ERRORS = new Set(["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]);
+
+/** The discovery document's revocation endpoint, only when it is on the sign-in origin. */
+export function revocationEndpoint(discovery: unknown): string | null {
+  try {
+    const url = new URL(String(record(discovery).revocation_endpoint));
+    return url.origin === AUTH_ORIGIN ? url.href : null;
+  } catch { return null; }
+}
+
+/** The models the account may pick, in the server's order, under their display names. */
+export function parseModels(json: unknown): Array<{ id: string; label: string }> {
+  const list = record(json).models, seen = new Set<string>(), models: Array<{ id: string; label: string }> = [];
+  for (const entry of Array.isArray(list) ? list.map(record) : []) {
+    const id = text(entry.slug);
+    if (!id || entry.visibility !== "list" || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ id, label: text(entry.display_name)?.trim() || id });
+  }
+  return models;
+}
+
+// ---------------------------------------------------------------------------
+// Responses request
+// ---------------------------------------------------------------------------
+
+export type InputItem = Record<string, unknown>;
+/** An item of a response's `output`, as the server sent it. */
+export type OutputItem = Record<string, unknown> & { type: string };
+export interface FunctionToolSpec { name: string; description: string; parameters: Record<string, unknown> }
+export interface FunctionCall { callId: string; name: string; namespace: string | null; arguments: string }
+
+export const TOOL_NAMESPACE = "saldo";
+const NAMESPACE_DESCRIPTION = "Read-only tools over the user's own Saldo ledger: balances, transactions, categories, cards, plans and a sanitized SQL query.";
+
+/** The route takes function tools either grouped in a namespace in `tools` or in an `additional_tools` input item;
+ * the docs show an example of each. `TOOL_PLACEMENT` picks one. */
+export type ToolPlacement = "namespace" | "additional_tools";
+export const TOOL_PLACEMENT: ToolPlacement = "namespace";
+
+/** How a response's output is echoed back after its function calls when nothing is stored upstream:
+ * - `output`: every output item as returned (reasoning with its `encrypted_content`, assistant messages with their
+ *   `phase`, the calls), which is what the stateless guides do;
+ * - `output+include`: the same, and the request also asks for `reasoning.encrypted_content` explicitly;
+ * - `calls`: only plain `function_call` items, as in the function-calling guide's manual history. */
+export type ReplayMode = "output" | "output+include" | "calls";
+export const REPLAY_MODES: readonly ReplayMode[] = ["output", "output+include", "calls"];
+export const REPLAY_MODE: ReplayMode = "output";
+
+/** Strict mode would require every property, and the capabilities have optional ones. */
+const functionTool = (tool: FunctionToolSpec) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: false });
+
+/** Where the tools go: the request's `tools`, or an item at the head of `input`. */
+export function toolPayload(tools: FunctionToolSpec[], placement: ToolPlacement): { tools: unknown[] | null; prefix: InputItem[] } {
+  if (!tools.length) return { tools: null, prefix: [] };
+  if (placement === "additional_tools") return { tools: null, prefix: [{ type: "additional_tools", role: "developer", tools: tools.map(functionTool) }] };
+  return { tools: [{ type: "namespace", name: TOOL_NAMESPACE, description: NAMESPACE_DESCRIPTION, tools: tools.map(functionTool) }], prefix: [] };
+}
+
+export const userMessage = (content: string): InputItem => ({ role: "user", content });
+export const assistantMessage = (content: string): InputItem => ({ role: "assistant", content });
+/** System items are refused on this route; developer messages and `instructions` are the documented ways. */
+export const developerMessage = (content: string): InputItem => ({ role: "developer", content });
+export const functionCallOutput = (callId: string, output: string): InputItem => ({ type: "function_call_output", call_id: callId, output });
+
+/** The body of every request. Only fields the plan channel accepts: no sampling or token limits, no metadata,
+ * no stored state; the history is resent in `input`. */
+export function responsesRequest(options: { model: string; instructions: string; input: InputItem[]; tools: FunctionToolSpec[]; placement?: ToolPlacement; replay?: ReplayMode }) {
+  const { tools, prefix } = toolPayload(options.tools, options.placement ?? TOOL_PLACEMENT);
+  return {
+    model: options.model, instructions: options.instructions, input: [...prefix, ...options.input],
+    ...(tools ? { tools } : {}),
+    ...(options.replay === "output+include" ? { include: ["reasoning.encrypted_content"] } : {}),
+    store: false, stream: true,
+  };
+}
+
+/** The input items that carry one response's output forward, before the outputs of its calls. */
+export function replayItems(output: OutputItem[], mode: ReplayMode): InputItem[] {
+  if (mode !== "calls") return output.map((item) => ({ ...item }));
+  return output.filter((item) => item.type === "function_call").map((item) => ({
+    type: "function_call", call_id: item.call_id, name: item.name, arguments: item.arguments, ...(item.namespace ? { namespace: item.namespace } : {}),
+  }));
+}
+
+export function functionCall(item: OutputItem): FunctionCall | null {
+  const callId = text(item.call_id), name = text(item.name);
+  if (item.type !== "function_call" || !callId || !name) return null;
+  return { callId, name, namespace: text(item.namespace), arguments: typeof item.arguments === "string" ? item.arguments : "" };
+}
+
+// ---------------------------------------------------------------------------
+// Event stream
+// ---------------------------------------------------------------------------
+
+export type StreamEvent =
+  | { type: "text"; delta: string }
+  /** A finished output item that is not a function call (reasoning, an assistant message). */
+  | { type: "item"; item: OutputItem }
+  | { type: "call"; call: FunctionCall; item: OutputItem }
+  | { type: "completed"; output: OutputItem[] }
+  | { type: "failed"; code: string | null }
+  | { type: "incomplete"; reason: string | null }
+  /** The stream closed before any terminal event. */
+  | { type: "interrupted" };
+
+const MAX_FRAME = 4 * 1024 * 1024;
+
+function frameEvent(frame: string): StreamEvent | null {
+  const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+  if (!data || data === "[DONE]") return null;
+  let event: Record<string, unknown>;
+  try { event = record(JSON.parse(data)); } catch { return { type: "failed", code: "malformed_stream" }; }
+  const response = record(event.response);
+  switch (event.type) {
+    case "response.output_text.delta": return typeof event.delta === "string" && event.delta ? { type: "text", delta: event.delta } : null;
+    case "response.output_item.done": {
+      const item = record(event.item) as OutputItem;
+      if (typeof item.type !== "string") return null;
+      const call = functionCall(item);
+      return call ? { type: "call", call, item } : { type: "item", item };
+    }
+    case "response.completed": return { type: "completed", output: Array.isArray(response.output) ? response.output.map(record).filter((item): item is OutputItem => typeof item.type === "string") : [] };
+    case "response.failed": return { type: "failed", code: cleanCode(record(response.error).code) };
+    case "response.incomplete": return { type: "incomplete", reason: cleanCode(record(response.incomplete_details).reason) };
+    case "error": return { type: "failed", code: cleanCode(event.code) ?? cleanCode(record(event.error).code) };
+    default: return null;
+  }
+}
+
+const TERMINAL = new Set(["completed", "failed", "incomplete"]);
+
+/** Parse a Responses event stream into the events a turn needs, up to and including the first terminal event.
+ * Chunk boundaries can fall anywhere, inside a frame, a line ending or a UTF-8 sequence. */
+export async function* readResponseStream(body: ReadableStream<Uint8Array> | null): AsyncGenerator<StreamEvent> {
+  if (!body) { yield { type: "interrupted" }; return; }
+  const reader = body.getReader(), decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      // A lone \r at the end may be the first half of \r\n: keep it until the next chunk.
+      buffer = (buffer + decoder.decode(value, { stream: !done })).replace(done ? /\r\n?/g : /\r\n|\r(?!$)/g, "\n");
+      if (done) buffer += "\n\n";
+      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+        const event = frameEvent(buffer.slice(0, end));
+        buffer = buffer.slice(end + 2);
+        if (!event) continue;
+        yield event;
+        if (TERMINAL.has(event.type)) return;
+      }
+      if (buffer.length > MAX_FRAME) { yield { type: "failed", code: "stream_frame_too_large" }; return; }
+      if (done) break;
+    }
+    yield { type: "interrupted" };
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Failures
+// ---------------------------------------------------------------------------
+
+const QUOTA_CODES = new Set(["subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable", "insufficient_quota"]);
+const ENTITLEMENT_CODES = new Set(["subscription_sharing_user_not_eligible", "subscription_sharing_route_not_supported", "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context"]);
+const REJECTED_CODES = new Set(["subscription_sharing_unsupported_capability", "invalid_request_error", "invalid_prompt", "context_length_exceeded"]);
+
+/** The code and parameter of a failed request's body: `{error: {code, param}}`, or an admission `{detail}` with no code. */
+export function errorInfo(body: string): { code: string | null; param: string | null } {
+  try {
+    const error = record(JSON.parse(body)).error;
+    return typeof error === "string" ? { code: cleanCode(error), param: null } : { code: cleanCode(record(error).code), param: cleanCode(record(error).param) };
+  } catch { return { code: null, param: null }; }
+}
+
+/** A request the server answered with an error status (after the one refresh a 401 gets). */
+export function classifyHttpFailure(status: number, code: string | null): AssistantErrorCode {
+  if (code && QUOTA_CODES.has(code)) return "quota";
+  if (status === 403 || (code && ENTITLEMENT_CODES.has(code))) return "entitlement";
+  if (status === 429) return "quota";
+  if (status >= 500) return "unavailable";
+  return "rejected";
+}
+
+/** A `response.failed` or stream `error` event. */
+export function classifyStreamFailure(code: string | null): AssistantErrorCode {
+  if (code && QUOTA_CODES.has(code)) return "quota";
+  if (code && ENTITLEMENT_CODES.has(code)) return "entitlement";
+  if (code && REJECTED_CODES.has(code)) return "rejected";
+  return "unavailable";
+}
+
+/** What the app says for a failure, by kind and code. */
+export function failureMessage(kind: AssistantErrorCode, code: string | null, status?: number): string | undefined {
+  if (code === "subscription_sharing_usage_unavailable") return "ChatGPT could not check your plan's usage right now. Try again in a few minutes.";
+  if (kind === "rejected" && status === 401) return "ChatGPT did not accept this sign-in. If it keeps happening, disconnect and continue with ChatGPT again.";
+  if (kind === "rejected" && code === "context_length_exceeded") return "This conversation is too long for one answer. Start a new chat and ask again.";
+  return undefined;
+}

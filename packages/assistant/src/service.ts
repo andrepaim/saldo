@@ -1,0 +1,61 @@
+import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
+import type { SecretStore } from "@saldo/core/secrets";
+import { createResponsesClient } from "./chatgpt/client.js";
+import { createChatGptSession } from "./chatgpt/session.js";
+import { errorEvent } from "./errors.js";
+import { buildInstructions } from "./instructions.js";
+import { createToolBridge, ledgerCurrency } from "./tools.js";
+import { runTurn } from "./turn.js";
+import type { AssistantService, ChatMessage, TurnEvent } from "./types.js";
+
+/** The name the ChatGPT account (registration and tokens) is stored under in a SecretStore. */
+export const CHATGPT_SECRET = "chatgpt";
+
+/** What a host supplies to run chat. */
+export interface AssistantServiceOptions {
+  /** Where the ChatGPT account lives (under CHATGPT_SECRET). */
+  secrets: SecretStore;
+  /** Every capability the host has; the service offers the model only the read ones. */
+  capabilities: Capability[];
+  /** The ledger for one tool call, asked for once per call. The service always runs tools with redaction on. Each
+   * `db()` must return a fresh connection that nothing else holds or closes: the service opens at most one per call
+   * and closes it when the call ends, so the host must not close it, cache it or hand it to another call. */
+  context: () => CapabilityContext;
+  /** Opens the sign-in page in the user's browser. */
+  openExternal: (url: string) => Promise<void>;
+  fetchImpl?: typeof fetch;
+  now?: () => Date;
+}
+
+export function createAssistantService(options: AssistantServiceOptions): AssistantService {
+  const now = options.now ?? (() => new Date());
+  const session = createChatGptSession({ secrets: options.secrets, secretName: CHATGPT_SECRET, openExternal: options.openExternal, fetchImpl: options.fetchImpl, now });
+  const provider = createResponsesClient({ session, fetchImpl: options.fetchImpl });
+  const tools = createToolBridge(options.capabilities, options.context);
+  // One turn at a time; disconnecting stops it.
+  let active: AbortController | null = null;
+
+  async function* turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal }): AsyncGenerator<TurnEvent> {
+    if (active) { yield { type: "error", code: "rejected", message: "Another answer is still in progress. Wait for it to finish or stop it first." }; return; }
+    const controller = active = new AbortController(), signal = AbortSignal.any([input.signal, controller.signal]);
+    try {
+      let model: string, instructions: string;
+      try {
+        model = await session.model();
+        instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context) });
+      } catch (error) { yield errorEvent(error, signal); return; }
+      yield* runTurn({ provider, tools, model, instructions, history: Array.isArray(input.history) ? input.history : [], question: String(input.question ?? ""), signal });
+    } finally {
+      if (active === controller) active = null;
+    }
+  }
+
+  return {
+    account: () => session.account(),
+    connect: () => session.connect(),
+    cancelConnect: () => session.cancelConnect(),
+    disconnect: () => { active?.abort(); return session.disconnect(); },
+    selectModel: (id) => session.selectModel(id),
+    turn,
+  };
+}

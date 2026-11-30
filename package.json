@@ -10,6 +10,7 @@
   "workspaces": [
     "packages/core",
     "packages/engine",
+    "packages/assistant",
     "packages/web"
   ],
   "scripts": {
@@ -29,6 +30,9 @@
     "lint": "biome lint .",
     "check:boundaries": "node scripts/dev/check-boundaries.mjs --database-tables",
     "smoke:built": "node scripts/dev/smoke-built.mjs",
+    "desktop:start": "npm run build && npm start --workspace @saldo/desktop",
+    "desktop:smoke": "npm run build && npm run smoke --workspace @saldo/desktop",
+    "desktop:dist": "npm run build && npm run dist --workspace @saldo/desktop",
     "knip": "knip",
     "classification:eval": "tsx --conditions=@saldo/source packages/engine/research/evaluate-classification.ts",
     "classification:train": "tsx --conditions=@saldo/source packages/engine/research/train-classification.ts",
@@ -37,6 +41,7 @@
     "classification:benchmark-jev": "python3 packages/engine/research/benchmark_jev_classifier.py",
     "classification:benchmark-ollama": "python3 packages/engine/research/benchmark_ollama_classifier.py",
     "classification:fit-reviewed": "tsx --conditions=@saldo/source packages/engine/research/fit-reviewed-classification.ts",
+    "assistant:live-check": "tsx --conditions=@saldo/source packages/assistant/scripts/live-check.ts",
     "dev:sandbox": "tsx scripts/dev/make-sandbox.ts",
     "dev:golden": "tsx --conditions=@saldo/source scripts/dev/golden.ts",
     "dev:pii-scan": "bash scripts/dev/pii-scan.sh --generic-only",
@@ -54,6 +59,12 @@
   "overrides": {
     "exceljs": {
       "uuid": "^11.1.1"
+    },
+    "app-builder-lib": {
+      "minimatch@^10.0.0": "^11.0.1"
+    },
+    "@electron/universal": {
+      "minimatch@^9.0.0": "^11.0.1"
     }
   },
   "devDependencies": {

@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { describe, it } from "node:test";
+
+// The live check itself, in its dry-run mode: the demo ledger is seeded, the sign-in goes through the real loopback
+// listener, and a scripted server answers in place of ChatGPT. No other network is used.
+const script = fileURLToPath(new URL("../scripts/live-check.ts", import.meta.url));
+const tsx = fileURLToPath(import.meta.resolve("tsx/cli"));
+const run = (...args: string[]) => {
+  const result = spawnSync(process.execPath, [tsx, "--conditions=@saldo/source", script, "--dry-run", ...args], { encoding: "utf8", timeout: 120_000 });
+  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+};
+const noTokens = (output: string) => { for (const token of ["dry-run-access-token", "dry-run-refresh-token", "dry-run-id-token"]) assert.ok(!output.includes(token), token); };
+
+describe("live check, dry run", () => {
+  it("signs in, asks a question that needs a tool, prints every event and a passing verdict, and never prints a token", () => {
+    const { status, output } = run();
+    assert.equal(status, 0, output);
+    assert.match(output, /event \{"type":"tool","name":"category_summary","status":"started"\}/);
+    assert.match(output, /event \{"type":"done"\}/);
+    assert.match(output, /request variant accepted: output \(/);
+    assert.match(output, /tools accepted as: one "saldo" namespace in tools/);
+    assert.match(output, /tool rounds: 1 \(category_summary\)/);
+    assert.match(output, /reasoning items in the output: 1, with encrypted_content: 1/);
+    assert.match(output, /answer quotes a figure from a tool: yes \(\d+\.\d{2}\)/);
+    assert.match(output, /RESULT: PASS/);
+    noTokens(output);
+  });
+
+  it("falls back to the next variant when the server refuses replayed reasoning, and says which one it accepted", () => {
+    const { status, output } = run("--scenario", "reject-reasoning");
+    assert.equal(status, 0, output);
+    assert.match(output, /request 2 refused: status 400, code subscription_sharing_unsupported_capability, param input/);
+    assert.match(output, /request variant accepted: calls \(/);
+    noTokens(output);
+  });
+
+  it("tries the additional_tools placement when the namespace is refused", () => {
+    const { status, output } = run("--scenario", "reject-namespace");
+    assert.equal(status, 0, output);
+    assert.match(output, /tools accepted as: an additional_tools input item/);
+  });
+
+  it("exits non-zero with a readable reason when every variant is refused", () => {
+    const { status, output } = run("--scenario", "reject-replay");
+    assert.equal(status, 1, output);
+    assert.match(output, /RESULT: FAIL: the server refused every way of offering tools and echoing calls/);
+    noTokens(output);
+    assert.equal(run("--scenario", "nonsense").status, 1);
+  });
+});

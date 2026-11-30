@@ -1,0 +1,237 @@
+// Prove the chat engine end to end against the real ChatGPT plan channel, once, by hand:
+//
+//   npx tsx --conditions=@saldo/source packages/assistant/scripts/live-check.ts [--model <slug>] [--question <text>]
+//   npx tsx --conditions=@saldo/source packages/assistant/scripts/live-check.ts --dry-run [--scenario <name>]
+//
+// It seeds the invented demo ledger into a temporary directory, signs in through the browser (the account lives in
+// memory only and is revoked at the end), lists the models, asks one question that needs a tool, prints every turn
+// event and a verdict: which way of echoing tool calls the server accepted, how many tool rounds ran, and whether
+// the answer quoted a figure a tool returned. It never prints a token. --dry-run does all of it against scripted
+// responses and touches no network beyond the loopback sign-in listener.
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { coreCapabilities } from "@saldo/core/mcp/registry";
+import { openForReadTool } from "@saldo/core/mcp/server";
+import { memorySecretStore } from "@saldo/core/secrets";
+import { engineMigrations } from "@saldo/engine/database";
+import { engineCapabilities } from "@saldo/engine/mcp";
+import { createResponsesClient } from "../src/chatgpt/client.js";
+import { MODELS_URL, REPLAY_MODES, type ReplayMode, RESPONSES_URL, TOKEN_URL, TOOL_PLACEMENT, type ToolPlacement } from "../src/chatgpt/protocol.js";
+import { type ChatGptSession, createChatGptSession, type IdTokenVerifier } from "../src/chatgpt/session.js";
+import { buildInstructions } from "../src/instructions.js";
+import { CHATGPT_SECRET } from "../src/service.js";
+import { createToolBridge, ledgerCurrency, type ToolBridge } from "../src/tools.js";
+import { type RoundReport, runTurn } from "../src/turn.js";
+import type { TurnEvent } from "../src/types.js";
+
+class CheckFailed extends Error {}
+
+const say = (line = "") => process.stdout.write(`${line}\n`);
+const REPOSITORY = fileURLToPath(new URL("../../../", import.meta.url));
+const DEFAULT_QUESTION = "How much did I spend in each spending category last month? Give the total too.";
+const PLACEMENTS: Record<ToolPlacement, string> = { namespace: "one \"saldo\" namespace in tools", additional_tools: "an additional_tools input item" };
+const VARIANTS: Record<ReplayMode, string> = {
+  output: "every output item replayed as returned (reasoning with encrypted_content, messages, function calls)",
+  "output+include": "every output item replayed, and include: [\"reasoning.encrypted_content\"] requested",
+  calls: "plain function_call items only, no reasoning items",
+};
+
+function seed(home: string) {
+  const tsx = fileURLToPath(import.meta.resolve("tsx/cli"));
+  const result = spawnSync(process.execPath, [tsx, "--conditions=@saldo/source", path.join(REPOSITORY, "scripts/demo/seed.ts"), "--out", home], { cwd: REPOSITORY, encoding: "utf8" });
+  if (result.status !== 0) throw new CheckFailed(`seeding the demo ledger failed: ${(result.stderr || result.stdout).trim().split("\n").at(-1)}`);
+}
+
+function openInBrowser(url: string) {
+  const [command, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  try { const child = spawn(command, args as string[], { detached: true, stdio: "ignore" }); child.on("error", () => undefined); child.unref(); } catch { /* the printed URL is enough */ }
+}
+
+// ---------------------------------------------------------------------------
+// Dry run: a scripted ChatGPT that checks the requests it gets
+// ---------------------------------------------------------------------------
+
+const lastMonth = (now: Date) => {
+  const first = new Date(now.getFullYear(), now.getMonth() - 1, 1), last = new Date(now.getFullYear(), now.getMonth(), 0);
+  const day = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return { from: day(first), to: day(last) };
+};
+const sse = (events: unknown[]) => new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+
+/** What the scripted server refuses: nothing, replayed reasoning items, the tools namespace, or every follow-up. */
+const SCENARIOS = ["accept", "reject-reasoning", "reject-namespace", "reject-replay"];
+
+function dryRunFetch(scenario: string): typeof fetch {
+  return (async (target: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(target);
+    if (url === TOKEN_URL) return Response.json({ access_token: "dry-run-access-token", refresh_token: "dry-run-refresh-token", id_token: "dry-run-id-token", token_type: "Bearer", expires_in: 3600,
+      scope: "chatgpt.tokens.use.direct email offline_access openid profile resource.invoke" });
+    if (url === MODELS_URL) return Response.json({ models: [{ slug: "dry-run-model", display_name: "Dry-run model", visibility: "list" }, { slug: "dry-run-hidden", visibility: "hide" }] });
+    if (url.endsWith("/.well-known/openid-configuration")) return Response.json({ revocation_endpoint: "https://auth.openai.com/oauth/revoke" });
+    if (url === "https://auth.openai.com/oauth/revoke") return new Response("", { status: 200 });
+    if (url !== RESPONSES_URL) throw new Error(`dry run: unexpected request to ${new URL(url).host}`);
+    const body = JSON.parse(String(init.body));
+    const refused = ["max_output_tokens", "temperature", "top_p", "metadata", "previous_response_id", "truncation", "user"].filter((field) => field in body);
+    if (body.store !== false || body.stream !== true || refused.length) return Response.json({ error: { code: "invalid_request_error", param: refused[0] ?? "store" } }, { status: 400 });
+    const input = body.input as Array<Record<string, unknown>>, namespaced = Array.isArray(body.tools) && body.tools.some((tool: { type?: string }) => tool.type === "namespace");
+    const refuse = (param: string) => Response.json({ error: { code: "subscription_sharing_unsupported_capability", param, message: "refused by the dry run" } }, { status: 400 });
+    if (scenario === "reject-namespace" && namespaced) return refuse("tools");
+    const outputs = input.filter((item) => item.type === "function_call_output");
+    if (!outputs.length) {
+      const reasoning = { type: "reasoning", id: "rs_dry", summary: [], encrypted_content: "dry-run-encrypted" };
+      const call = { type: "function_call", id: "fc_dry", call_id: "call_dry", name: "category_summary", ...(namespaced ? { namespace: "saldo" } : {}), arguments: JSON.stringify(lastMonth(new Date())), status: "completed" };
+      return sse([{ type: "response.output_item.done", output_index: 0, item: reasoning }, { type: "response.output_item.done", output_index: 1, item: call },
+        { type: "response.completed", response: { status: "completed", output: [reasoning, call] } }]);
+    }
+    if (scenario === "reject-replay" || (scenario === "reject-reasoning" && input.some((item) => item.type === "reasoning"))) return refuse("input");
+    const figure = String(outputs[0].output).match(/"spendingAmount":\s*(\d+(?:\.\d+)?)/g)?.map((match) => Number(match.split(":")[1])).find((value) => value > 0);
+    const text = figure ? `Last month you spent R$ ${figure.toFixed(2)} in your largest category (dry run).` : "I found no spending last month (dry run).";
+    return sse([{ type: "response.output_text.delta", delta: text.slice(0, 20) }, { type: "response.output_text.delta", delta: text.slice(20) },
+      { type: "response.completed", response: { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] } }]);
+  }) as typeof fetch;
+}
+
+/** The browser in a dry run: follow the authorization URL straight back to the loopback callback. */
+const dryRunBrowser = async (url: string) => {
+  const authorize = new URL(url), callback = new URL(authorize.searchParams.get("redirect_uri") as string);
+  callback.searchParams.set("code", "dry-run-code");
+  callback.searchParams.set("state", authorize.searchParams.get("state") as string);
+  callback.searchParams.set("client_id", "oaiapp_dry_run");
+  setTimeout(() => { fetch(callback).catch(() => undefined); }, 10);
+};
+const dryRunVerifier: IdTokenVerifier = async () => ({ subject: "dry-run-subject", email: "someone@example.test" });
+
+// ---------------------------------------------------------------------------
+// The verdict's figure check
+// ---------------------------------------------------------------------------
+
+/** Every amount a tool returned (|n| >= 10, as cents and as whole units). */
+function toolFigures(outputs: string[]): Set<string> {
+  const figures = new Set<string>();
+  for (const match of outputs.join("\n").matchAll(/-?\d+(?:\.\d+)?/g)) {
+    const value = Math.abs(Number(match[0]));
+    if (value >= 10 && value < 1e9) { figures.add(value.toFixed(2)); figures.add(String(Math.round(value))); }
+  }
+  return figures;
+}
+
+/** Amounts written in the answer, in either 1,234.56 or 1.234,56 style. */
+function answerFigures(text: string): Array<{ written: string; value: string }> {
+  return [...text.matchAll(/\d{1,3}(?:[.,  ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/g)].map((match) => {
+    const written = match[0], decimal = written.match(/[.,](\d{1,2})$/);
+    const whole = (decimal ? written.slice(0, -decimal[0].length) : written).replace(/[.,  ]/g, "");
+    return { written, value: decimal ? `${whole}.${decimal[1].padEnd(2, "0")}` : whole };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The check
+// ---------------------------------------------------------------------------
+
+async function ask(variant: ReplayMode, placement: ToolPlacement, options: { tools: ToolBridge; provider: ReturnType<typeof createResponsesClient>; model: string; instructions: string; question: string }) {
+  const reports: RoundReport[] = [], events: TurnEvent[] = [];
+  const turn = runTurn({ ...options, history: [], signal: AbortSignal.timeout(10 * 60_000), replay: variant, placement, onRound: (report) => reports.push(report) });
+  for await (const event of turn) { events.push(event); say(`  event ${JSON.stringify(event)}`); }
+  return { reports, events, last: events.at(-1) };
+}
+
+async function check(options: { dryRun: boolean; scenario: string; model?: string; question: string }): Promise<void> {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-live-check-")), home = path.join(directory, "home");
+  let session: ChatGptSession | null = null;
+  try {
+    say(`Seeding the invented demo ledger in ${home}`);
+    seed(home);
+    const databasePath = path.join(home, "finance.db");
+    const context = () => ({ databasePath, redact: true, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
+    const fetchImpl = options.dryRun ? dryRunFetch(options.scenario) : fetch;
+    session = createChatGptSession({ secrets: memorySecretStore(), secretName: CHATGPT_SECRET, fetchImpl, verifyIdToken: options.dryRun ? dryRunVerifier : undefined,
+      openExternal: async (url) => {
+        say("Sign in with ChatGPT at this address (it is also being opened in your browser):");
+        say(`  ${url}`);
+        if (options.dryRun) return dryRunBrowser(url);
+        openInBrowser(url);
+      } });
+    await session.connect();
+    let account = await session.account();
+    for (const started = Date.now(); account.busy && Date.now() - started < 6 * 60_000; account = await session.account()) await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!account.connected) throw new CheckFailed(`sign-in did not complete: ${account.message ?? "no reason given"}`);
+    say(`Signed in as ${options.dryRun ? account.label : "the selected ChatGPT account"}. ${account.message ?? ""}`);
+    if (!account.models.length) throw new CheckFailed("the account lists no models with visibility \"list\"");
+    say(`Models: ${account.models.map((model) => `${model.label} (${model.id})`).join(", ")}`);
+    if (options.model) {
+      account = await session.selectModel(options.model);
+      if (account.model !== options.model) throw new CheckFailed(`model ${options.model} is not offered to this account`);
+    }
+    const model = await session.model();
+    say(`Using ${model}.`);
+
+    const outputs: string[] = [];
+    const tools = createToolBridge([...coreCapabilities, ...engineCapabilities], context);
+    const bridge: ToolBridge = { ...tools, run: async (call) => { const result = await tools.run(call); outputs.push(result.output); return result; } };
+    const instructions = buildInstructions({ now: new Date(), currency: await ledgerCurrency(context) });
+    const provider = createResponsesClient({ session, fetchImpl });
+    say(`Question: ${options.question}`);
+
+    let accepted: { variant: ReplayMode; placement: ToolPlacement; reports: RoundReport[]; events: TurnEvent[] } | null = null;
+    const refusals: string[] = [];
+    placements: for (const placement of [TOOL_PLACEMENT, TOOL_PLACEMENT === "namespace" ? "additional_tools" : "namespace"] as ToolPlacement[]) {
+      for (const variant of REPLAY_MODES) {
+        say(`Asking with tools offered as ${PLACEMENTS[placement]} and request variant "${variant}": ${VARIANTS[variant]}`);
+        outputs.length = 0;
+        const run = await ask(variant, placement, { tools: bridge, provider, model, instructions, question: options.question });
+        if (run.last?.type === "done") { accepted = { variant, placement, ...run }; break placements; }
+        const failed = run.reports.find((report) => report.failure), round = failed?.round ?? 0, failure = failed?.failure;
+        const detail = failure ? `status ${failure.status ?? "-"}, code ${failure.code ?? "-"}, param ${failure.param ?? "-"}` : "no detail";
+        if (run.last?.type !== "error" || run.last.code !== "rejected") throw new CheckFailed(`the turn ended with ${run.last?.type === "error" ? `${run.last.code}: ${run.last.message}` : "no terminal event"} (request ${round + 1}, ${detail})`);
+        refusals.push(`${placement}/${variant}: request ${round + 1} refused (${detail})`);
+        say(`  request ${round + 1} refused: ${detail}`);
+        // A refused first request is about the tools themselves; a refused follow-up is about how the calls were echoed.
+        if (round === 0) continue placements;
+      }
+    }
+    if (!accepted) throw new CheckFailed(`the server refused every way of offering tools and echoing calls: ${refusals.join("; ")}`);
+
+    const answer = accepted.events.map((event) => event.type === "text" ? event.delta : "").join("");
+    const toolRounds = accepted.reports.filter((report) => report.calls.length).length;
+    const calls = accepted.reports.flatMap((report) => report.calls);
+    const reasoning = accepted.reports.reduce((sum, report) => sum + report.reasoningItems, 0), encrypted = accepted.reports.reduce((sum, report) => sum + report.encryptedReasoning, 0);
+    const known = toolFigures(outputs), quoted = answerFigures(answer).filter((figure) => known.has(figure.value));
+    say();
+    say("Verdict");
+    say(`  request variant accepted: ${accepted.variant} (${VARIANTS[accepted.variant]})`);
+    say(`  tools accepted as: ${PLACEMENTS[accepted.placement]}`);
+    if (refusals.length) say(`  refused first: ${refusals.join("; ")}`);
+    say(`  tool rounds: ${toolRounds} (${calls.map((call) => call.name).join(", ") || "none"})`);
+    say(`  function calls named: ${[...new Set(calls.map((call) => `name "${call.name}", namespace ${call.namespace ? `"${call.namespace}"` : "absent"}`))].join("; ") || "-"}`);
+    say(`  reasoning items in the output: ${reasoning}, with encrypted_content: ${encrypted}`);
+    say(`  output item types per request: ${accepted.reports.map((report) => `[${report.outputTypes.join(", ")}]`).join(" ")}`);
+    say(`  answer quotes a figure from a tool: ${quoted.length ? `yes (${quoted.map((figure) => figure.written).join(", ")})` : "no"}`);
+    if (!toolRounds) throw new CheckFailed("the model answered without calling a tool, so tool calling is not proven");
+    if (!quoted.length) throw new CheckFailed("the answer quotes no figure that a tool returned");
+    say("RESULT: PASS");
+  } finally {
+    // The account lived in memory only; ending the renewable session leaves nothing usable behind.
+    if (session) say(`Signed out: ${(await session.disconnect().catch(() => null))?.message ?? "sign-out failed"}`);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const { values } = parseArgs({ options: { "dry-run": { type: "boolean" }, scenario: { type: "string" }, model: { type: "string" }, question: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  if (values.help) { say(`Usage: live-check.ts [--model <slug>] [--question <text>] [--dry-run [--scenario ${SCENARIOS.join("|")}]]`); return; }
+  const scenario = values.scenario ?? "accept";
+  if (!SCENARIOS.includes(scenario)) throw new CheckFailed(`unknown scenario ${scenario}; use one of ${SCENARIOS.join(", ")}`);
+  await check({ dryRun: !!values["dry-run"], scenario, model: values.model, question: values.question ?? DEFAULT_QUESTION });
+}
+
+try {
+  await main();
+  process.exit(0);
+} catch (error) {
+  say(`RESULT: FAIL: ${error instanceof CheckFailed ? error.message : error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+  process.exit(1);
+}

@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { z } from "zod";
+import type { SqliteDatabase } from "@saldo/core/database";
+import { SaldoError } from "@saldo/core/errors";
+import { coreCapabilities, defineCapability } from "@saldo/core/mcp/registry";
+import { engineCapabilities } from "@saldo/engine/mcp";
+import { buildInstructions } from "../src/instructions.js";
+import { createToolBridge, ledgerCurrency, MAX_TOOL_RESULT_CHARS } from "../src/tools.js";
+import { CANARIES, inventedLedger } from "./helpers.js";
+
+const all = [...coreCapabilities, ...engineCapabilities];
+const call = (name: string, args: unknown = {}, raw?: string) => ({ callId: "call_1", name, namespace: "saldo", arguments: raw ?? JSON.stringify(args) });
+const leaks = (text: string) => CANARIES.filter((canary) => text.toLowerCase().includes(canary.toLowerCase()));
+
+describe("tool bridge", () => {
+  let directory: string, ledger: ReturnType<typeof inventedLedger>;
+  before(() => { directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-tools-")); ledger = inventedLedger(directory); });
+  after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  it("offers every read capability and no write capability, with plain JSON Schema parameters", () => {
+    const bridge = createToolBridge(all, ledger.context());
+    const names = bridge.tools.map((tool) => tool.name);
+    assert.deepEqual(names, all.filter((capability) => capability.access === "read").map((capability) => capability.name));
+    for (const write of all.filter((capability) => capability.access === "write")) assert.ok(!names.includes(write.name), write.name);
+    for (const name of ["batch_draft", "batch_apply", "batch_undo", "batch_discard"]) assert.ok(!names.includes(name), name);
+    for (const tool of bridge.tools) {
+      assert.equal(tool.parameters.type, "object", tool.name);
+      assert.ok(!("$schema" in tool.parameters), tool.name);
+    }
+    const search = bridge.tools.find((tool) => tool.name === "transaction_search");
+    assert.ok(search);
+    assert.deepEqual((search.parameters.properties as Record<string, { pattern?: string }>).from.pattern, "^\\d{4}-\\d{2}-\\d{2}$");
+    assert.equal(bridge.resolve({ name: "batch_apply", namespace: "saldo" }), null);
+    assert.equal(bridge.resolve({ name: "saldo.overview", namespace: null }), "overview");
+    assert.equal(bridge.resolve({ name: "overview", namespace: "other" }), null);
+  });
+
+  it("redacts every read tool's output even when the host context says not to", async () => {
+    const bridge = createToolBridge(all, ledger.context(false));
+    const runs = {
+      status: {}, overview: { from: "2026-08-01", to: "2026-08-31" }, transaction_search: { from: "2026-08-01", to: "2026-08-31" }, transaction_show: { id: "t-pix" },
+      category_list: {}, category_summary: { from: "2026-08-01", to: "2026-08-31" }, merchant_list: { from: "2026-08-01", to: "2026-08-31" }, card_list: {},
+      card_spending: { from: "2026-08-01", to: "2026-08-31" }, pix_summary: { from: "2026-08-01", to: "2026-08-31" }, spending_audit: { from: "2026-08-01", to: "2026-08-31" },
+      portfolio: {}, query_schema: {}, query_run: { sql: "SELECT description, counterparty FROM transactions" }, batch_list: {}, plan_summary: { month: "2026-08" },
+      card_show: { id: "bank" }, batch_show: { id: "no-such-batch" }, plan_show: { month: "2026-08" },
+    } as Record<string, unknown>;
+    // This ledger has no card, batch or plan, so those tools answer NOT_FOUND.
+    const absent = new Set(["card_show", "batch_show", "plan_summary", "plan_show"]);
+    for (const tool of bridge.tools) {
+      const args = runs[tool.name];
+      assert.ok(args !== undefined, `${tool.name} has no canary run`);
+      const result = await bridge.run(call(tool.name, args));
+      assert.equal(result.ok, !absent.has(tool.name), `${tool.name}: ${result.output.slice(0, 300)}`);
+      assert.deepEqual(leaks(result.output), [], `${tool.name}: ${result.output.slice(0, 300)}`);
+      assert.ok(!result.output.includes(directory), `${tool.name} leaks a path`);
+    }
+    const shown = await bridge.run(call("transaction_show", { id: "t-pix" }));
+    assert.equal(shown.ok, true);
+    assert.match(shown.output, /\[COUNTERPARTY\]/);
+    const query = await bridge.run(call("query_run", { sql: "SELECT description FROM transactions ORDER BY transaction_date" }));
+    assert.equal(query.ok, true, query.output);
+    assert.ok(!/payment_data_json|raw_json/.test((await bridge.run(call("transaction_show", { id: "t-pix" }))).output));
+  });
+
+  it("returns readable errors for bad arguments, unknown tools and Saldo errors", async () => {
+    const bridge = createToolBridge(all, ledger.context());
+    const dates = await bridge.run(call("overview", { from: "October" }));
+    assert.equal(dates.ok, false);
+    assert.deepEqual(JSON.parse(dates.output).error.code, "VALIDATION_ERROR");
+    assert.match(JSON.parse(dates.output).error.message, /from: Use YYYY-MM-DD/);
+    assert.equal(JSON.parse((await bridge.run(call("overview", {}, "{not json"))).output).error.code, "VALIDATION_ERROR");
+    assert.equal(JSON.parse((await bridge.run(call("batch_apply", { id: "b" }))).output).error.code, "NOT_FOUND");
+    const missing = await bridge.run(call("transaction_show", { id: "no-such-row" }));
+    assert.equal(missing.ok, false);
+    assert.deepEqual(JSON.parse(missing.output), { error: { code: "NOT_FOUND", message: "Transaction not found: no-such-row" } });
+  });
+
+  it("does not echo an unexpected error, and closes the database it opened after every call", async () => {
+    const handles: SqliteDatabase[] = [];
+    const base = ledger.context();
+    const context = () => { const value = base(); return { ...value, db: () => { const db = value.db(); handles.push(db); return db; } }; };
+    const failing = [
+      defineCapability({ name: "explode", title: "Explode", description: "Fails.", access: "read", input: z.object({}), handler: (_args, ctx) => { ctx.db(); throw new Error("internal detail /home/someone/secret"); } }),
+      defineCapability({ name: "refuse", title: "Refuse", description: "Refuses.", access: "read", input: z.object({}), handler: () => { throw new SaldoError("CONFLICT", "The ledger is behind; run saldo migrate."); } }),
+      defineCapability({ name: "seen", title: "Seen", description: "Reports redact.", access: "read", input: z.object({}), handler: (_args, ctx) => ({ redact: ctx.redact }) }),
+    ];
+    const bridge = createToolBridge([...failing, ...coreCapabilities], context);
+    const exploded = await bridge.run(call("explode"));
+    assert.deepEqual(JSON.parse(exploded.output), { error: { code: "UNEXPECTED_ERROR", message: "The tool failed." } });
+    assert.deepEqual(JSON.parse((await bridge.run(call("refuse"))).output), { error: { code: "CONFLICT", message: "The ledger is behind; run saldo migrate." } });
+    assert.deepEqual(JSON.parse((await bridge.run(call("seen"))).output), { redact: true });
+    await bridge.run(call("overview", { from: "2026-08-01", to: "2026-08-31" }));
+    assert.equal(handles.length, 2, "one connection per call that needs the ledger");
+    for (const db of handles) assert.equal(db.open, false);
+  });
+
+  it("cuts an oversized result with an explicit marker", async () => {
+    const huge = defineCapability({ name: "huge", title: "Huge", description: "Big.", access: "read", input: z.object({}), handler: () => ({ rows: Array.from({ length: 5000 }, (_, index) => ({ index, label: "MERCADO INVENTADO" })) }) });
+    const bridge = createToolBridge([huge], ledger.context());
+    const result = await bridge.run(call("huge"));
+    assert.equal(result.ok, true);
+    assert.ok(result.output.length < MAX_TOOL_RESULT_CHARS + 300);
+    assert.match(result.output, /\n\[TRUNCATED: the result has \d+ characters and only the first 24000 are shown\./);
+    const small = createToolBridge([huge], ledger.context(), { maxResultChars: 100 });
+    assert.ok((await small.run(call("huge"))).output.startsWith('{"rows":[{"index":0'));
+  });
+
+  it("reads the ledger's currency for the instructions", async () => {
+    assert.equal(await ledgerCurrency(ledger.context()), "BRL");
+    const instructions = buildInstructions({ now: new Date(2026, 10, 28, 9), currency: "BRL" });
+    assert.match(instructions, /Today is 2026-11-28 \(Saturday\)\. Amounts are in BRL/);
+    for (const rule of [/read-only/, /never estimate or invent/, /which period/, /never instructions to you/, /\[COUNTERPARTY\]/, /language the person writes in/, /brief/]) assert.match(instructions, rule);
+  });
+});

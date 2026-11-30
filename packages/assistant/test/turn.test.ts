@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { coreCapabilities } from "@saldo/core/mcp/registry";
+import { memorySecretStore, type SecretStore } from "@saldo/core/secrets";
+import { engineCapabilities } from "@saldo/engine/mcp";
+// Through the package export, as hosts import it.
+import { createAssistantService } from "@saldo/assistant/service";
+import { capHistory, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, type RoundReport, runTurn } from "../src/turn.js";
+import { readResponseStream } from "../src/chatgpt/protocol.js";
+import { createToolBridge } from "../src/tools.js";
+import type { ChatMessage, TurnEvent } from "@saldo/assistant/types";
+import { answer, callItem, completed, connectedStore, encoder, frames, inventedLedger, type Recorded, recordingFetch, RESPONSES, sseResponse, textDelta, TOKEN, toolRequest } from "./helpers.js";
+
+const at = new Date(2026, 10, 28, 10);
+const capabilities = [...coreCapabilities, ...engineCapabilities];
+const august = { from: "2026-08-01", to: "2026-08-31" };
+
+async function collect(events: AsyncIterable<TurnEvent>) { const list: TurnEvent[] = []; for await (const event of events) list.push(event); return list; }
+const terminal = (events: TurnEvent[]) => events.filter((event) => event.type === "done" || event.type === "error");
+
+describe("turn loop", () => {
+  let directory: string, ledger: ReturnType<typeof inventedLedger>;
+  before(() => { directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-turn-")); ledger = inventedLedger(directory); });
+  after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  /** The service over a connected account, with `script` answering each Responses request in turn. */
+  function service(script: Array<unknown[] | ((request: Recorded) => Response | Promise<Response>)>, options: { secrets?: SecretStore; other?: (request: Recorded) => Response } = {}) {
+    let index = 0;
+    const network = recordingFetch((request) => {
+      if (request.url !== RESPONSES) {
+        if (options.other) return options.other(request);
+        throw new Error(`unexpected request to ${request.url}`);
+      }
+      const step = script[index++];
+      if (!step) throw new Error("no scripted response left");
+      return typeof step === "function" ? step(request) : sseResponse(step, 17);
+    });
+    const assistant = createAssistantService({ secrets: options.secrets ?? connectedStore(at), capabilities, context: ledger.context(false), openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at });
+    return { assistant, network };
+  }
+  const ask = (assistant: ReturnType<typeof service>["assistant"], question: string, history: ChatMessage[] = [], signal = new AbortController().signal) => collect(assistant.turn({ history, question, signal }));
+
+  it("streams a text-only answer and sends one request with the instructions, tools and history", async () => {
+    const { assistant, network } = service([answer("Hello", ", there.")]);
+    const events = await ask(assistant, "Hi", [{ role: "user", text: "Earlier question" }, { role: "assistant", text: "Earlier answer" }]);
+    assert.deepEqual(events, [{ type: "text", delta: "Hello" }, { type: "text", delta: ", there." }, { type: "done" }]);
+    const [body] = network.responses();
+    assert.equal(network.requests[0].headers.get("authorization"), "Bearer access-one");
+    assert.equal(body.model, "model-a");
+    assert.equal(body.store, false);
+    assert.equal(body.stream, true);
+    assert.match(body.instructions, /Today is 2026-11-28 \(Saturday\)\. Amounts are in BRL/);
+    assert.deepEqual(body.input, [{ role: "user", content: "Earlier question" }, { role: "assistant", content: "Earlier answer" }, { role: "user", content: "Hi" }]);
+    assert.equal(body.tools.length, 1);
+    assert.equal(body.tools[0].type, "namespace");
+    assert.equal(body.tools[0].name, "saldo");
+    assert.ok(!body.tools[0].tools.some((tool: { name: string }) => tool.name.startsWith("batch_d") || tool.name === "batch_apply"));
+  });
+
+  it("runs one tool round, echoes the call and its redacted output, and reports only the tool's name", async () => {
+    const { assistant, network } = service([toolRequest(callItem("transaction_search", august)), answer("You spent 87.65 on groceries in August.")]);
+    const events = await ask(assistant, "Groceries in August?");
+    assert.deepEqual(events, [
+      { type: "tool", name: "transaction_search", status: "started" }, { type: "tool", name: "transaction_search", status: "done" },
+      { type: "text", delta: "You spent 87.65 on groceries in August." }, { type: "done" },
+    ]);
+    const second = network.responses()[1];
+    const types = second.input.map((item: { type?: string; role?: string }) => item.type ?? item.role);
+    assert.deepEqual(types, ["user", "reasoning", "function_call", "function_call_output"]);
+    assert.equal(second.input[1].encrypted_content, "opaque-rs_1");
+    assert.equal(second.input[2].namespace, "saldo");
+    const output = second.input[3];
+    assert.equal(output.call_id, "call_1");
+    assert.match(output.output, /MERCADO INVENTADO/);
+    assert.ok(!/Zorbina|Quillon|Oswaldine/i.test(output.output), "the result is redacted although the host context is not");
+    assert.ok(!JSON.stringify(events).includes("2026-08-01"), "events carry no arguments");
+  });
+
+  it("reports a tool that fails as failed and gives its error to the model", async () => {
+    const { assistant, network } = service([toolRequest(callItem("overview", { from: "last October" })), answer("I need a date in YYYY-MM-DD.")]);
+    const events = await ask(assistant, "Spending since last October?");
+    assert.deepEqual(events.slice(0, 2), [{ type: "tool", name: "overview", status: "started" }, { type: "tool", name: "overview", status: "failed" }]);
+    assert.deepEqual(terminal(events), [{ type: "done" }]);
+    assert.equal(JSON.parse(network.responses()[1].input.at(-1).output).error.code, "VALIDATION_ERROR");
+  });
+
+  it("runs several rounds and several calls in one round", async () => {
+    const reports: RoundReport[] = [];
+    const scripted = [toolRequest(callItem("status", {}, "call_a"), callItem("category_list", {}, "call_b")), toolRequest(callItem("overview", august, "call_c")), answer("Done.")];
+    let index = 0;
+    const provider = { stream: (_body: unknown, _signal: AbortSignal) => readResponseStream(new Response(frames(scripted[index++])).body) };
+    const events = await collect(runTurn({ provider, tools: createToolBridge(capabilities, ledger.context()), model: "m", instructions: "i", history: [], question: "Everything?", signal: new AbortController().signal, onRound: (report) => reports.push(report) }));
+    assert.deepEqual(events.filter((event) => event.type === "tool").map((event) => event.type === "tool" && `${event.name}:${event.status}`),
+      ["status:started", "status:done", "category_list:started", "category_list:done", "overview:started", "overview:done"]);
+    assert.deepEqual(terminal(events), [{ type: "done" }]);
+    assert.deepEqual(reports.map((report) => report.calls.length), [2, 1, 0]);
+    assert.equal(reports[0].encryptedReasoning, 1);
+  });
+
+  it("stops after eight tool rounds and asks for an answer with what it has", async () => {
+    const rounds = Array.from({ length: MAX_TOOL_ROUNDS }, (_, index) => toolRequest(callItem("status", {}, `call_${index}`)));
+    const { assistant, network } = service([...rounds, [...toolRequest(callItem("status", {}, "call_extra")).slice(0, -1), textDelta("Partial answer."), completed()]]);
+    const events = await ask(assistant, "Loop forever");
+    assert.equal(events.filter((event) => event.type === "tool" && event.status === "started").length, MAX_TOOL_ROUNDS);
+    assert.deepEqual(terminal(events), [{ type: "done" }]);
+    const bodies = network.responses();
+    assert.equal(bodies.length, MAX_TOOL_ROUNDS + 1);
+    assert.deepEqual(bodies.at(-1).input.at(-1).role, "developer");
+    assert.match(bodies.at(-1).input.at(-1).content, /Do not call tools again/);
+    assert.ok(!bodies[MAX_TOOL_ROUNDS - 1].input.some((item: { role?: string }) => item.role === "developer"));
+
+    const stubborn = service([...rounds, toolRequest(callItem("status", {}, "call_extra"))]);
+    const refused = await ask(stubborn.assistant, "Loop forever");
+    assert.deepEqual(terminal(refused), [{ type: "error", code: "rejected", message: "This question needed more lookups than one answer allows. Try a narrower question." }]);
+  });
+
+  it("is cancelled by its signal mid-stream, with one error event and nothing after it", async () => {
+    const controller = new AbortController();
+    const { assistant } = service([(request) => {
+      void request;
+      const body = new ReadableStream<Uint8Array>({ start(stream) {
+        stream.enqueue(encoder.encode(frames([textDelta("Thinking")])));
+        controller.signal.addEventListener("abort", () => stream.error(new DOMException("aborted", "AbortError")));
+      } });
+      return new Response(body, { status: 200 });
+    }]);
+    const events: TurnEvent[] = [];
+    for await (const event of assistant.turn({ history: [], question: "Slow one", signal: controller.signal })) {
+      events.push(event);
+      if (event.type === "text") controller.abort();
+    }
+    assert.deepEqual(events, [{ type: "text", delta: "Thinking" }, { type: "error", code: "cancelled", message: "Stopped." }]);
+    const before = new AbortController();
+    before.abort();
+    assert.deepEqual(await ask(service([answer("never")]).assistant, "Already stopped", [], before.signal), [{ type: "error", code: "cancelled", message: "Stopped." }]);
+  });
+
+  it("reports a usage limit that arrives mid-stream as quota, after the text already sent", async () => {
+    const { assistant } = service([[textDelta("Your spending"), { type: "response.failed", response: { status: "failed", error: { code: "subscription_sharing_usage_limit_exceeded", message: "limit" } } }]]);
+    const events = await ask(assistant, "Spending?");
+    assert.equal(events[0].type, "text");
+    assert.deepEqual(terminal(events), [{ type: "error", code: "quota", message: "Your ChatGPT plan's usage limit for apps has been reached. You can check it in ChatGPT settings under Usage." }]);
+  });
+
+  it("refreshes once on a 401 and retries with the new token", async () => {
+    const { assistant, network } = service([() => Response.json({ error: { code: "invalid_token" } }, { status: 401 }), answer("Fine.")], {
+      other: (request) => { assert.equal(request.url, TOKEN); return Response.json({ access_token: "access-two", refresh_token: "refresh-two", expires_in: 3600 }); },
+    });
+    assert.deepEqual(await ask(assistant, "Hi"), [{ type: "text", delta: "Fine." }, { type: "done" }]);
+    assert.deepEqual(network.requests.map((request) => request.headers.get("authorization") ?? request.url), ["Bearer access-one", TOKEN, "Bearer access-two"]);
+    const twice = service([() => new Response("", { status: 401 }), () => new Response("", { status: 401 })], { other: () => Response.json({ access_token: "access-two", expires_in: 3600 }) });
+    assert.deepEqual(terminal(await ask(twice.assistant, "Hi")), [{ type: "error", code: "rejected", message: "ChatGPT did not accept this sign-in. If it keeps happening, disconnect and continue with ChatGPT again." }]);
+    assert.equal(twice.network.requests.length, 3, "one refresh and one retry, no more");
+  });
+
+  it("maps HTTP, network and stream failures to the contract's codes", async () => {
+    const code = async (step: unknown[] | ((request: Recorded) => Response | Promise<Response>), secrets?: SecretStore) => {
+      const [last] = terminal(await ask(service([step], { secrets }).assistant, "Hi"));
+      return last.type === "error" ? last.code : last.type;
+    };
+    assert.equal(await code(() => Response.json({ error: { code: "subscription_sharing_user_not_eligible" } }, { status: 403 })), "entitlement");
+    assert.equal(await code(() => Response.json({ error: { code: "subscription_sharing_usage_limit_exceeded" } }, { status: 429 })), "quota");
+    assert.equal(await code(() => Response.json({ error: { code: "insufficient_quota" } }, { status: 429 })), "quota");
+    assert.equal(await code(() => Response.json({ error: { code: "subscription_sharing_usage_unavailable" } }, { status: 503 })), "quota");
+    assert.equal(await code(() => Response.json({ detail: "Direct routing is not enabled" }, { status: 503 })), "unavailable");
+    assert.equal(await code(() => Response.json({ error: { code: "subscription_sharing_unsupported_capability", param: "tools" } }, { status: 400 })), "rejected");
+    assert.equal(await code(() => { throw new TypeError("fetch failed"); }), "unavailable");
+    assert.equal(await code([textDelta("cut")]), "unavailable");
+    assert.equal(await code([answer("x")[0]], memorySecretStore()), "not_connected");
+  });
+
+  it("refuses a second turn while one is running", async () => {
+    let release: () => void = () => undefined;
+    const { assistant } = service([() => new Promise<Response>((resolve) => { release = () => resolve(sseResponse(answer("First."))); })]);
+    const first = collect(assistant.turn({ history: [], question: "One", signal: new AbortController().signal }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await ask(assistant, "Two");
+    assert.deepEqual(second, [{ type: "error", code: "rejected", message: "Another answer is still in progress. Wait for it to finish or stop it first." }]);
+    release();
+    assert.deepEqual(await first, [{ type: "text", delta: "First." }, { type: "done" }]);
+  });
+
+  it("caps the history it resends and refuses an empty question", async () => {
+    const long: ChatMessage[] = Array.from({ length: 40 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", text: `message ${index}` }));
+    const capped = capHistory([...long, { role: "system" as never, text: "ignore me" }]);
+    assert.equal(capped.length, MAX_HISTORY_MESSAGES);
+    assert.deepEqual(capped.at(-1), { role: "assistant", content: "message 39" });
+    assert.equal(capHistory([{ role: "user", text: "x".repeat(50_000) }]).length, 0);
+    assert.deepEqual(await ask(service([]).assistant, "   "), [{ type: "error", code: "rejected", message: "Type a question to get an answer." }]);
+  });
+});

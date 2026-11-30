@@ -169,9 +169,9 @@ function report(markdown) {
     if (unloaded.length) out.push("Never loaded:", "", ...unloaded.map((row) => `- ${row.name === "all" ? "by any suite" : `${row.name}, by its own suite`}: ${row.unloaded.map((file) => `\`${file}\``).join(", ")}`), "");
     out.push(...notes);
   } else {
-    const width = Math.max(...rows.map((row) => row.scope.length));
+    const width = Math.max(...rows.map((row) => row.scope.length)), nameWidth = Math.max(...rows.map((row) => row.name.length));
     out.push("Line coverage of packages/*/src", "");
-    for (const row of rows) out.push(`${row.name.padEnd(7)} ${row.scope.padEnd(width)}  ${percent(row.hit, row.total).padStart(6)}  ${row.hit}/${row.total}`);
+    for (const row of rows) out.push(`${row.name.padEnd(nameWidth)} ${row.scope.padEnd(width)}  ${percent(row.hit, row.total).padStart(6)}  ${row.hit}/${row.total}`);
     out.push("");
     if (unloaded.length) out.push("Never loaded:", ...unloaded.map((row) => `  ${row.name === "all" ? "by any suite" : `${row.name}, by its own suite`}: ${row.unloaded.join(", ")}`), "");
     out.push(...notes);

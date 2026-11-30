@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Enforce the one-way package layering:
 //
-//   @saldo/core  <-  @saldo/engine  <-  @saldo/web
+//   @saldo/core  <-  @saldo/engine  <-  @saldo/assistant  <-  @saldo/web  <-  @saldo/desktop
 //
 // npm workspaces link every package into the root node_modules, so an import
 // the layering forbids would still resolve at run time. This script is what
 // stops it. It fails when:
 //   - a package imports a @saldo package that sits above it (core importing
-//     engine or web, engine importing web);
+//     anything, engine importing assistant, web or desktop, and so on up to
+//     desktop, which nothing imports);
 //   - a package imports another @saldo package it does not declare in its
 //     package.json;
 //   - any file reaches into another package (or, from a package, outside its
@@ -30,8 +31,11 @@ import { fileURLToPath } from "node:url";
 export const ALLOWED = {
   "@saldo/core": [],
   "@saldo/engine": ["@saldo/core"],
-  "@saldo/web": ["@saldo/core", "@saldo/engine"],
+  "@saldo/assistant": ["@saldo/core", "@saldo/engine"],
+  "@saldo/web": ["@saldo/core", "@saldo/engine", "@saldo/assistant"],
+  "@saldo/desktop": ["@saldo/core", "@saldo/engine", "@saldo/assistant", "@saldo/web"],
 };
+const LAYERING = Object.keys(ALLOWED).map((name) => name.replace("@saldo/", "")).join(" <- ");
 
 const SOURCE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const SKIP_DIRS = new Set(["node_modules", "dist", "test-results", "playwright-report", "__pycache__"]);
@@ -165,7 +169,7 @@ export function checkTree(root) {
       if (target === owner.name) continue;
       const allowed = ALLOWED[owner.name];
       if (!allowed || !allowed.includes(target)) {
-        violations.push(`${where}: ${owner.name} must not import ${target} (layering is core <- engine <- web)`);
+        violations.push(`${where}: ${owner.name} must not import ${target} (layering is ${LAYERING})`);
       } else if (!owner.declared.has(target)) {
         violations.push(`${where}: ${owner.name} imports ${target} without declaring it in package.json`);
       }
@@ -183,11 +187,16 @@ function selfTest() {
   try {
     write("packages/core/package.json", JSON.stringify({ name: "@saldo/core" }));
     write("packages/engine/package.json", JSON.stringify({ name: "@saldo/engine", dependencies: { "@saldo/core": "*" } }));
-    write("packages/web/package.json", JSON.stringify({ name: "@saldo/web", dependencies: { "@saldo/core": "*" } }));
+    write("packages/assistant/package.json", JSON.stringify({ name: "@saldo/assistant", dependencies: { "@saldo/core": "*", "@saldo/engine": "*" } }));
+    write("packages/web/package.json", JSON.stringify({ name: "@saldo/web", dependencies: { "@saldo/core": "*", "@saldo/assistant": "*" } }));
+    write("packages/desktop/package.json", JSON.stringify({ name: "@saldo/desktop", dependencies: { "@saldo/core": "*", "@saldo/web": "*" } }));
     // Allowed imports.
     write("packages/core/src/database.ts", 'import { helper } from "./helper.js";\nimport type { Self } from "@saldo/core/self";\n');
     write("packages/engine/src/plan.ts", 'import { openDatabase } from "@saldo/core/database";\nimport { flexible } from "./flexible.js";\n');
-    write("packages/web/src/app.ts", 'import { getOverview } from "@saldo/core/analytics";\n');
+    write("packages/assistant/src/tools.ts", 'import { openDatabase } from "@saldo/core/database";\nimport type { PlanLine } from "@saldo/engine/plan";\n');
+    write("packages/web/src/app.ts", 'import { getOverview } from "@saldo/core/analytics";\nimport type { AssistantService } from "@saldo/assistant/types";\n');
+    write("packages/desktop/src/backend.ts", 'import { createApp } from "@saldo/web/app";\nimport { openDatabase } from "@saldo/core/database";\n');
+    write("packages/desktop/src/preload.cts", 'const { contextBridge } = require("electron");\n');
     write("scripts/dev/tool.ts", 'import { getPlan } from "@saldo/engine/plan";\n');
     const clean = checkTree(root);
     if (clean.violations.length) throw new Error(`clean tree reported violations:\n${clean.violations.join("\n")}`);
@@ -200,6 +209,12 @@ function selfTest() {
       "packages/engine/src/relative.ts": 'import { openDatabase } from "../../core/src/database.js";\n',
       "packages/web/src/undeclared.ts": 'import type { PlanLine } from "@saldo/engine/plan";\n',
       "packages/web/frontend/e2e/server.mjs": 'import { getPlan } from "../../../engine/dist/src/plan.js";\n',
+      "packages/engine/src/up-assistant.ts": 'import type { TurnEvent } from "@saldo/assistant/types";\n',
+      "packages/assistant/src/up-web.ts": 'import { createApp } from "@saldo/web/app";\n',
+      "packages/web/src/up-desktop.ts": 'const vault = require("@saldo/desktop/vault");\n',
+      "packages/core/src/up-desktop.ts": 'export type { Vault } from "@saldo/desktop/vault";\n',
+      "packages/desktop/src/undeclared.ts": 'import type { AssistantService } from "@saldo/assistant/types";\n',
+      "packages/desktop/src/relative.cts": 'const { createApp } = require("../../web/src/app.js");\n',
       // Joined at run time so this file does not trip its own check.
       "scripts/dev/reach.ts": ["import", JSON.stringify("../../packages/core/src/database.js")].join(" ") + ";\n",
     };
