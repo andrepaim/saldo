@@ -104,6 +104,30 @@ describe("ChatGPT session: sign-in", () => {
     assert.equal((await session.account()).connected, true);
   });
 
+  it("runs one sign-in at a time: a second Connect replaces the first, and every listener closes", async () => {
+    const opened: URL[] = [];
+    const session = createChatGptSession({ secrets: memorySecretStore(), secretName: "chatgpt", fetchImpl: recordingFetch(() => Response.json({})).fetchImpl, now: () => at,
+      signInTimeoutMs: 200, openExternal: async (url) => { opened.push(new URL(url)); } });
+    const listening = (url: URL) => new Promise<boolean>((resolve) => {
+      const socket = net.connect(Number(new URL(url.searchParams.get("redirect_uri") as string).port), "127.0.0.1");
+      socket.on("connect", () => { socket.destroy(); resolve(true); }).on("error", () => resolve(false));
+    });
+    await Promise.all([session.connect(), session.connect()]);
+    assert.equal(opened.length, 2);
+    assert.deepEqual(await Promise.all(opened.map(listening)), [false, true], "only the latest attempt listens");
+    assert.equal((await session.account()).busy, true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(await Promise.all(opened.map(listening)), [false, false], "the timeout closes it");
+    assert.equal((await session.account()).message, "Sign-in timed out. Try again.");
+
+    // A cancel that arrives while Connect is still starting stops it before the browser opens.
+    const starting = session.connect();
+    await session.cancelConnect();
+    assert.equal((await starting).busy, false);
+    assert.equal((await session.account()).busy, false);
+    assert.equal(opened.length, 2);
+  });
+
   it("times out an abandoned sign-in and closes the listener", async () => {
     const { session, callback } = signIn({ timeoutMs: 30 });
     await session.connect();

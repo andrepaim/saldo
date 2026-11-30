@@ -107,6 +107,8 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
   // Bumped whenever the stored account is replaced or forgotten, so a late refresh or sign-in cannot write over it.
   let generation = 0;
   let writes: Promise<void> = Promise.resolve();
+  // The Connect being started, and a count that Cancel and Disconnect bump so a Connect still starting gives up.
+  let starting: Promise<unknown> = Promise.resolve(), attempts = 0;
 
   /** The stored account, or a new one only when the store answered that it holds none (or nothing usable). A store
    * that fails to answer is a failure: a new account would later be saved over the registration and refresh token. */
@@ -153,11 +155,13 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
     return response.ok ? { ok: true, json } : { ok: false, status: response.status, code: oauthErrorCode(json) };
   }
 
+  /** Close an attempt's listener, whether or not it is still the current one; only the current one reports an outcome. */
   function stop(target: Pending | null, outcome: string | null) {
-    if (!target || pending !== target) return;
+    if (!target) return;
     clearTimeout(target.timer);
     target.server.close();
     target.server.closeAllConnections();
+    if (pending !== target) return;
     pending = null;
     message = outcome;
   }
@@ -218,7 +222,15 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
     void finish(target, result);
   }
 
-  async function connect(): Promise<AssistantAccount> {
+  /** One Connect at a time, each after the one before has started: two at once would each open a listener. */
+  function connect(): Promise<AssistantAccount> {
+    const started = attempts;
+    const run = starting.then(() => started === attempts ? begin(started) : snapshot());
+    starting = run.catch(() => undefined);
+    return run;
+  }
+
+  async function begin(started: number): Promise<AssistantAccount> {
     const account = await load();
     stop(pending, null);
     await save();
@@ -231,6 +243,8 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
       message = MESSAGES.notOpened;
       return snapshot();
     }
+    // Cancelled or disconnected while it started.
+    if (started !== attempts) { server.close(); return snapshot(); }
     const attempt: SignInAttempt = {
       state: randomBytes(32).toString("base64url"), nonce: randomBytes(32).toString("base64url"), verifier: randomBytes(32).toString("base64url"),
       redirectUri: loopbackRedirect((server.address() as AddressInfo).port), clientId: account.clientId ?? null,
@@ -299,6 +313,7 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
   }
 
   async function disconnect(): Promise<AssistantAccount> {
+    attempts++;
     stop(pending, null);
     await refreshing?.catch(() => undefined);
     const account = await load();
@@ -322,7 +337,7 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
   return {
     account: readable(async () => { await load(); return snapshot(); }),
     connect: readable(connect),
-    cancelConnect: async () => { stop(pending, null); return snapshot(); },
+    cancelConnect: async () => { attempts++; stop(pending, null); return snapshot(); },
     disconnect: readable(disconnect),
     selectModel: readable(async (id: string) => {
       const account = await load();
