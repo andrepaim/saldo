@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { api, REQUEST_MARKER } from "./api";
+import { REQUEST_MARKER } from "./api";
+import { loadAccount, useAccountEpoch } from "./assistant-account";
 import { FormattedText } from "./FormattedText";
 import type { AssistantAccount, ChatMessage, TurnErrorCode, TurnEvent } from "./host";
 
@@ -90,6 +91,8 @@ const readNotice = () => { try { return localStorage.getItem(NOTICE_KEY) === "ac
 export function ChatPage({ active, onSettings }: { active: boolean; onSettings: () => void }) {
   const [account, setAccount] = useState<AssistantAccount | null>(null);
   const [accountError, setAccountError] = useState("");
+  // Nothing is sent until the account has been asked since the page was last shown: it may have changed in Settings.
+  const [confirmed, setConfirmed] = useState(false);
   const [accepted, setAccepted] = useState(readNotice);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [draft, setDraft] = useState("");
@@ -101,23 +104,31 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   const pinned = useRef(true);
   const visible = useRef(active);
   visible.current = active;
-  const loadAccount = () => {
-    setAccountError("");
-    api<AssistantAccount>("/api/assistant").then(setAccount).catch((error) => setAccountError(error instanceof Error ? error.message : "unknown error"));
+  const checkAccount = () => {
+    setAccountError(""); setConfirmed(false);
+    loadAccount().then((next) => { setAccount(next); setConfirmed(true); }).catch((error) => setAccountError(error instanceof Error ? error.message : "unknown error"));
   };
-  // The page stays mounted while hidden, so the account is asked again on each return: it may have changed in Settings.
-  useEffect(() => { if (active) loadAccount(); }, [active]);
+  // The page stays mounted while hidden, so the account is asked again on each return.
+  useEffect(() => { if (active) checkAccount(); else setConfirmed(false); }, [active]);
   useEffect(() => () => controller.current?.abort(), []);
+  // A different account, or none, ends the conversation: its messages, the draft and any answer still arriving.
+  const epoch = useAccountEpoch();
+  const conversationEpoch = useRef(epoch);
+  useEffect(() => {
+    if (conversationEpoch.current === epoch) return;
+    conversationEpoch.current = epoch;
+    controller.current?.abort(); setEntries([]); setDraft("");
+  }, [epoch]);
   // Follow the answer as it grows, unless the reader has scrolled up to read something earlier.
   useLayoutEffect(() => { if (active && pinned.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [entries, active]);
-  const ready = Boolean(account?.connected && accepted);
+  const ready = Boolean(account?.connected && accepted && confirmed);
   useEffect(() => { if (ready && active) composer.current?.focus(); }, [ready, active]);
 
   const update = (id: number, change: (entry: Extract<Entry, { role: "assistant" }>) => Extract<Entry, { role: "assistant" }>) =>
     setEntries((list) => list.map((entry) => entry.id === id && entry.role === "assistant" ? change(entry) : entry));
   const ask = async (text: string, base: Entry[] = entries) => {
     const question = text.trim();
-    if (!question || controller.current) return;
+    if (!question || controller.current || !ready) return;
     const history = historyFor(base);
     const askedId = nextId.current++;
     const id = nextId.current++;
@@ -178,8 +189,8 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void ask(draft); }
   };
 
-  if (!account) return accountError
-    ? <div className="empty error"><h2>Couldn’t check the ChatGPT account</h2><p>{accountError}</p><button type="button" className="secondary" onClick={loadAccount}>Try again</button></div>
+  if (!account || accountError) return accountError
+    ? <div className="empty error"><h2>Couldn’t check the ChatGPT account</h2><p>{accountError}</p><button type="button" className="secondary" onClick={checkAccount}>Try again</button></div>
     : <div className="loading" role="status"><span /><p>Checking your ChatGPT account…</p></div>;
   if (!account.connected) return <section className="card chat-gate" aria-labelledby="chat-gate-title">
     <h2 id="chat-gate-title">Connect ChatGPT to start chatting</h2>
@@ -209,7 +220,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       {!entries.length && <div className="chat-empty">
         <h2>Ask about your money</h2>
         <p>For example:</p>
-        <div className="chat-suggestions">{SUGGESTIONS.map((text) => <button key={text} type="button" className="secondary" onClick={() => ask(text)}>{text}</button>)}</div>
+        <div className="chat-suggestions">{SUGGESTIONS.map((text) => <button key={text} type="button" className="secondary" onClick={() => ask(text)} disabled={!ready}>{text}</button>)}</div>
       </div>}
       {entries.map((entry) => entry.role === "user"
         ? <div key={entry.id} className="chat-message user"><span className="sr-only">You asked: </span>{entry.text}</div>
@@ -223,7 +234,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
           {entry.state === "error" && entry.error && entry.error !== "cancelled" && <div className="chat-error" role="alert">
             <p>{entry.refusal ?? ERRORS[entry.error].text}</p>
             {ERRORS[entry.error].action === "settings" && <button type="button" className="secondary" onClick={onSettings}>Open Settings</button>}
-            {ERRORS[entry.error].action === "retry" && !entry.refusal && <button type="button" className="secondary" onClick={() => retry(entry)} disabled={streaming}>Try again</button>}
+            {ERRORS[entry.error].action === "retry" && !entry.refusal && <button type="button" className="secondary" onClick={() => retry(entry)} disabled={streaming || !ready}>Try again</button>}
           </div>}
         </article>)}
     </div>
@@ -234,7 +245,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
         placeholder="Ask about your spending, cards or plan. Enter sends, Shift+Enter starts a new line." />
       {streaming
         ? <button type="button" className="secondary" onClick={stop} aria-label="Stop the answer">Stop</button>
-        : <button type="submit" className="primary" disabled={!draft.trim()}>Send</button>}
+        : <button type="submit" className="primary" disabled={!draft.trim() || !ready}>Send</button>}
     </form>
   </div>;
 }

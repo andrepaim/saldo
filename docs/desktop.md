@@ -262,8 +262,10 @@ other pages, such as Activity, and while the window is hidden in the tray: the
 messages, a question you have half typed and the answer to a question still
 being written are all there when you come back. An answer that is still
 arriving when you leave keeps arriving, so it is finished when you return.
-**New chat** clears everything, and so does quitting Saldo. Saldo keeps no
-chat history on disk. Press **Stop** to end an answer early; it stays with what
+**New chat** clears everything, and so does quitting Saldo. So does
+**Disconnect ChatGPT**, or a sign-in that ends, even if you then sign in again
+with the same account: a conversation is never continued under another
+sign-in. Saldo keeps no chat history on disk. Press **Stop** to end an answer early; it stays with what
 had arrived and a "Stopped." note.
 
 ## Where your data lives
@@ -393,8 +395,13 @@ stored keys are saved or removed, so the tray follows both.
 
 On the dashboard side, `ChatPage` stays mounted, hidden, once opened, so its
 conversation and any turn in progress live in that component while the window
-is open; Settings and the sync indicator read `SyncStatus.configured` to show
-the not-syncing state.
+is open. Every `AssistantAccount` the dashboard receives, from Chat or
+Settings, passes through `frontend/src/assistant-account.ts`, which starts a
+new epoch whenever the account changes or disconnects; the conversation, the
+draft and any turn in progress belong to one epoch and are dropped when it
+ends. Chat also asks for the account each time it is shown and sends nothing
+until that answer arrives. Settings and the sync indicator read
+`SyncStatus.configured` to show the not-syncing state.
 
 ### The per-launch token
 

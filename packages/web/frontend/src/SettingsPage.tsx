@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { api } from "./api";
+import { loadAccount, postAccount } from "./assistant-account";
 import { Card } from "./components";
 import { exactTime, friendlyTime, getSyncStatus, sentence, type AssistantAccount, type HostInfo, type PluggySettings, type SyncSchedule, type SyncStatus } from "./host";
 import { locateProblem, PluggyForm, type FormProblem, type PluggyAccessInput } from "./PluggyForm";
@@ -167,7 +168,7 @@ function AssistantSection() {
   const [account, setAccount] = useState<AssistantAccount | null>(null);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
-  const load = () => api<AssistantAccount>("/api/assistant").then((next) => { setAccount(next); setError(""); }).catch((cause) => setError(`Saldo could not check the ChatGPT account: ${message(cause)}.`));
+  const load = () => loadAccount().then((next) => { setAccount(next); setError(""); }).catch((cause) => setError(`Saldo could not check the ChatGPT account: ${message(cause)}.`));
   useEffect(() => { void load(); }, []);
   // While a sign-in is open in the browser, follow it until it ends.
   useEffect(() => {
@@ -177,7 +178,7 @@ function AssistantSection() {
   }, [account?.busy]);
   const act = async (path: string, body?: unknown) => {
     setWorking(true); setError("");
-    try { setAccount(await api<AssistantAccount>(path, { method: "POST", body: JSON.stringify(body ?? {}) })); }
+    try { setAccount(await postAccount(path, body)); }
     catch (cause) { setError(`That did not work: ${message(cause)}. Try again.`); }
     finally { setWorking(false); }
   };

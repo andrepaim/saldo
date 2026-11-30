@@ -211,6 +211,83 @@ test.describe("desktop chat", () => {
     await expect(page.locator(".chat-message")).toHaveCount(0);
   });
 
+  test("a conversation belongs to the ChatGPT account it was had with: switching accounts in Settings clears it", async ({ page }) => {
+    await acceptNotice(page);
+    let polls = 0, next = connectedAccount();
+    const mock = await mockDesktopHost(page, { account: connectedAccount(), on: {
+      // The browser sign-in finishes on the second check after it starts, as whichever account `next` is.
+      "GET /api/assistant": (_, host) => {
+        if (host.account.busy && ++polls >= 2) host.account = next;
+        return { json: host.account };
+      },
+    } });
+    const switchTo = async (account: ReturnType<typeof connectedAccount>) => {
+      next = account; polls = 0;
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Disconnect ChatGPT" }).click();
+      await page.getByRole("button", { name: "Continue with ChatGPT" }).click();
+      await expect(page.getByText(`Signed in as ${account.label}.`)).toBeVisible();
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
+    };
+    const answer = page.getByRole("article", { name: "Answer" });
+    await page.goto("/#chat");
+    await ask(page, "Question asked as the first account");
+    await expect(answer).toHaveText("Invented answer.");
+    await page.getByLabel("Your question").fill("Draft typed as the first account");
+
+    // Another registration under the same e-mail, then a different e-mail.
+    for (const account of [connectedAccount(), connectedAccount({ label: "user@example.com" })]) {
+      await switchTo(account);
+      await expect(page.locator(".chat-message")).toHaveCount(0);
+      await expect(page.getByLabel("Your question")).toHaveValue("");
+      await ask(page, `Question asked as ${account.label}`);
+      await expect(answer).toHaveText("Invented answer.");
+      expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: `Question asked as ${account.label}` });
+      await page.getByLabel("Your question").fill(`Draft typed as ${account.label}`);
+    }
+  });
+
+  test("an answer still arriving ends when the account is disconnected, and nothing is sent until the account is checked again", async ({ page }) => {
+    await acceptNotice(page);
+    let polls = 0;
+    const mock = await mockDesktopHost(page, { account: connectedAccount(), on: {
+      "GET /api/assistant": (_, host) => {
+        if (host.account.busy && ++polls >= 2) host.account = connectedAccount();
+        return { json: host.account };
+      },
+    } });
+    const stream = await streamingTurns(page);
+    try {
+      await page.goto("/#chat");
+      await ask(page, "Question asked as the first account");
+      await stream.opened();
+      stream.send({ type: "text", delta: "So far " });
+      await expect(page.getByRole("article", { name: "Answer" })).toContainText("So far");
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Disconnect ChatGPT" }).click();
+      await expect.poll(() => stream.state.closed).toBe(true);
+      await page.getByRole("button", { name: "Continue with ChatGPT" }).click();
+      await expect(page.getByText("Signed in as someone@example.test.")).toBeVisible();
+
+      // Back in Chat, the account is asked again before anything can be sent.
+      let release: () => void = () => undefined;
+      const checked = new Promise<void>((resolve) => { release = resolve; });
+      mock.on["GET /api/assistant"] = async (_, host) => { await checked; return { json: host.account }; };
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
+      await expect(page.locator(".chat-message")).toHaveCount(0);
+      await ask(page, "Question asked before the account is checked");
+      await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+      expect(stream.state.bodies).toHaveLength(1);
+      release();
+      await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
+      await page.getByLabel("Your question").press("Enter");
+      await stream.opened();
+      expect(stream.state.bodies[1]).toEqual({ history: [], question: "Question asked before the account is checked" });
+      stream.send({ type: "done" });
+      stream.end();
+    } finally { await stream.close(); }
+  });
+
   test("an answer still arriving when the user leaves keeps arriving and is there on return", async ({ page }) => {
     await acceptNotice(page);
     await mockDesktopHost(page, { account: connectedAccount() });
