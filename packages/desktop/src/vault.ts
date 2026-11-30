@@ -33,6 +33,11 @@ export interface VaultOptions {
 }
 
 const exists = (file: string) => fs.access(file).then(() => true, () => false);
+/** Forces a file's contents to disk, so a power loss right after the rename cannot leave an empty or partial vault. */
+async function flush(file: string) {
+  const handle = await fs.open(file, "r+");
+  try { await handle.sync(); } finally { await handle.close(); }
+}
 
 /** The vault file exists but could not be read or decrypted. */
 class Unreadable extends PublicError {
@@ -124,9 +129,11 @@ export function createVault(options: VaultOptions): SecretStore {
       if (replacing) {
         const backup = `${replacing}.unreadable-${Date.now()}`;
         await fs.copyFile(replacing, backup, fsConstants.COPYFILE_EXCL);
+        await flush(backup);
         warn(`The secrets file that could not be read is kept as ${backup}; the keys just entered replace it.`);
       }
       await fs.writeFile(temporary, bytes, { mode: 0o600 });
+      await flush(temporary);
       await fs.rename(temporary, file);
     } catch {
       await fs.rm(temporary, { force: true });
