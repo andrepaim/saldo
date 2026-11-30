@@ -3,6 +3,7 @@
 //
 //   node scripts/smoke.mjs              Electron on the built shell in this checkout (after npm run build)
 //   node scripts/smoke.mjs --packaged   the unpacked app scripts/dist.mjs left in out/
+//   node scripts/smoke.mjs --app <exe>  an app installed elsewhere, run where it is (CI's installer check)
 //
 // The packaged app runs from a copy in a temporary directory: inside the checkout, a package missing from the app
 // would still be found in the repository's node_modules, and the test would pass for the wrong reason.
@@ -16,8 +17,12 @@ import { DESKTOP, platformEntry } from "./layout.mjs";
 
 const TIMEOUT_MS = 180_000;
 const packaged = process.argv.includes("--packaged");
+const installed = process.argv.includes("--app") ? process.argv[process.argv.indexOf("--app") + 1] : undefined;
 let command, args, copy;
-if (packaged) {
+if (installed) {
+  if (!fs.existsSync(installed)) { console.error(`no app at ${installed}`); process.exit(1); }
+  [command, args] = [installed, ["--smoke"]];
+} else if (packaged) {
   const { unpacked } = platformEntry();
   if (!fs.existsSync(unpacked)) { console.error(`no packaged app at ${unpacked}; run node scripts/dist.mjs first`); process.exit(1); }
   copy = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-packaged-"));
@@ -33,7 +38,7 @@ if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND
 
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
-console.log(`self-test: ${packaged ? "packaged app" : "checkout"} (${command} ${args.join(" ")})`);
+console.log(`self-test: ${installed ? "installed app" : packaged ? "packaged app" : "checkout"} (${command} ${args.join(" ")})`);
 // Piped rather than inherited: a Windows GUI executable writes nothing to a console it did not open.
 const child = spawn(command, args, { cwd: DESKTOP, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 child.stdout.pipe(process.stdout);
