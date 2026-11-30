@@ -322,10 +322,10 @@ test.describe("desktop chat", () => {
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
 
     // The same connection with another label (its e-mail changed) is the same account: the conversation stays.
-    await away(connectedAccount({ label: "renamed@example.test" }));
+    await away(connectedAccount({ label: "user@example.com" }));
     await expect(page.locator(".chat-message.user")).toHaveText("You asked: Question asked as the first account");
     // A different connection under the same label is another account: the conversation ends.
-    await away(connectedAccount({ label: "renamed@example.test", connectionId: "invented-connection-2" }));
+    await away(connectedAccount({ label: "user@example.com", connectionId: "invented-connection-2" }));
     await expect(page.locator(".chat-message")).toHaveCount(0);
     await ask(page, "Question asked as the second account");
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
