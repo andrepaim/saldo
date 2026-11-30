@@ -31,7 +31,7 @@ as a spreadsheet or signal meter on the taskbar.
 | `index.html`, `styles.css`, `app.js` | The proposal page: recommendation, concepts, actual sizes and enlarged rasters, Windows and other mock-ups, single colour, construction, and the files that would change. Two controls switch every preview between the four concepts and between light and dark. |
 | `icons.js` | The geometry of all four concepts on a 48-unit grid, and the SVG drawing. The page and the masters both come from it. |
 | `assets/*.svg` | SVG masters: colour and single colour for each concept; for Running line also the attention pair, the hinted 24 px pair and the dark-theme tile. |
-| `build-assets.cjs` | Writes `assets/` from `icons.js`: `node design/icon-proposal/build-assets.cjs`. |
+| `build-assets.cjs` | Writes `assets/`, and the chosen mark's masters in `branding/`, from `icons.js`: `node design/icon-proposal/build-assets.cjs`. |
 | `tools/check.cjs` | The browser check and review screenshots (see below). |
 
 Everything is local: system fonts (Segoe UI Variable first), no scripts or styles from other sites, no analytics.

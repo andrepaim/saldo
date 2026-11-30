@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Writes the SVG masters in assets/ from the geometry in icons.js, the same file the page draws from.
+// Writes the SVG masters in assets/, and the chosen mark's masters in branding/ at the repository root, from the
+// geometry in icons.js, the same file the page draws from.
 // Run from anywhere: node design/icon-proposal/build-assets.cjs
 "use strict";
 const fs = require("node:fs");
@@ -29,9 +30,28 @@ const files = {
   "saldo-three-bars-mono.svg": ["bars", { mode: "mono", title: "Saldo" }],
 };
 
-for (const [name, [key, options]] of Object.entries(files)) {
-  const id = name.replace(/\.svg$/, "");
+// The chosen mark's masters, at the repository root: Running line, selected on 30 November 2026.
+const branding = path.join(here, "..", "..", "branding");
+fs.mkdirSync(branding, { recursive: true });
+
+const brandingFiles = {
+  "icon.svg": ["running", { title: "Saldo" }],
+  "icon-attention.svg": ["running", { attention: true, title: "Saldo, needs attention" }],
+  "icon-24.svg": ["running", { hint24: true, title: "Saldo" }],
+  "icon-24-attention.svg": ["running", { hint24: true, attention: true, title: "Saldo, needs attention" }],
+  "mark.svg": ["running", { mode: "mono", title: "Saldo" }],
+  "mark-attention.svg": ["running", { mode: "mono", attention: true, title: "Saldo, needs attention" }],
+};
+
+function write(dir, name, key, options, id) {
   const text = I.svg(key, { ...options, id }).replace("<svg ", '<svg width="48" height="48" ');
-  fs.writeFileSync(path.join(out, name), `${text}\n`);
-  console.log(path.relative(process.cwd(), path.join(out, name)));
+  fs.writeFileSync(path.join(dir, name), `${text}\n`);
+  console.log(path.relative(process.cwd(), path.join(dir, name)));
+}
+
+for (const [name, [key, options]] of Object.entries(files)) {
+  write(out, name, key, options, name.replace(/\.svg$/, ""));
+}
+for (const [name, [key, options]] of Object.entries(brandingFiles)) {
+  write(branding, name, key, options, `saldo-${name.replace(/\.svg$/, "")}`);
 }
