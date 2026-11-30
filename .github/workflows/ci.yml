@@ -25,9 +25,12 @@ jobs:
     # - unit: the current Node 24 line installs, typechecks and runs the unit
     #   tests: what can break there is the native module build and the
     #   runtime, not the browser flows;
-    # - smoke: exactly 22.12.0, the minimum engines promises to users, builds
-    #   and runs the built CLI and server with plain Node. tsx worker threads
-    #   cannot load .ts files on that release, so the suites are not run there.
+    # - smoke: exactly 22.14.0, the minimum engines promises to users, builds
+    #   and runs the built CLI and server with plain Node. The floor is the
+    #   SQLite driver's: better-sqlite3 13's prebuilt binary needs Node-API
+    #   version 10, which Node first offers in 22.14.0 (on 22.12.0 it crashes
+    #   on the first database open). Vite's own floor, 22.12, is below it.
+    #   Only the built output runs here, not the suites under tsx.
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +39,7 @@ jobs:
             leg: full
           - node: "24"
             leg: unit
-          - node: "22.12.0"
+          - node: "22.14.0"
             leg: smoke
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
