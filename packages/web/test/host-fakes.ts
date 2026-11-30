@@ -41,7 +41,8 @@ export function fakeSync() {
 export type TurnScript = (input: { history: ChatMessage[]; question: string; signal: AbortSignal }) => AsyncIterable<TurnEvent>;
 
 export function fakeAssistant(script: TurnScript = async function* () { yield { type: "text", delta: "Invented answer." }; yield { type: "done" }; }) {
-  let account: AssistantAccount = { connected: false, busy: false, label: null, models: [{ id: "invented-model-a", label: "Model A" }, { id: "invented-model-b", label: "Model B" }], model: null, message: null };
+  let account: AssistantAccount = { connected: false, busy: false, label: null, models: [{ id: "invented-model-a", label: "Model A" }, { id: "invented-model-b", label: "Model B" }], model: null, message: null,
+    canDisconnect: false, connectionId: null };
   const turns: Array<{ history: ChatMessage[]; question: string; signal: AbortSignal }> = [];
   const state = { script };
   const update = (patch: Partial<AssistantAccount>) => { account = { ...account, ...patch }; return structuredClone(account); };
@@ -49,14 +50,14 @@ export function fakeAssistant(script: TurnScript = async function* () { yield { 
     account: async () => structuredClone(account),
     connect: async () => update({ busy: true, message: "Finish signing in in your browser." }),
     cancelConnect: async () => update({ busy: false, message: null }),
-    disconnect: async () => update({ connected: false, label: null, model: null }),
+    disconnect: async () => update({ connected: false, label: null, model: null, canDisconnect: false, connectionId: null }),
     async selectModel(id) {
       if (!account.models.some((model) => model.id === id)) throw new SaldoError("VALIDATION_ERROR", "That model is not available.");
       return update({ model: id });
     },
     turn(input) { turns.push(input); return state.script(input); },
   };
-  return { service, turns, state };
+  return { service, turns, state, setAccount: update };
 }
 
 export function fakeHost(overrides: Partial<HostServices> = {}) {

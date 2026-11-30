@@ -2,7 +2,8 @@ import { useSyncExternalStore } from "react";
 import { api } from "./api";
 import type { AssistantAccount } from "./host";
 
-const accountIdentity = (account: AssistantAccount) => account.connected ? account.label ?? "" : null;
+// Two accounts can share a label, so the host's opaque ID decides when there is one.
+const accountIdentity = (account: AssistantAccount) => account.connected ? account.connectionId ?? account.label ?? "" : null;
 
 // Every answer about the ChatGPT account passes through here, whichever page asked. Each change of account starts a
 // new epoch, and a disconnect is a change, so signing in again under the same name still starts one. A conversation

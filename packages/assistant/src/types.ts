@@ -2,8 +2,13 @@
  * account, the models the plan offers and the selected one's id, and `message`, a short note for the user.
  * `canDisconnect` is true while Saldo holds anything for an account, including a registration that cannot answer
  * questions (plan use was not allowed, or the sign-in ended): offer Disconnect then, since it is also how to switch to
- * another account. */
-export type AssistantAccount = { connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null; canDisconnect?: boolean };
+ * another account. `connectionId` is an opaque random ID while connected, the same for as long as the same ChatGPT account
+ * stays signed in here and new for any other: a page tells accounts apart by it, since two can share a label. It is
+ * neither the client ID nor the account's subject, and means nothing outside this computer. */
+export type AssistantAccount = {
+  connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null;
+  canDisconnect?: boolean; connectionId?: string | null;
+};
 
 /** What one turn streams: answer text as it arrives, the read tools the model calls, and a final `done` or `error`. */
 export type TurnEvent =

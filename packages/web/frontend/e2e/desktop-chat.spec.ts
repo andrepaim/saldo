@@ -297,7 +297,7 @@ test.describe("desktop chat", () => {
     await page.getByLabel("Your question").fill("Draft typed as the first account");
 
     // Another registration under the same e-mail, then a different e-mail.
-    for (const account of [connectedAccount(), connectedAccount({ label: "user@example.com" })]) {
+    for (const account of [connectedAccount({ connectionId: "invented-connection-2" }), connectedAccount({ label: "user@example.com", connectionId: "invented-connection-3" })]) {
       await switchTo(account);
       await expect(page.locator(".chat-message")).toHaveCount(0);
       await expect(page.getByLabel("Your question")).toHaveValue("");
@@ -306,6 +306,30 @@ test.describe("desktop chat", () => {
       expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: `Question asked as ${account.label}` });
       await page.getByLabel("Your question").fill(`Draft typed as ${account.label}`);
     }
+  });
+
+  test("tells accounts apart by the host's connection ID, not the label, even when the page never saw a disconnect", async ({ page }) => {
+    await acceptNotice(page);
+    const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "text", delta: "Invented answer." }, { type: "done" }]) }) } });
+    const away = async (account: ReturnType<typeof connectedAccount>) => {
+      await page.getByRole("button", { name: "Activity", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Activity");
+      mock.account = account;
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
+    };
+    await page.goto("/#chat");
+    await ask(page, "Question asked as the first account");
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
+
+    // The same connection with another label (its e-mail changed) is the same account: the conversation stays.
+    await away(connectedAccount({ label: "renamed@example.test" }));
+    await expect(page.locator(".chat-message.user")).toHaveText("You asked: Question asked as the first account");
+    // A different connection under the same label is another account: the conversation ends.
+    await away(connectedAccount({ label: "renamed@example.test", connectionId: "invented-connection-2" }));
+    await expect(page.locator(".chat-message")).toHaveCount(0);
+    await ask(page, "Question asked as the second account");
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question asked as the second account" });
   });
 
   test("an answer still arriving ends when the account is disconnected, and nothing is sent until the account is checked again", async ({ page }) => {

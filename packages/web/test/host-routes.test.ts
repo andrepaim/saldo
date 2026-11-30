@@ -219,6 +219,19 @@ describe("host routes", () => {
     assert.deepEqual([unknown.statusCode, unknown.json().error], [400, "That model is not available."]);
   });
 
+  it("passes the account's Disconnect offer and connection ID to the page unchanged", async () => {
+    await build();
+    for (const account of [{ connected: false, canDisconnect: true, connectionId: null }, { connected: true, label: "someone@example.test", canDisconnect: true, connectionId: "invented-connection-1" }]) {
+      fakes.assistant.setAccount(account);
+      for (const route of ["GET /api/assistant", "POST /api/assistant/cancel-connect"]) {
+        const [method, url] = route.split(" ") as [Method, string];
+        assert.deepEqual((await request(app, method, url)).json(), await fakes.assistant.service.account(), route);
+      }
+      const shown = (await request(app, "GET", "/api/assistant")).json();
+      assert.deepEqual([shown.connected, shown.canDisconnect, shown.connectionId], [account.connected, account.canDisconnect, account.connectionId]);
+    }
+  });
+
   it("asks for the request marker on every host mutation", async () => {
     await build();
     for (const route of [...HOST_ROUTES, ...ASSISTANT_ROUTES].filter((route) => !route.startsWith("GET "))) {

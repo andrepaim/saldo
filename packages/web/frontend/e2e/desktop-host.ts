@@ -11,7 +11,10 @@ export type SyncStatus = {
   configured: boolean; running: boolean; lastRun: { at: string; ok: boolean; error?: string; kind?: "credentials" | "item" | "network" | "busy" | "other"; counts?: Record<string, number> } | null;
   lastSuccessAt: string | null; nextRunAt: string | null; schedule: SyncSchedule;
 };
-export type Account = { connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null };
+export type Account = {
+  connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null;
+  canDisconnect?: boolean; connectionId?: string | null;
+};
 type Recorded = { method: string; path: string; body: unknown };
 type Reply = { status?: number; json?: unknown; sse?: string } | "continue";
 
@@ -22,8 +25,9 @@ export function syncStatus(overrides: Partial<SyncStatus> = {}): SyncStatus {
 }
 
 export const MODELS = [{ id: "invented-model-a", label: "Invented Model A" }, { id: "invented-model-b", label: "Invented Model B" }];
-export const connectedAccount = (overrides: Partial<Account> = {}): Account => ({ connected: true, busy: false, label: "someone@example.test", models: MODELS, model: MODELS[0].id, message: null, ...overrides });
-export const signedOut = (overrides: Partial<Account> = {}): Account => ({ connected: false, busy: false, label: null, models: [], model: null, message: null, ...overrides });
+export const connectedAccount = (overrides: Partial<Account> = {}): Account => ({ connected: true, busy: false, label: "someone@example.test", models: MODELS, model: MODELS[0].id, message: null,
+  canDisconnect: true, connectionId: "invented-connection-1", ...overrides });
+export const signedOut = (overrides: Partial<Account> = {}): Account => ({ connected: false, busy: false, label: null, models: [], model: null, message: null, canDisconnect: false, connectionId: null, ...overrides });
 
 /** An SSE body: one `data:` line per event, plus a comment line a server may send to keep the connection open. */
 export const sse = (events: unknown[]) => `: open\n\n${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}`;

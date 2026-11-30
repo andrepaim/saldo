@@ -21,6 +21,8 @@ interface StoredAccount {
   hostId: string;
   clientId?: string;
   subject?: string;
+  /** Random, and kept while the same subject stays signed in on the same registration; the page's AssistantAccount.connectionId. */
+  connectionId?: string;
   label?: string | null;
   accessToken?: string;
   refreshToken?: string | null;
@@ -121,6 +123,8 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed && typeof parsed.hostId === "string") stored = parsed;
     } catch { stored = null; }
+    // A registration saved without one gets it here; it is saved with the next change.
+    if (stored?.clientId && typeof stored.connectionId !== "string") stored.connectionId = randomUUID();
     if (message === MESSAGES.unreadable) message = null;
     return data ??= stored ?? { version: 1, hostId: `urn:uuid:${randomUUID()}` };
   }
@@ -141,7 +145,7 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
     // forgets it, which is also how another account can sign in.
     const canDisconnect = !!account && (!!account.clientId || !!account.accessToken || !!account.refreshToken);
     return { connected, busy: !!pending, label: connected ? account?.label || "ChatGPT account" : null, models: connected ? [...(account?.models ?? [])] : [],
-      model: connected ? account?.model ?? null : null, message, canDisconnect };
+      model: connected ? account?.model ?? null : null, message, canDisconnect, connectionId: connected ? account?.connectionId ?? null : null };
   };
   const forgetTokens = (account: StoredAccount) => {
     for (const key of ["accessToken", "refreshToken", "idToken", "expiresAt", "scopes", "models", "model", "label"] as const) delete account[key];
@@ -183,7 +187,7 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
       if (account.clientId === result.clientId && account.subject && account.subject !== identity.subject) return stop(target, MESSAGES.otherAccount);
       const keep = account.clientId === result.clientId && account.subject === identity.subject;
       generation++;
-      data = { version: 1, hostId: account.hostId, clientId: result.clientId, subject: identity.subject, label: identity.email,
+      data = { version: 1, hostId: account.hostId, clientId: result.clientId, subject: identity.subject, connectionId: (keep && account.connectionId) || randomUUID(), label: identity.email,
         accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, idToken: tokens.idToken, expiresAt: now() + tokens.expiresInSeconds * 1000,
         // Only the scopes the token endpoint granted decide plan use; the callback's are not a grant.
         scopes: tokens.scopes ?? [], models: keep ? account.models ?? [] : [], model: keep ? account.model ?? null : null };
@@ -288,7 +292,7 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
   async function expire(account: StoredAccount, client: boolean): Promise<AssistantError> {
     generation++;
     forgetTokens(account);
-    if (client) { delete account.clientId; delete account.subject; }
+    if (client) { delete account.clientId; delete account.subject; delete account.connectionId; }
     message = MESSAGES.expired;
     await save();
     return new AssistantError("not_connected", MESSAGES.expired);

@@ -189,6 +189,7 @@ test.describe("desktop settings", () => {
   });
 
   test("a sign-in that cannot be used can still be disconnected, to switch to another account", async ({ page }) => {
+    const held = "Saldo still holds a ChatGPT sign-in on this computer. To use another ChatGPT account, disconnect it first.";
     const notes = [
       "You are signed in, but ChatGPT plan use was not allowed. Continue with ChatGPT again and allow it to ask questions.",
       "Your ChatGPT sign-in has ended. Continue with ChatGPT to reconnect.",
@@ -196,17 +197,33 @@ test.describe("desktop settings", () => {
       null,
     ];
     for (const note of notes) {
-      const mock = await mockDesktopHost(page, { account: signedOut({ message: note }) });
+      const mock = await mockDesktopHost(page, { account: signedOut({ message: note, canDisconnect: true }) });
       await page.goto("/#settings");
       await page.reload();
       const section = page.locator(".assistant-state");
       await expect(section.getByRole("button", { name: "Continue with ChatGPT" })).toBeVisible();
-      await expect(section).toContainText("Signed in with another ChatGPT account before? Disconnect it first, then continue with the other account.");
+      await expect(section).toContainText(held);
       await section.getByRole("button", { name: "Disconnect ChatGPT" }).click();
       await expect(page.getByText("Disconnected from ChatGPT.")).toBeVisible();
       expect(mock.sent("POST", "/api/assistant/disconnect")).toHaveLength(1);
+      // Nothing is held any more, so only Continue is on offer.
+      await expect(section.getByRole("button", { name: "Disconnect ChatGPT" })).toHaveCount(0);
+      await expect(section).not.toContainText(held);
       await page.getByRole("button", { name: "Continue with ChatGPT" }).click();
       await expect(page.getByText("Finish signing in in your browser.")).toBeVisible();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+
+  test("offers no Disconnect when Saldo holds no ChatGPT sign-in, or when the host does not say it does", async ({ page }) => {
+    for (const account of [signedOut(), signedOut({ message: "Sign-in timed out. Try again." }), signedOut({ canDisconnect: undefined })]) {
+      await mockDesktopHost(page, { account });
+      await page.goto("/#settings");
+      await page.reload();
+      const section = page.locator(".assistant-state");
+      await expect(section.getByRole("button", { name: "Continue with ChatGPT" })).toBeVisible();
+      await expect(section.getByRole("button", { name: "Disconnect ChatGPT" })).toHaveCount(0);
+      await expect(section).not.toContainText("Saldo still holds a ChatGPT sign-in");
       await page.unrouteAll({ behavior: "wait" });
     }
   });

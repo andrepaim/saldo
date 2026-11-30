@@ -189,12 +189,14 @@ function AssistantSection() {
         <div className="form-actions"><button type="button" className="secondary" onClick={() => act("/api/assistant/cancel-connect")} disabled={working}>Cancel sign-in</button></div>
       </div>
       // A sign-in without plan use, or one that has ended, keeps its registration, and a sign-in with another account is
-      // refused while it does. The account answer cannot say whether one is kept, so Disconnect is always on offer here.
+      // refused while it does: Disconnect is on offer whenever the host says it holds one.
       : !account.connected ? <div className="assistant-state">
         <p className="settings-text">Chat uses your own ChatGPT Plus or Pro plan. Continuing opens your browser so you can sign in to ChatGPT.</p>
         <div className="form-actions"><button type="button" className="primary" onClick={() => act("/api/assistant/connect")} disabled={working}>Continue with ChatGPT</button></div>
-        <p className="settings-text">Signed in with another ChatGPT account before? Disconnect it first, then continue with the other account.</p>
-        <div className="form-actions"><button type="button" className="secondary" onClick={() => act("/api/assistant/disconnect")} disabled={working}>Disconnect ChatGPT</button></div>
+        {account.canDisconnect && <>
+          <p className="settings-text">Saldo still holds a ChatGPT sign-in on this computer. To use another ChatGPT account, disconnect it first.</p>
+          <div className="form-actions"><button type="button" className="secondary" onClick={() => act("/api/assistant/disconnect")} disabled={working}>Disconnect ChatGPT</button></div>
+        </>}
       </div>
       : <div className="assistant-state">
         <p className="settings-text">Signed in{account.label ? <> as <strong>{account.label}</strong></> : " to ChatGPT"}.</p>

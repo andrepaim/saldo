@@ -57,8 +57,9 @@ describe("ChatGPT session: sign-in", () => {
     const page = await callback({ code: "one-time-code", client_id: "oaiapp_issued" });
     assert.equal(page.status, 200);
     await settle(session);
-    const account = await session.account();
-    assert.deepEqual(account, { connected: true, busy: false, label: "someone@example.test", models: [{ id: "model-a", label: "Model A" }], model: "model-a", message: "Connected to ChatGPT.", canDisconnect: true });
+    const account = await session.account(), { connectionId, ...shown } = account;
+    assert.deepEqual(shown, { connected: true, busy: false, label: "someone@example.test", models: [{ id: "model-a", label: "Model A" }], model: "model-a", message: "Connected to ChatGPT.", canDisconnect: true });
+    assert.match(connectionId as string, /^[0-9a-f-]{36}$/);
     assert.deepEqual(verified, [{ clientId: "oaiapp_issued", nonce: url.searchParams.get("nonce") }]);
     const exchange = Object.fromEntries(new URLSearchParams(network.requests[0].body));
     assert.equal(exchange.client_id, "oaiapp_issued");
@@ -134,7 +135,7 @@ describe("ChatGPT session: sign-in", () => {
     const { session, callback } = signIn({ timeoutMs: 30 });
     await session.connect();
     await settle(session);
-    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in timed out. Try again.", canDisconnect: false });
+    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in timed out. Try again.", canDisconnect: false, connectionId: null });
     await assert.rejects(callback({ code: "late", client_id: "oaiapp_issued" }));
   });
 
@@ -159,7 +160,7 @@ describe("ChatGPT session: sign-in", () => {
     await exchange.session.connect();
     await exchange.callback({ code: "x", client_id: "oaiapp_issued" });
     await settle(exchange.session);
-    assert.deepEqual(await exchange.session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in did not finish. Try again.", canDisconnect: false });
+    assert.deepEqual(await exchange.session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: "Sign-in did not finish. Try again.", canDisconnect: false, connectionId: null });
 
     const forged = signIn({ verify: async () => { throw new Error("bad signature"); } });
     await forged.session.connect();
@@ -205,6 +206,38 @@ describe("ChatGPT session: sign-in", () => {
     assert.deepEqual([(await session.account()).connected, (await session.account()).canDisconnect], [false, true]);
     assert.equal((await session.disconnect()).canDisconnect, false);
     assert.deepEqual(await stored(secrets), { version: 1, hostId: connectedAccount(at).hostId });
+  });
+
+  it("names the connection with an opaque ID that lasts while the same account stays signed in, and is new for any other", async () => {
+    let subject = "subject-invented";
+    const { session, secrets, callback } = signIn({ verify: async () => ({ subject, email: "someone@example.test" }) });
+    const connectAs = async () => { await session.connect(); await callback({ code: "x", client_id: "oaiapp_issued" }); await settle(session); return (await session.account()).connectionId; };
+    const first = await connectAs();
+    assert.match(first as string, /^[0-9a-f-]{36}$/);
+    const saved = await stored(secrets);
+    assert.equal(saved.connectionId, first);
+    assert.ok(![saved.clientId, saved.subject, saved.hostId].some((value) => String(value).includes(first as string)), "it is not the client ID, the subject or the host ID");
+    assert.equal(await connectAs(), first, "signing in again as the same account keeps it");
+    const reopened = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: recordingFetch(() => Response.json({})).fetchImpl, now: () => at, openExternal: async () => undefined });
+    assert.equal((await reopened.account()).connectionId, first, "it survives a restart");
+
+    await session.disconnect();
+    assert.equal((await session.account()).connectionId, null);
+    const second = await connectAs();
+    assert.notEqual(second, first, "a new sign-in after Disconnect gets a new one, under the same label");
+    await session.disconnect();
+    subject = "subject-other";
+    const third = await connectAs();
+    assert.equal((await session.account()).label, "someone@example.test");
+    assert.ok(third && third !== first && third !== second);
+
+    // A registration saved without one is given one, kept from then on.
+    const older = connectedStore(at);
+    const loaded = createChatGptSession({ secrets: older, secretName: "chatgpt", fetchImpl: recordingFetch(() => Response.json({})).fetchImpl, now: () => at, openExternal: async () => undefined });
+    const given = (await loaded.account()).connectionId;
+    assert.match(given as string, /^[0-9a-f-]{36}$/);
+    await loaded.selectModel("model-b");
+    assert.equal((await stored(older)).connectionId, given);
   });
 
   it("refuses a different account on a saved registration", async () => {
@@ -290,7 +323,7 @@ describe("ChatGPT session: storage", () => {
     const network = recordingFetch(() => { throw new Error("no request expected"); });
     const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => { opened++; } });
     const unreadable = "Saldo could not read its ChatGPT sign-in on this computer. Try again in a moment.";
-    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: unreadable, canDisconnect: false });
+    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: unreadable, canDisconnect: false, connectionId: null });
     assert.equal((await session.connect()).message, unreadable);
     assert.equal((await session.disconnect()).message, unreadable);
     assert.equal((await session.selectModel("model-b")).message, unreadable);
@@ -315,7 +348,7 @@ describe("ChatGPT session: disconnect", () => {
       ? Response.json({ issuer: "https://auth.openai.com", revocation_endpoint: "https://auth.openai.com/oauth/revoke" }) : new Response("", { status: 200 }));
     const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
     const account = await session.disconnect();
-    assert.deepEqual(account, { connected: false, busy: false, label: null, models: [], model: null, message: "Disconnected from ChatGPT.", canDisconnect: false });
+    assert.deepEqual(account, { connected: false, busy: false, label: null, models: [], model: null, message: "Disconnected from ChatGPT.", canDisconnect: false, connectionId: null });
     assert.deepEqual(network.requests.map((request) => `${request.method} ${request.url}`), ["GET https://auth.openai.com/.well-known/openid-configuration", "POST https://auth.openai.com/oauth/revoke"]);
     assert.deepEqual(Object.fromEntries(new URLSearchParams(network.requests[1].body)), { token: "refresh-one", token_type_hint: "refresh_token", client_id: "oaiapp_invented" });
     assert.deepEqual(await stored(secrets), { version: 1, hostId: connectedAccount(at).hostId });

@@ -15,7 +15,12 @@ export type SyncStatus = {
 export type HostInfo = { desktop: true; version: string; features: { assistant: boolean }; sync: SyncStatus; startAtLogin: boolean | null };
 export type PluggySettings = { configured: boolean; clientIdHint: string | null; itemIds: string[] };
 export type ConnectionTest = { ok: true; items: number } | { ok: false; error: string };
-export type AssistantAccount = { connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null };
+/** `canDisconnect`: Saldo still holds a sign-in for an account, connected or not. `connectionId`: an opaque ID for the
+ * connected account, new for any other account (two can share a label). An older host may send neither. */
+export type AssistantAccount = {
+  connected: boolean; busy: boolean; label: string | null; models: Array<{ id: string; label: string }>; model: string | null; message: string | null;
+  canDisconnect?: boolean; connectionId?: string | null;
+};
 export type TurnErrorCode = "not_connected" | "quota" | "entitlement" | "unavailable" | "cancelled" | "rejected" | "internal";
 export type TurnEvent =
   | { type: "text"; delta: string }
