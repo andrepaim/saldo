@@ -69,6 +69,12 @@ describe("demo ledger", () => {
     assert.ok(count >= 500 && count <= 700, `${count} transactions`);
   });
 
+  it("gives every transaction a real date and time", () => {
+    // SQLite's date() yields NULL for a time such as 24:03, and such a row silently drops out of every dated query.
+    assert.equal(query<{ count: number }>(first, "SELECT COUNT(*) AS count FROM transactions WHERE date(transaction_date) IS NULL OR time(transaction_date) IS NULL").count, 0);
+    assert.equal(query<{ count: number }>(first, "SELECT COUNT(*) AS count FROM transactions WHERE CAST(substr(transaction_date, 12, 2) AS INTEGER) > 23").count, 0);
+  });
+
   it("keeps transfers, card payments and investments out of spending", () => {
     const wrong = query<{ count: number }>(first, `SELECT COUNT(*) AS count FROM classified_transactions WHERE
       (category_name = 'Credit card payment' AND classification <> 'debt_payment')

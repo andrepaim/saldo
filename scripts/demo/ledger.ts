@@ -43,7 +43,9 @@ function stream(label: string) {
     int: (min: number, max: number) => min + Math.floor(next() * (max - min + 1)),
     pick: <T>(values: readonly T[]) => values[Math.floor(next() * values.length)],
     /** A time of day between 08:00 and 21:59 in Brasília (UTC-3). */
-    time: () => { const minutes = 8 * 60 + Math.floor(next() * 14 * 60); return `${String(Math.floor(minutes / 60) + 3).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`; },
+    // A local time between 08:00 and 21:59, written in UTC (three hours ahead). The last local hour would be 24:xx,
+    // which is not a time, so it stays at 23:xx of the same day.
+    time: () => { const minutes = 8 * 60 + Math.floor(next() * 14 * 60); return `${String(Math.min(23, Math.floor(minutes / 60) + 3)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`; },
   };
 }
 
