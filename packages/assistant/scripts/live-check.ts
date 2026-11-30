@@ -5,8 +5,9 @@
 //
 // It seeds the invented demo ledger into a temporary directory, signs in through the browser (the account lives in
 // memory only and is revoked at the end), lists the models, asks one question that needs a tool, prints every turn
-// event and a verdict: which way of echoing tool calls the server accepted, how many tool rounds ran, and whether
-// the answer quoted a figure a tool returned. It never prints a token. --dry-run does all of it against scripted
+// event and a verdict: which way of echoing tool calls the server accepted, whether that is the one the app ships
+// (TOOL_PLACEMENT and REPLAY_MODE), how many tool rounds ran, and whether the answer quoted an amount a tool
+// returned. It passes only when the shipped default worked. It never prints a token. --dry-run does all of it against scripted
 // responses and touches no network beyond the loopback sign-in listener.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,7 +21,7 @@ import { memorySecretStore } from "@saldo/core/secrets";
 import { engineMigrations } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { createResponsesClient } from "../src/chatgpt/client.js";
-import { MODELS_URL, REPLAY_MODES, type ReplayMode, RESPONSES_URL, TOKEN_URL, TOOL_PLACEMENT, type ToolPlacement } from "../src/chatgpt/protocol.js";
+import { MODELS_URL, REPLAY_MODE, REPLAY_MODES, type ReplayMode, RESPONSES_URL, TOKEN_URL, TOOL_PLACEMENT, type ToolPlacement } from "../src/chatgpt/protocol.js";
 import { type ChatGptSession, createChatGptSession, type IdTokenVerifier } from "../src/chatgpt/session.js";
 import { buildInstructions } from "../src/instructions.js";
 import { CHATGPT_SECRET } from "../src/service.js";
@@ -32,7 +33,9 @@ class CheckFailed extends Error {}
 
 const say = (line = "") => process.stdout.write(`${line}\n`);
 const REPOSITORY = fileURLToPath(new URL("../../../", import.meta.url));
-const DEFAULT_QUESTION = "How much did I spend in each spending category last month? Give the total too.";
+/** A full month of the demo ledger, named outright, so the amounts the answer should quote are always the same. */
+const PERIOD = { from: "2026-10-01", to: "2026-10-31" };
+const DEFAULT_QUESTION = `How much did I spend in each spending category in October 2026 (${PERIOD.from} to ${PERIOD.to})? Give the total too.`;
 const PLACEMENTS: Record<ToolPlacement, string> = { namespace: "one \"saldo\" namespace in tools", additional_tools: "an additional_tools input item" };
 const VARIANTS: Record<ReplayMode, string> = {
   output: "every output item replayed as returned (reasoning with encrypted_content, messages, function calls)",
@@ -55,15 +58,11 @@ function openInBrowser(url: string) {
 // Dry run: a scripted ChatGPT that checks the requests it gets
 // ---------------------------------------------------------------------------
 
-const lastMonth = (now: Date) => {
-  const first = new Date(now.getFullYear(), now.getMonth() - 1, 1), last = new Date(now.getFullYear(), now.getMonth(), 0);
-  const day = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-  return { from: day(first), to: day(last) };
-};
 const sse = (events: unknown[]) => new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 
-/** What the scripted server refuses: nothing, replayed reasoning items, the tools namespace, or every follow-up. */
-const SCENARIOS = ["accept", "reject-reasoning", "reject-namespace", "reject-replay"];
+/** What the scripted server refuses: nothing, replayed reasoning items, the tools namespace, or every follow-up; or it
+ * answers with no amount, only a year and a count. */
+const SCENARIOS = ["accept", "reject-reasoning", "reject-namespace", "reject-replay", "no-amount"];
 
 function dryRunFetch(scenario: string): typeof fetch {
   return (async (target: string | URL | Request, init: RequestInit = {}) => {
@@ -83,13 +82,14 @@ function dryRunFetch(scenario: string): typeof fetch {
     const outputs = input.filter((item) => item.type === "function_call_output");
     if (!outputs.length) {
       const reasoning = { type: "reasoning", id: "rs_dry", summary: [], encrypted_content: "dry-run-encrypted" };
-      const call = { type: "function_call", id: "fc_dry", call_id: "call_dry", name: "category_summary", ...(namespaced ? { namespace: "saldo" } : {}), arguments: JSON.stringify(lastMonth(new Date())), status: "completed" };
+      const call = { type: "function_call", id: "fc_dry", call_id: "call_dry", name: "category_summary", ...(namespaced ? { namespace: "saldo" } : {}), arguments: JSON.stringify(PERIOD), status: "completed" };
       return sse([{ type: "response.output_item.done", output_index: 0, item: reasoning }, { type: "response.output_item.done", output_index: 1, item: call },
         { type: "response.completed", response: { status: "completed", output: [reasoning, call] } }]);
     }
     if (scenario === "reject-replay" || (scenario === "reject-reasoning" && input.some((item) => item.type === "reasoning"))) return refuse("input");
     const figure = String(outputs[0].output).match(/"spendingAmount":\s*(\d+(?:\.\d+)?)/g)?.map((match) => Number(match.split(":")[1])).find((value) => value > 0);
-    const text = figure ? `Last month you spent R$ ${figure.toFixed(2)} in your largest category (dry run).` : "I found no spending last month (dry run).";
+    const text = scenario === "no-amount" ? "In October 2026 you had 13 grocery purchases (dry run)."
+      : figure ? `In October 2026 you spent R$ ${figure.toFixed(2)} in your largest category (dry run).` : "I found no spending in October 2026 (dry run).";
     return sse([{ type: "response.output_text.delta", delta: text.slice(0, 20) }, { type: "response.output_text.delta", delta: text.slice(20) },
       { type: "response.completed", response: { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] } }]);
   }) as typeof fetch;
@@ -109,14 +109,22 @@ const dryRunVerifier: IdTokenVerifier = async () => ({ subject: "dry-run-subject
 // The verdict's figure check
 // ---------------------------------------------------------------------------
 
-/** Every amount a tool returned (|n| >= 10, as cents and as whole units). */
-function toolFigures(outputs: string[]): Set<string> {
-  const figures = new Set<string>();
-  for (const match of outputs.join("\n").matchAll(/-?\d+(?:\.\d+)?/g)) {
-    const value = Math.abs(Number(match[0]));
-    if (value >= 10 && value < 1e9) { figures.add(value.toFixed(2)); figures.add(String(Math.round(value))); }
+/** Fields that hold money; a count, a year or a day never does. */
+const MONEY_FIELD = /amount|total|spend|income|balance|value|paid|price|gain|principal/i, NOT_MONEY = /count|year|month|day|days|rows|ms$/i;
+
+/** Every amount a successful tool result held in a money field, as cents and as whole units. Read field by field
+ * from the JSON text, so a result cut short still counts up to the cut. */
+function toolAmounts(results: Array<{ ok: boolean; output: string }>): Set<string> {
+  const amounts = new Set<string>();
+  for (const result of results.filter((entry) => entry.ok)) {
+    for (const [, field, number] of result.output.matchAll(/"([A-Za-z_]+)":\s*(-?\d+(?:\.\d+)?)/g)) {
+      const value = Math.abs(Number(number));
+      if (!MONEY_FIELD.test(field) || NOT_MONEY.test(field) || value < 1 || value >= 1e9) continue;
+      amounts.add(value.toFixed(2));
+      if (Number.isInteger(value)) amounts.add(String(value));
+    }
   }
-  return figures;
+  return amounts;
 }
 
 /** Amounts written in the answer, in either 1,234.56 or 1.234,56 style. */
@@ -169,9 +177,9 @@ async function check(options: { dryRun: boolean; scenario: string; model?: strin
     const model = await session.model();
     say(`Using ${model}.`);
 
-    const outputs: string[] = [];
+    const outputs: Array<{ ok: boolean; output: string }> = [];
     const tools = createToolBridge([...coreCapabilities, ...engineCapabilities], context);
-    const bridge: ToolBridge = { ...tools, run: async (call) => { const result = await tools.run(call); outputs.push(result.output); return result; } };
+    const bridge: ToolBridge = { ...tools, run: async (call, signal) => { const result = await tools.run(call, signal); outputs.push(result); return result; } };
     const instructions = buildInstructions({ now: new Date(), currency: await ledgerCurrency(context) });
     const provider = createResponsesClient({ session, fetchImpl });
     say(`Question: ${options.question}`);
@@ -199,19 +207,24 @@ async function check(options: { dryRun: boolean; scenario: string; model?: strin
     const toolRounds = accepted.reports.filter((report) => report.calls.length).length;
     const calls = accepted.reports.flatMap((report) => report.calls);
     const reasoning = accepted.reports.reduce((sum, report) => sum + report.reasoningItems, 0), encrypted = accepted.reports.reduce((sum, report) => sum + report.encryptedReasoning, 0);
-    const known = toolFigures(outputs), quoted = answerFigures(answer).filter((figure) => known.has(figure.value));
+    const known = toolAmounts(outputs), quoted = answerFigures(answer).filter((figure) => known.has(figure.value));
+    const shipped = accepted.placement === TOOL_PLACEMENT && accepted.variant === REPLAY_MODE;
     say();
     say("Verdict");
     say(`  request variant accepted: ${accepted.variant} (${VARIANTS[accepted.variant]})`);
     say(`  tools accepted as: ${PLACEMENTS[accepted.placement]}`);
+    say(`  shipped default (TOOL_PLACEMENT ${TOOL_PLACEMENT}, REPLAY_MODE ${REPLAY_MODE}): ${shipped ? "accepted" : "refused"}`);
     if (refusals.length) say(`  refused first: ${refusals.join("; ")}`);
     say(`  tool rounds: ${toolRounds} (${calls.map((call) => call.name).join(", ") || "none"})`);
     say(`  function calls named: ${[...new Set(calls.map((call) => `name "${call.name}", namespace ${call.namespace ? `"${call.namespace}"` : "absent"}`))].join("; ") || "-"}`);
     say(`  reasoning items in the output: ${reasoning}, with encrypted_content: ${encrypted}`);
     say(`  output item types per request: ${accepted.reports.map((report) => `[${report.outputTypes.join(", ")}]`).join(" ")}`);
-    say(`  answer quotes a figure from a tool: ${quoted.length ? `yes (${quoted.map((figure) => figure.written).join(", ")})` : "no"}`);
+    say(`  answer quotes an amount from a tool: ${quoted.length ? `yes (${quoted.map((figure) => figure.written).join(", ")})` : "no"}`);
     if (!toolRounds) throw new CheckFailed("the model answered without calling a tool, so tool calling is not proven");
-    if (!quoted.length) throw new CheckFailed("the answer quotes no figure that a tool returned");
+    if (!quoted.length) throw new CheckFailed("the answer quotes no amount that a successful tool result contained");
+    if (!shipped) {
+      throw new CheckFailed(`only a fallback worked, which the app does not use: set TOOL_PLACEMENT to "${accepted.placement}" and REPLAY_MODE to "${accepted.variant}" in packages/assistant/src/chatgpt/protocol.ts, then run this check again`);
+    }
     say("RESULT: PASS");
   } finally {
     // The account lived in memory only; ending the renewable session leaves nothing usable behind.

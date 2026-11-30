@@ -23,23 +23,35 @@ describe("live check, dry run", () => {
     assert.match(output, /tools accepted as: one "saldo" namespace in tools/);
     assert.match(output, /tool rounds: 1 \(category_summary\)/);
     assert.match(output, /reasoning items in the output: 1, with encrypted_content: 1/);
-    assert.match(output, /answer quotes a figure from a tool: yes \(\d+\.\d{2}\)/);
+    assert.match(output, /Question: How much did I spend in each spending category in October 2026/);
+    assert.match(output, /answer quotes an amount from a tool: yes \(3150\.00\)/);
+    assert.match(output, /shipped default \(TOOL_PLACEMENT namespace, REPLAY_MODE output\): accepted/);
     assert.match(output, /RESULT: PASS/);
     noTokens(output);
   });
 
-  it("falls back to the next variant when the server refuses replayed reasoning, and says which one it accepted", () => {
+  it("tries the next variant when the server refuses replayed reasoning, says which one it accepted, and fails because the app does not ship it", () => {
     const { status, output } = run("--scenario", "reject-reasoning");
-    assert.equal(status, 0, output);
+    assert.equal(status, 1, output);
     assert.match(output, /request 2 refused: status 400, code subscription_sharing_unsupported_capability, param input/);
     assert.match(output, /request variant accepted: calls \(/);
+    assert.match(output, /shipped default \(TOOL_PLACEMENT namespace, REPLAY_MODE output\): refused/);
+    assert.match(output, /RESULT: FAIL: only a fallback worked.*set TOOL_PLACEMENT to "namespace" and REPLAY_MODE to "calls"/);
     noTokens(output);
   });
 
-  it("tries the additional_tools placement when the namespace is refused", () => {
+  it("tries the additional_tools placement when the namespace is refused, and fails because the app does not ship it", () => {
     const { status, output } = run("--scenario", "reject-namespace");
-    assert.equal(status, 0, output);
+    assert.equal(status, 1, output);
     assert.match(output, /tools accepted as: an additional_tools input item/);
+    assert.match(output, /RESULT: FAIL: only a fallback worked.*set TOOL_PLACEMENT to "additional_tools" and REPLAY_MODE to "output"/);
+  });
+
+  it("does not take a year or a count in the answer for an amount a tool returned", () => {
+    const { status, output } = run("--scenario", "no-amount");
+    assert.equal(status, 1, output);
+    assert.match(output, /answer quotes an amount from a tool: no/);
+    assert.match(output, /RESULT: FAIL: the answer quotes no amount that a successful tool result contained/);
   });
 
   it("exits non-zero with a readable reason when every variant is refused", () => {
