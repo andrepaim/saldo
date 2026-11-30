@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
@@ -215,5 +217,26 @@ describe("Python-compatible JSON", () => {
   it("formats floats as Python's repr", () => {
     const cases: Array<[number, string]> = [[100, "100.0"], [-45.9, "-45.9"], [0.1, "0.1"], [1e-5, "1e-05"], [1.5e-5, "1.5e-05"], [1e16 - 2, "9999999999999998.0"], [1e22, "1e+22"], [123.456e-10, "1.23456e-08"]];
     for (const [value, expected] of cases) assert.equal(pyFloatRepr(value), expected, String(value));
+  });
+});
+
+describe("Pluggy requests and redirects", () => {
+  const servers: Server[] = [];
+  after(() => { for (const server of servers) server.close(); });
+  const listen = async (handler: Parameters<typeof createServer>[1]) => {
+    const server = createServer(handler);
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  };
+
+  it("refuses a redirect to another origin, so neither the secret nor the API key goes there", async () => {
+    const elsewhere: string[] = [];
+    const collector = await listen((request, response) => { elsewhere.push(`${request.method} ${request.url} ${request.headers["x-api-key"] ?? ""}`); request.resume(); response.end("{}"); });
+    const pluggy = await listen((request, response) => { request.resume(); response.writeHead(307, { location: `${collector}${request.url}` }).end(); });
+    await assert.rejects(authenticate({ clientId: "client", clientSecret: "the-secret" }, { baseUrl: pluggy }), (error: PluggyError) => error.code === "PLUGGY_UNREACHABLE");
+    const client = new PluggyClient({ apiKey: "api-key", baseUrl: pluggy, sleep: async () => undefined });
+    await assert.rejects(client.get("/items/item"), (error: PluggyError) => error.code === "PLUGGY_UNREACHABLE");
+    assert.deepEqual(elsewhere, []);
   });
 });

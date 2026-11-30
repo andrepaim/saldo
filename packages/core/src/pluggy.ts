@@ -108,7 +108,9 @@ export class PluggyClient {
       let response: Response;
       try {
         const timeout = AbortSignal.timeout(this.timeoutMs);
+        // A redirect would carry the API key header to wherever it points.
         response = await this.fetchImpl(url, {
+          redirect: "error",
           headers: { Accept: "application/json", "User-Agent": "saldo-pluggy-sync/2.0", "X-API-KEY": this.options.apiKey },
           signal: this.options.signal ? AbortSignal.any([this.options.signal, timeout]) : timeout,
         });
@@ -194,6 +196,8 @@ export async function authenticate(credentials: PluggyCredentials, options: { fe
   try {
     response = await fetchImpl(new URL("/auth", options.baseUrl ?? PLUGGY_API_BASE_URL), {
       method: "POST",
+      // A 307 or 308 would resend the secret in the body to wherever it points.
+      redirect: "error",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ clientId: credentials.clientId, clientSecret: credentials.clientSecret }),
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,

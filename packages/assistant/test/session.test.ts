@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import net from "node:net";
-import { describe, it } from "node:test";
+import { createServer, type Server } from "node:http";
+import net, { type AddressInfo } from "node:net";
+import { after, describe, it } from "node:test";
 import { memorySecretStore, type SecretStore } from "@saldo/core/secrets";
+import { createResponsesClient } from "../src/chatgpt/client.js";
 import { createChatGptSession, type IdTokenVerifier } from "../src/chatgpt/session.js";
 import { AssistantError } from "../src/errors.js";
 import { connectedAccount, connectedStore, recordingFetch, TOKEN } from "./helpers.js";
@@ -334,5 +336,38 @@ describe("ChatGPT session: disconnect", () => {
     const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: (async () => { throw new TypeError("fetch failed"); }) as typeof fetch, now: () => at, openExternal: async () => undefined });
     assert.equal((await session.disconnect()).connected, false);
     assert.equal((await stored(secrets)).refreshToken, undefined);
+  });
+});
+
+describe("ChatGPT requests and redirects", () => {
+  const servers: Server[] = [];
+  after(() => { for (const server of servers) { server.close(); server.closeAllConnections(); } });
+  const listen = async (handler: Parameters<typeof createServer>[1]) => {
+    const server = createServer(handler);
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  };
+
+  it("refuses a redirect to another origin on every request that carries a token", async () => {
+    const elsewhere: string[] = [];
+    const collector = await listen((request, response) => { elsewhere.push(`${request.method} ${request.url}`); request.resume(); response.end("{}"); });
+    // Stands in for OpenAI: discovery answers, everything else is redirected to the collector.
+    const openai = await listen((request, response) => {
+      request.resume();
+      if (request.url?.endsWith("/openid-configuration")) return void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ revocation_endpoint: "https://auth.openai.com/oauth/revoke" }));
+      response.writeHead(307, { location: `${collector}${request.url}` }).end();
+    });
+    // The real fetch, pointed at the stand-in, with the options the code passed.
+    const fetchImpl = ((input: string | URL | Request, init?: RequestInit) => { const url = new URL(String(input)); return fetch(`${openai}${url.pathname}${url.search}`, init); }) as typeof fetch;
+    const unavailable = (error: unknown) => error instanceof AssistantError && error.code === "unavailable";
+    const session = createChatGptSession({ secrets: connectedStore(at, { expiresAt: at.valueOf() - 1 }), secretName: "chatgpt", fetchImpl, now: () => at, openExternal: async () => undefined });
+    await assert.rejects(session.accessToken(), unavailable);
+    const current = createChatGptSession({ secrets: connectedStore(at), secretName: "chatgpt", fetchImpl, now: () => at, openExternal: async () => undefined });
+    await assert.rejects(current.refreshModels(), unavailable);
+    const responses = createResponsesClient({ session: current, fetchImpl });
+    await assert.rejects((async () => { for await (const _event of responses.stream({ model: "model-a" }, new AbortController().signal)) { /* none */ } })(), unavailable);
+    assert.match((await current.disconnect()).message as string, /Disconnected on this computer/);
+    assert.deepEqual(elsewhere, []);
   });
 });

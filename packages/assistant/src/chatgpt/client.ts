@@ -24,7 +24,8 @@ export function createResponsesClient(options: { session: Pick<ChatGptSession, "
         if (signal.aborted) throw cancelled();
         let response: Response;
         try {
-          response = await fetchImpl(RESPONSES_URL, { method: "POST", body: payload, signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT)]),
+          // A redirect would forward the token and the ledger context to wherever it points.
+          response = await fetchImpl(RESPONSES_URL, { method: "POST", body: payload, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT)]),
             headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "text/event-stream" } });
         } catch { throw signal.aborted ? cancelled() : new AssistantError("unavailable"); }
         if (response.status === 401 && attempt === 0) {

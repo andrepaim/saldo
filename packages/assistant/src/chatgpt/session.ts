@@ -147,8 +147,9 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
     for (const key of ["accessToken", "refreshToken", "idToken", "expiresAt", "scopes", "models", "model", "label"] as const) delete account[key];
   };
 
+  /** Every request here carries a token or leads to one; a redirect could forward it to another origin, so none is followed. */
   async function request(url: string, init: RequestInit = {}): Promise<Response> {
-    try { return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(requestTimeout) }); } catch {
+    try { return await fetchImpl(url, { ...init, redirect: "error", signal: AbortSignal.timeout(requestTimeout) }); } catch {
       throw new AssistantError("unavailable");
     }
   }
