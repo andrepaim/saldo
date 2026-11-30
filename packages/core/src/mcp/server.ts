@@ -45,12 +45,18 @@ export function openForWriteTool(databasePath: string, migrations: MigrationSet[
 }
 
 const RAW_KEY = /^(?:raw_?json|payment_?data_?json|rawPayload)$/i;
-// An absolute or home-relative path with at least one directory, not glued to a word (so "PIX/TED" stays).
-const PATH = /(?<![\w.~:/])(?:~\/|\/)(?:[\w.@+-]+\/)+[\w.@+-]*/g;
+// An absolute or home-relative path with at least one directory, not glued to a word (so "PIX/TED" stays). A
+// directory name may hold single spaces ("/Users/Jane Doe/...").
+const PATH = /(?<![\w.~:/])(?:~\/|\/)(?:[\w.@+-]+(?: [\w.@+-]+)*\/)+[\w.@+-]*/g;
+// A Windows drive ("C:\", "D:/") or UNC ("\\host\share", "//host/share") path. Its names may hold spaces, so where it
+// ends is a guess: it takes the rest of its words with it rather than leave half of "C:\Users\Jane Doe" behind, and
+// stops at a comma, a semicolon, a quote or a line break.
+const NAME = String.raw`[^\s\\/:*?"<>|,;]+(?: [^\s\\/:*?"<>|,;]+)*`;
+const WINDOWS_PATH = new RegExp(String.raw`(?<![A-Za-z0-9_])[A-Za-z]:[\\/]+${NAME}(?:[\\/]+${NAME})*[\\/]?|(?<![\w\\/:])(?:\\\\|//)${NAME}(?:[\\/]+${NAME})*[\\/]?`, "g");
 
 /** Drop raw provider payloads and replace file-system paths, whatever a handler returns. */
 export function sanitizeToolValue(value: unknown): unknown {
-  if (typeof value === "string") return value.replace(PATH, "[PATH]");
+  if (typeof value === "string") return value.replace(WINDOWS_PATH, "[PATH]").replace(PATH, "[PATH]");
   if (Array.isArray(value)) return value.map(sanitizeToolValue);
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).filter(([key]) => !RAW_KEY.test(key)).map(([key, item]) => [key, sanitizeToolValue(item)]));

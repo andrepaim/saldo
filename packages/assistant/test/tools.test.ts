@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { SaldoError } from "@saldo/core/errors";
 import { coreCapabilities, defineCapability } from "@saldo/core/mcp/registry";
+import { openForReadTool } from "@saldo/core/mcp/server";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { buildInstructions } from "../src/instructions.js";
 import { createToolBridge, ledgerCurrency, MAX_TOOL_RESULT_CHARS } from "../src/tools.js";
@@ -96,6 +97,24 @@ describe("tool bridge", () => {
     await bridge.run(call("overview", { from: "2026-08-01", to: "2026-08-31" }));
     assert.equal(handles.length, 2, "one connection per call that needs the ledger");
     for (const db of handles) assert.equal(db.open, false);
+  });
+
+  it("removes Windows paths, drive-letter or UNC, with or without spaces, from what goes to the model", async () => {
+    const notes = defineCapability({ name: "notes", title: "Notes", description: "Paths.", access: "read", input: z.object({}), handler: () => ({ notes: [
+      "receipt in C:\\Users\\Quillon\\Documents\\nota.pdf", "copy at C:\\Users\\Quillon Vantorp\\My Documents\\Zorbina Plimth.xlsx, kept",
+      "share \\\\nas\\Oswaldine Sorrel\\2026\\recibos", "share //nas/Vantorp/2026", "D:/Backups/Plimth/finance.db"] }) });
+    const result = await createToolBridge([notes], ledger.context()).run(call("notes"));
+    assert.equal(result.ok, true);
+    assert.deepEqual(leaks(result.output), [], result.output);
+    assert.deepEqual(JSON.parse(result.output).notes, ["receipt in [PATH]", "copy at [PATH], kept", "share [PATH]", "share [PATH]", "[PATH]"]);
+  });
+
+  it("reports a missing ledger without its path", async () => {
+    const absent = "C:\\Users\\Quillon Vantorp\\.saldo\\finance.db";
+    const context = () => ({ databasePath: absent, redact: false, readOnly: null, db: () => openForReadTool(absent, []) });
+    const result = await createToolBridge(coreCapabilities, context).run(call("overview", { from: "2026-08-01", to: "2026-08-31" }));
+    assert.equal(result.ok, false);
+    assert.deepEqual(JSON.parse(result.output), { error: { code: "NOT_FOUND", message: "No Saldo database was found. Run saldo sync to import one, or saldo migrate to create an empty one." } });
   });
 
   it("cuts an oversized result with an explicit marker", async () => {

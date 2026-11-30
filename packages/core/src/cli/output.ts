@@ -111,7 +111,9 @@ export function reportError(error: unknown, json: boolean): never {
       details = undefined;
     }
   }
-  const body = { error: { code: known.code, message, ...(details === undefined ? {} : { details }) } };
-  process.stderr.write(json ? `${JSON.stringify(body)}\n` : `saldo: ${message}\n`);
+  // The file an error is about is for the person at this terminal; redacted output may be headed for an agent.
+  const file = !redaction && known.localPath ? known.localPath : undefined;
+  const body = { error: { code: known.code, message, ...(details === undefined ? {} : { details }), ...(file ? { path: file } : {}) } };
+  process.stderr.write(json ? `${JSON.stringify(body)}\n` : `saldo: ${message}${file ? ` (${file})` : ""}\n`);
   process.exit(known.exitCode);
 }

@@ -71,7 +71,7 @@ export function schemaLag(db: SqliteDatabase, owners: MigrationSet[] = []): { mi
  * is refused with what to run instead. */
 export function openLedgerForReading(databasePath = config.databasePath, options: OpenDatabaseOptions = {}): SqliteDatabase {
   if (databasePath === ":memory:" || !fs.existsSync(databasePath)) {
-    throw new SaldoError("NOT_FOUND", `No Saldo database at ${databasePath}. Run saldo sync to import one, or saldo migrate to create an empty one.`);
+    throw Object.assign(new SaldoError("NOT_FOUND", "No Saldo database was found. Run saldo sync to import one, or saldo migrate to create an empty one."), { localPath: databasePath });
   }
   const db = openReadOnlyDatabase(databasePath);
   try {

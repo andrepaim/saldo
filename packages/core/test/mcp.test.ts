@@ -147,4 +147,43 @@ describe("saldo mcp over stdio", () => {
     assert.deepEqual(sanitizeToolValue({ raw_json: "x", rawJson: "y", nested: [{ payment_data_json: "z", note: "saved in /home/someone/ledger/finance.db" }], rails: "PIX/TED" }),
       { nested: [{ note: "saved in [PATH]" }], rails: "PIX/TED" });
   });
+
+  it("reports a missing ledger to a tool caller without its path, and names the path on the command line", async () => {
+    const absent = path.join(directory, "Quillon Vantorp", "absent.db");
+    const client = new Client({ name: "saldo-test", version: "1.0.0" });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [cliPath, "--database", absent, "mcp"],
+      env: { PATH: process.env.PATH ?? "", SALDO_HOME: path.join(directory, "home") }, stderr: "pipe" }));
+    clients.push(client);
+    const result = await call(client, "status");
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.value, { error: { code: "NOT_FOUND", message: "No Saldo database was found. Run saldo sync to import one, or saldo migrate to create an empty one." } });
+    const env = { ...process.env, SALDO_HOME: path.join(directory, "home") };
+    const json = spawnSync(process.execPath, [cliPath, "--database", absent, "--json", "status"], { encoding: "utf8", env });
+    assert.equal(json.status, 3);
+    assert.equal(JSON.parse(json.stderr).error.path, absent);
+    assert.ok(!JSON.parse(json.stderr).error.message.includes(absent));
+    const plain = spawnSync(process.execPath, [cliPath, "--database", absent, "status"], { encoding: "utf8", env });
+    assert.ok(plain.stderr.includes(`(${absent})`), plain.stderr);
+    const redacted = spawnSync(process.execPath, [cliPath, "--database", absent, "--json", "--redact", "status"], { encoding: "utf8", env });
+    assert.ok(!redacted.stderr.includes(absent), "redacted output may be headed for an agent");
+  });
+});
+
+describe("tool output sanitizer", () => {
+  it("replaces Windows drive-letter and UNC paths, with or without spaces, and leaves ordinary text alone", () => {
+    const cases: Array<[string, string]> = [
+      ["saved in C:\\Users\\Quillon\\Documents\\finance.db", "saved in [PATH]"],
+      ["saved in C:\\Users\\Quillon Vantorp\\My Documents\\finance.db, then copied", "saved in [PATH], then copied"],
+      ["the folder D:/Backups/Zorbina Quuxwell/2026", "the folder [PATH]"],
+      ["profile C:\\Users\\Quillon Vantorp", "profile [PATH]"],
+      ["share \\\\nas-vantorp\\home\\quillon\\ledger.xlsx.", "share [PATH]"],
+      ["share \\\\NAS\\Zorbina Quuxwell\\Notas fiscais\\2026; paid", "share [PATH]; paid"],
+      ["long \\\\?\\C:\\Users\\Quillon\\x.txt", "long \\\\?\\[PATH]"],
+      ["mac /Users/Quillon Vantorp/Library/finance.db", "mac [PATH]"],
+      ["PIX/TED at 10:30, 1/2 paid; see https://example.test/a/b and R$ 1.234,56", "PIX/TED at 10:30, 1/2 paid; see https://example.test/a/b and R$ 1.234,56"],
+    ];
+    for (const [input, expected] of cases) assert.equal(sanitizeToolValue(input), expected, input);
+    assert.deepEqual(sanitizeToolValue({ error: { code: "NOT_FOUND", message: "No file at C:\\Users\\Quillon Vantorp\\.saldo\\finance.db" } }),
+      { error: { code: "NOT_FOUND", message: "No file at [PATH]" } });
+  });
 });

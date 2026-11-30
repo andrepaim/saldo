@@ -10,6 +10,9 @@ export type SaldoErrorCode =
   | "UNEXPECTED_ERROR";
 
 export class SaldoError extends Error {
+  /** A local file the error is about. Only the command line's own stderr shows it: the message never names a path,
+   * because it also reaches tool callers (a model, an MCP client). */
+  localPath?: string;
   constructor(
     public readonly code: SaldoErrorCode,
     message: string,
