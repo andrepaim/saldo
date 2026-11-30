@@ -13,7 +13,9 @@ import { lockProcess } from "./fixtures/sync-lock.js";
 import { SYNC_SCENARIOS, type RecordedResponse, type SyncRunSpec } from "./fixtures/sync-scenarios.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-sync-service-test-"));
-after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+// Windows cannot remove a file while a handle is open, and a child process that held the sync lock lets go of
+// its handles a moment after it exits, so the removal retries briefly.
+after(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 const ledgerPath = () => path.join(fs.mkdtempSync(path.join(scratch, "case-")), "finance.db");
 
 // Distinctive invented values, so a leak anywhere is easy to find.

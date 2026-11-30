@@ -19,7 +19,9 @@ import type { RecordedResponse } from "./fixtures/sync-scenarios.js";
 // name and amount is invented.
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-sync-test-"));
-after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+// Windows cannot remove a file while a handle is open, and a child process that held the sync lock lets go of
+// its handles a moment after it exits, so the removal retries briefly.
+after(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 const scratchFile = (name: string) => path.join(scratch, `${Math.random().toString(36).slice(2)}-${name}`);
 
 const counts = (): SyncCounts => Object.fromEntries(SYNC_COUNT_KEYS.map((key) => [key, 0])) as SyncCounts;
