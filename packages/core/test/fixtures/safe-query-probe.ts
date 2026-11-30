@@ -1,5 +1,4 @@
-import { createRequire } from "node:module";
-import path from "node:path";
+import { registerHooks } from "node:module";
 import { parentPort, workerData } from "node:worker_threads";
 import Database from "better-sqlite3";
 
@@ -12,15 +11,11 @@ export type ProbeData = { writeBefore?: string; writeSql?: string; failMemoryOpe
 
 const { probe } = workerData as { probe: ProbeData };
 if (probe.failMemoryOpen) {
-  // Opening an in-memory database fails, as it would when memory runs out;
-  // the native constructor is the only place better-sqlite3 lets that be seen.
-  const root = path.dirname(createRequire(import.meta.url).resolve("better-sqlite3/package.json"));
-  const addon = createRequire(path.join(root, "package.json"))("bindings")({ bindings: "better_sqlite3.node", module_root: root });
-  const Native = addon.Database;
-  addon.Database = function (...args: unknown[]) {
-    if (args[2] === true) throw Object.assign(new Error("out of memory"), { code: "SQLITE_NOMEM" });
-    return new Native(...args);
-  };
+  // The query module gets a driver whose in-memory open fails; everything else,
+  // including the ledger connection it opens through the database module, is
+  // the real driver.
+  const failing = new URL("./memory-failing-sqlite.ts", import.meta.url).href;
+  registerHooks({ resolve: (specifier, context, next) => specifier === "better-sqlite3" && context.parentURL?.endsWith("/src/query.ts") ? { url: failing, shortCircuit: true } : next(specifier, context) });
 }
 const writer = probe.writeSql ? new Database((workerData as { databasePath: string }).databasePath) : null;
 const seen = new Set<Database.Database>();
