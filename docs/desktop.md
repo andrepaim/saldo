@@ -457,11 +457,14 @@ stored keys are saved or removed, so the tray follows both.
 Only a `401` or `403` from Pluggy's `POST /auth` is a `credentials` failure,
 and only that one stops the schedule (`isAuthFailure`); a timeout, a rate limit
 or an outage at `/auth` is `network` or `other` and is retried. The refusal is
-also written to the `SecretStore` as `pluggy.refused`: a SHA-256 fingerprint of
-the Client ID, the secret and the sorted Item IDs, and the time, never the
-access itself. After a restart the service reads it back, so the same access is
-not tried again; a different access makes it stale, and the next accepted
-authentication deletes it. `credible()` in `sync-schedule.ts` ignores a time
+also written to the `SecretStore` as `pluggy.refused`: for each of the last ten
+refused accesses, a SHA-256 fingerprint of the Client ID, the secret and the
+sorted Item IDs, and the time, never the access itself. After a restart the
+service reads them back, so a refused access is not tried again; each entry is
+removed only when Pluggy accepts those exact keys. A read of the store that
+fails is retried on the next use and never taken for "nothing stored", so
+nothing runs on its own and nothing stored is overwritten until the store
+answers. `credible()` in `sync-schedule.ts` ignores a time
 more than ten minutes ahead of the clock: a success stamped then counts as none
 and a failure as now, so a clock that was corrected backwards cannot postpone
 a sync.
@@ -476,7 +479,12 @@ ends. "Changes" is decided by `AssistantAccount.connectionId`, an opaque random
 ID the session gives a signed-in account and keeps while the same subject stays
 signed in on the same registration (it is neither the client ID nor the
 subject), not by the label, which two accounts can share; a host that sends no
-ID falls back to the label. Settings offers **Disconnect ChatGPT** when the
+ID falls back to the label. The same ID binds each turn on the server: the page
+sends the conversation's `connectionId` with every question, the route refuses a
+turn that has history and no ID, and the engine pins a first question to the
+account signed in at that moment. It checks the ID at the start and every time
+it fetches a token, and ends the turn with `not_connected` if another account is
+active, before sending anything more. Settings offers **Disconnect ChatGPT** when the
 account is connected or `canDisconnect` is true, that is while the session
 still holds a registration or tokens. Chat also asks for the account each time
 it is shown and sends nothing until that answer arrives. Settings and the sync
@@ -541,7 +549,7 @@ describes what that exposes. The self-test checks the rest end to end.
 `src/vault.ts` keeps one JSON map of name to value, encrypted as a whole with
 Electron's `safeStorage` (DPAPI on Windows), in `userData/secrets.bin`, and
 replaces the file atomically on every change. The names in use are `pluggy`
-(the access as JSON), `pluggy.refused` (the fingerprint of an access Pluggy
+(the access as JSON), `pluggy.refused` (the fingerprints of accesses Pluggy
 refused, above) and `chatgpt` (account, tokens, registration). Names must
 match `^[a-z][a-z0-9_.-]{0,63}$` and values are at most 1 MiB. A file that
 cannot be read or decrypted is left as it is and nothing is cached, so every
@@ -572,9 +580,14 @@ sanitised and redacted like the MCP server's output (`sanitizeToolValue` in
 `packages/core/src/mcp/server.ts` replaces POSIX, Windows drive and UNC paths
 with `[PATH]`), and cut at 24,000 characters. `turn.ts` runs at most eight tool
 rounds and at most eight calls per round, one turn at a time, and gives one
-question a budget of 96,000 characters of tool output across its rounds
-(`MAX_TURN_TOOL_CHARS`): a call past it gets a `TOOL_OUTPUT_LIMIT` error result
-and the next request asks for the answer. The engine caps history at 20
+question a budget of 96,000 characters of tool results across its rounds
+(`MAX_TURN_TOOL_CHARS`). Each
+result is cut to fit what is left of the budget; when less than 1,000
+characters are left, a call is not run and gets a short fixed
+`TOOL_OUTPUT_LIMIT` refusal, and the next request asks for the answer. Calls
+beyond the eighth in a round get a `TOO_MANY_CALLS` refusal in the same way.
+`MAX_REQUEST_TOOL_CHARS` is the resulting ceiling on tool output in any one
+request, results and refusals together. The engine caps history at 20
 messages and 40,000 characters. Every request that carries a token or leads to
 one (the sign-in, the token refresh, revocation, the model list and the
 Responses API) is sent with `redirect: "error"`, so a redirect fails it instead
