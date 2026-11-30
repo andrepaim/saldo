@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { openDatabase } from "../src/database.js";
 import { diagnoseSaldo } from "../src/doctor.js";
-import { backupDatabase } from "../src/private-files.js";
+import { backupDatabase, chmodCommands, findLooseModes } from "../src/private-files.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(() => {
@@ -17,10 +17,11 @@ function scratch() {
   temporaryDirectories.push(directory);
   return directory;
 }
+const posixOnly = process.platform === "win32" ? "Windows has no POSIX file modes" : false;
 const mode = (target: string) => (fs.statSync(target).mode & 0o777).toString(8);
 
 describe("private file modes", () => {
-  it("creates the data directory as 700 and the database, WAL and SHM files as 600", () => {
+  it("creates the data directory as 700 and the database, WAL and SHM files as 600", { skip: posixOnly }, () => {
     const previous = process.umask(0o022);
     try {
       const databasePath = path.join(scratch(), "home", "nested", "finance.db");
@@ -39,7 +40,7 @@ describe("private file modes", () => {
     }
   });
 
-  it("does not change the modes of an install that already exists", () => {
+  it("does not change the modes of an install that already exists", { skip: posixOnly }, () => {
     const directory = scratch();
     fs.chmodSync(directory, 0o755);
     const databasePath = path.join(directory, "finance.db");
@@ -50,7 +51,7 @@ describe("private file modes", () => {
     assert.equal(mode(databasePath), "644");
   });
 
-  it("creates backups as 600", async () => {
+  it("creates backups as 600", { skip: posixOnly }, async () => {
     const previous = process.umask(0o022);
     try {
       const directory = scratch();
@@ -66,7 +67,20 @@ describe("private file modes", () => {
     }
   });
 
-  it("doctor fails on loose modes and names the exact chmod commands", async () => {
+  it("reports nothing to fix on Windows, where every path reports group and other bits", () => {
+    const directory = scratch();
+    const databasePath = path.join(directory, "finance.db");
+    openDatabase(databasePath).close();
+    fs.chmodSync(directory, 0o755);
+    fs.chmodSync(databasePath, 0o644);
+    const loose = findLooseModes(databasePath, "linux");
+    assert.deepEqual(loose.map((entry) => [entry.path, entry.wanted]), [[directory, "700"], [databasePath, "600"]]);
+    assert.match(chmodCommands(loose, "linux"), /^chmod 700 '.*' && chmod 600 '.*'$/);
+    assert.deepEqual(findLooseModes(databasePath, "win32"), []);
+    assert.equal(chmodCommands(loose, "win32"), "");
+  });
+
+  it("doctor fails on loose modes and names the exact chmod commands", { skip: posixOnly }, async () => {
     const directory = scratch();
     const databasePath = path.join(directory, "finance.db");
     openDatabase(databasePath).close();

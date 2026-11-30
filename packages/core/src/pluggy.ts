@@ -245,13 +245,17 @@ export function parseItemIds(values: string | string[], source = "PLUGGY_ITEM_ID
 
 /** Read the private credential file without executing it. It must be a
  * regular file owned by the current user with no group or other access.
- * Credentials may be absent here (the environment can supply them). */
-export function readPluggyConfig(file: string): Record<string, string> {
+ * Credentials may be absent here (the environment can supply them). On
+ * Windows the owner and mode are not checked: every file reports group and
+ * other bits there and has no uid, and NTFS permissions are not inspected. */
+export function readPluggyConfig(file: string, platform: NodeJS.Platform = process.platform): Record<string, string> {
   let metadata: fs.Stats;
   try { metadata = fs.statSync(file); } catch { throw new PluggyConfigError("Pluggy config not found"); }
   if (!metadata.isFile()) throw new PluggyConfigError("Pluggy config is not a regular file");
-  if (typeof process.getuid === "function" && metadata.uid !== process.getuid()) throw new PluggyConfigError("Pluggy config must be owned by the current user");
-  if ((metadata.mode & 0o077) !== 0) throw new PluggyConfigError("Pluggy config must not be readable by group or others (chmod 600 the file)");
+  if (platform !== "win32") {
+    if (typeof process.getuid === "function" && metadata.uid !== process.getuid()) throw new PluggyConfigError("Pluggy config must be owned by the current user");
+    if ((metadata.mode & 0o077) !== 0) throw new PluggyConfigError("Pluggy config must not be readable by group or others (chmod 600 the file)");
+  }
   const values: Record<string, string> = {};
   let text: string;
   try { text = fs.readFileSync(file, "utf8"); } catch { throw new PluggyConfigError("Pluggy config could not be read"); }

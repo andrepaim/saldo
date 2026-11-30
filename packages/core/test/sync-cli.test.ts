@@ -129,7 +129,7 @@ describe("saldo sync", () => {
 describe("saldo sync --full", () => {
   const absent = path.join(scratch, "absent");
 
-  it("backs up privately first, then reconciles by ID, keeping older history and its overrides (B3, B12)", async () => {
+  it("backs up privately first, then reconciles by ID, keeping older history and its overrides (B3, B12)", async (t) => {
     const run = harness({ environment: { PLUGGY_API_KEY: "k" } });
     await syncCommand(run.context, { itemIds: ["item"], lookbackDays: 7, yes: true, configFile: absent });
     run.context.db().exec(`
@@ -145,8 +145,11 @@ describe("saldo sync --full", () => {
     assert.deepEqual(run.context.db().prepare("PRAGMA foreign_key_check").all(), []);
     const [backup] = fs.readdirSync(backupDir).filter((name) => name.endsWith(".bak"));
     assert.equal(result?.backup, path.join(backupDir, backup));
-    assert.equal(fs.statSync(backupDir).mode & 0o777, 0o700);
-    assert.equal(fs.statSync(path.join(backupDir, backup)).mode & 0o777, 0o600);
+    if (process.platform === "win32") t.diagnostic("Windows has no POSIX file modes, so the backup's modes are not asserted there");
+    else {
+      assert.equal(fs.statSync(backupDir).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(backupDir, backup)).mode & 0o777, 0o600);
+    }
     assert.match(run.output(), /Backup: .*\.bak\n/);
     assert.match(run.output(), /  mode: full\n/);
     run.close();

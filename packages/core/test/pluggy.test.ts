@@ -16,6 +16,7 @@ function writeConfig(contents: string, mode = 0o600) {
 }
 
 const CREDENTIALS = "PLUGGY_CLIENT_ID=client-id\nPLUGGY_CLIENT_SECRET=client-secret\n";
+const posixOnly = process.platform === "win32" ? "Windows has no POSIX file modes, so the default platform skips the check" : false;
 
 describe("Pluggy credential file (ported)", () => {
   it("reads a strict private config", () => {
@@ -32,7 +33,16 @@ describe("Pluggy credential file (ported)", () => {
     assert.throws(() => readPluggyConfig(writeConfig(`${CREDENTIALS}PLUGGY_ITEM_IDS=item-id-1,item-id-2\n`)), /Replace the example value/);
   });
   it("rejects a group- or world-readable file", () => {
-    assert.throws(() => readPluggyConfig(writeConfig(CREDENTIALS, 0o644)), /must not be readable by group or others/);
+    assert.throws(() => readPluggyConfig(writeConfig(CREDENTIALS, 0o644), "linux"), /must not be readable by group or others/);
+  });
+  it("skips the owner and mode checks on Windows, where every file reports group and other bits, and keeps the rest", () => {
+    const loose = writeConfig(CREDENTIALS, 0o644);
+    assert.throws(() => readPluggyConfig(loose, "linux"), /must not be readable by group or others/);
+    assert.deepEqual(readPluggyConfig(loose, "win32"), { PLUGGY_CLIENT_ID: "client-id", PLUGGY_CLIENT_SECRET: "client-secret" });
+    assert.throws(() => readPluggyConfig(scratch, "win32"), /not a regular file/);
+    assert.throws(() => readPluggyConfig(path.join(scratch, "absent"), "win32"), /not found/);
+    assert.throws(() => readPluggyConfig(writeConfig(`${CREDENTIALS}OTHER=value\n`, 0o666), "win32"), /Unknown Pluggy config key/);
+    assert.throws(() => readPluggyConfig(writeConfig("PLUGGY_CLIENT_ID=replace-with-your-client-id\n", 0o666), "win32"), /Replace the example value/);
   });
   it("rejects example values", () => {
     assert.throws(() => readPluggyConfig(writeConfig("PLUGGY_CLIENT_ID=replace-with-your-client-id\nPLUGGY_CLIENT_SECRET=replace-with-your-client-secret\n")), /Replace the example value/);
@@ -68,7 +78,7 @@ describe("Pluggy settings", () => {
     const environment = resolvePluggySettings({ environment: { PLUGGY_CLIENT_ID: " id ", PLUGGY_CLIENT_SECRET: "secret" }, configFile: file });
     assert.deepEqual([environment.clientId, environment.credentialsFromEnvironment], ["id", true]);
   });
-  it("reports an invalid file without failing when the environment has everything", () => {
+  it("reports an invalid file without failing when the environment has everything", { skip: posixOnly }, () => {
     const settings = resolvePluggySettings({ environment: { PLUGGY_API_KEY: "key" }, configFile: writeConfig(CREDENTIALS, 0o640), itemIds: ["item"] });
     assert.match(settings.configError ?? "", /readable by group or others/);
     assert.equal(settings.credentialsFromEnvironment, true);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, beforeEach, describe, it } from "node:test";
+import { after, beforeEach, describe, it, mock } from "node:test";
 import Database from "better-sqlite3";
 import { connectDatabase, type SqliteDatabase } from "../src/database.js";
 import { migrateDatabase } from "../src/migrations.js";
@@ -477,7 +477,17 @@ describe("card bills (B33)", () => {
 });
 
 describe("backups (B12)", () => {
-  it("writes a 600 backup and item list into a 700 directory regardless of the umask", async () => {
+  const posixOnly = process.platform === "win32" ? "Windows has no POSIX file modes, so the backup's modes are not checked there" : false;
+  /** Every path reports group and other bits, whatever chmod does, as on Windows. */
+  const looseModes = () => {
+    const statSync = fs.statSync;
+    return mock.method(fs, "statSync", ((target: fs.PathLike, ...rest: unknown[]) => {
+      const stats = (statSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
+      return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { mode: stats.mode | 0o066 });
+    }) as typeof fs.statSync);
+  };
+
+  it("writes a 600 backup and item list into a 700 directory regardless of the umask", { skip: posixOnly }, async () => {
     const file = scratchFile("finance.db");
     const db = legacyLedger(file);
     const directory = path.join(scratch, `backups-${Math.random().toString(36).slice(2)}`);
@@ -494,6 +504,38 @@ describe("backups (B12)", () => {
       const copy = new Database(backup, { readonly: true });
       try { assert.equal((copy.prepare("SELECT COUNT(*) AS count FROM transactions").get() as { count: number }).count, 3); } finally { copy.close(); }
     } finally { process.umask(umask); db.close(); }
+  });
+
+  it("skips the mode checks on Windows, and only there", async () => {
+    const file = scratchFile("finance.db");
+    const db = legacyLedger(file);
+    const directory = path.join(scratch, `backups-${Math.random().toString(36).slice(2)}`);
+    const stat = looseModes();
+    try {
+      await assert.rejects(backupLedger(db, { directory, itemIds: ["item"], platform: "linux" }), /could not be made private \(mode 700\)/);
+      const backup = await backupLedger(db, { directory, itemIds: ["item"], platform: "win32", now: new Date("2026-08-17T12:34:56.789Z") });
+      assert.equal(path.basename(backup), `${path.basename(file)}.20260817T123456Z.bak`);
+      assert.equal(fs.readFileSync(`${backup}.items.txt`, "utf8"), "item\n");
+      const copy = new Database(backup, { readonly: true });
+      try { assert.equal((copy.prepare("SELECT COUNT(*) AS count FROM transactions").get() as { count: number }).count, 3); } finally { copy.close(); }
+    } finally { stat.mock.restore(); db.close(); }
+  });
+
+  it("refuses a backup file it cannot make private on POSIX", async () => {
+    const db = legacyLedger(scratchFile("finance.db"));
+    const directory = path.join(scratch, `backups-${Math.random().toString(36).slice(2)}`);
+    fs.mkdirSync(directory, { mode: 0o700 });
+    // Only the backup file reports loose modes: the directory passes, the file does not.
+    const statSync = fs.statSync;
+    const stat = mock.method(fs, "statSync", ((target: fs.PathLike, ...rest: unknown[]) => {
+      const stats = (statSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
+      return String(target).endsWith(".bak") ? Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { mode: stats.mode | 0o044 }) : stats;
+    }) as typeof fs.statSync);
+    try {
+      await assert.rejects(backupLedger(db, { directory, itemIds: [], platform: "linux" }), /could not be made private \(mode 600\)/);
+      assert.deepEqual(fs.readdirSync(directory), [], "the loose copy is removed");
+      assert.match(await backupLedger(db, { directory, itemIds: [], platform: "win32" }), /\.bak$/);
+    } finally { stat.mock.restore(); db.close(); }
   });
 
   it("refuses a backup location it cannot make private", async () => {

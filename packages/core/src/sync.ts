@@ -586,19 +586,22 @@ export function knownItemIds(db: SqliteDatabase): string[] {
 /** A WAL-safe copy of the ledger, private from its first byte: the
  * directory is made 700 and the file 600 regardless of the umask, and any
  * failure to secure either aborts (B12). A plain-text list of the Item IDs
- * sits beside it, also 600. Returns the backup's path. */
-export async function backupLedger(db: SqliteDatabase, options: { directory: string; itemIds: string[]; now?: Date }): Promise<string> {
+ * sits beside it, also 600. Returns the backup's path. On Windows the modes
+ * are not checked: every path reports group and other bits there, chmod
+ * cannot clear them, and NTFS permissions are not inspected. */
+export async function backupLedger(db: SqliteDatabase, options: { directory: string; itemIds: string[]; now?: Date; platform?: NodeJS.Platform }): Promise<string> {
+  const checkModes = (options.platform ?? process.platform) !== "win32";
   // Unlike the data directory, an existing backup directory is tightened
   // here: a backup is a full copy of the ledger.
   ensurePrivateDirectory(options.directory);
   fs.chmodSync(options.directory, PRIVATE_DIRECTORY_MODE);
   const directory = fs.statSync(options.directory);
-  if (!directory.isDirectory() || (directory.mode & 0o077) !== 0) throw new SaldoError("UNEXPECTED_ERROR", "The backup directory could not be made private (mode 700).");
+  if (!directory.isDirectory() || (checkModes && (directory.mode & 0o077) !== 0)) throw new SaldoError("UNEXPECTED_ERROR", "The backup directory could not be made private (mode 700).");
   const stamp = (options.now ?? new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
   const file = path.join(options.directory, `${path.basename(db.name) || "finance.db"}.${stamp}.bak`);
   try {
     await backupDatabase(db, file);
-    if ((fs.statSync(file).mode & 0o077) !== 0) throw new SaldoError("UNEXPECTED_ERROR", "The backup file could not be made private (mode 600).");
+    if (checkModes && (fs.statSync(file).mode & 0o077) !== 0) throw new SaldoError("UNEXPECTED_ERROR", "The backup file could not be made private (mode 600).");
     fs.writeFileSync(`${file}.items.txt`, `${options.itemIds.join("\n")}\n`, { flag: "wx", mode: PRIVATE_FILE_MODE });
   } catch (error) {
     if (!(error as NodeJS.ErrnoException).code?.startsWith("EEXIST")) fs.rmSync(file, { force: true });

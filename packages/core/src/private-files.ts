@@ -43,9 +43,12 @@ export interface LooseMode {
 const octal = (mode: number) => (mode & 0o777).toString(8).padStart(3, "0");
 
 /** The data directory and the database files that exist beside it, with any
- * group or world access. Empty when everything is private. */
-export function findLooseModes(databasePath: string): LooseMode[] {
+ * group or world access. Empty when everything is private, and always empty
+ * on Windows, where every path reports those bits and chmod cannot clear
+ * them. */
+export function findLooseModes(databasePath: string, platform: NodeJS.Platform = process.platform): LooseMode[] {
   const found: LooseMode[] = [];
+  if (platform === "win32") return found;
   const consider = (target: string, kind: LooseMode["kind"]) => {
     let metadata: fs.Stats;
     try { metadata = fs.statSync(target); } catch { return; }
@@ -58,7 +61,9 @@ export function findLooseModes(databasePath: string): LooseMode[] {
   return found;
 }
 
-/** The exact commands that make the reported paths private. */
-export function chmodCommands(loose: LooseMode[]): string {
+/** The exact commands that make the reported paths private; none on
+ * Windows, which has no chmod to run. */
+export function chmodCommands(loose: LooseMode[], platform: NodeJS.Platform = process.platform): string {
+  if (platform === "win32") return "";
   return loose.map((entry) => `chmod ${entry.wanted} '${entry.path.replace(/'/g, "'\\''")}'`).join(" && ");
 }
