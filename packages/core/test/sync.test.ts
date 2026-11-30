@@ -8,7 +8,7 @@ import { connectDatabase, type SqliteDatabase } from "../src/database.js";
 import type { SaldoError } from "../src/errors.js";
 import { migrateDatabase } from "../src/migrations.js";
 import { parsePythonJson, PluggyClient } from "../src/pluggy.js";
-import { acquireSyncLock, applyItem, backupLedger, fetchItem, knownItemIds, liveSyncLockHolder, overlayTables, publicSyncError, runSync, storedSyncError, SYNC_COUNT_KEYS, syncLockPath, transactionDateFrom, type SyncCounts } from "../src/sync.js";
+import { acquireSyncLock, applyItem, backupLedger, fetchItem, knownItemIds, ledgerFile, liveSyncLockHolder, overlayTables, publicSyncError, runSync, storedSyncError, SYNC_COUNT_KEYS, syncLockPath, transactionDateFrom, type SyncCounts } from "../src/sync.js";
 import { diagnoseSaldo } from "../src/doctor.js";
 import { encodeResponses, LEGACY_SCHEMA, stubFetch, type RecordedRequest } from "./fixtures/sync-harness.js";
 import { lockProcess } from "./fixtures/sync-lock.js";
@@ -594,6 +594,23 @@ describe("sync runs", () => {
     for (let index = 0; index < 20; index++) assert.equal(liveSyncLockHolder(file)?.pid, process.pid);
     release();
     db.close();
+  });
+
+  it("locks the file SQLite opened, whatever spelling the connection was opened by", async () => {
+    const { file, db } = ledger();
+    // The driver trims the name before opening it, so this is the same ledger under another name.
+    const padded = new Database(`${file}\u00a0`);
+    try {
+      assert.notEqual(padded.name, db.name);
+      assert.equal(ledgerFile(padded), ledgerFile(db));
+      assert.equal(syncLockPath(ledgerFile(padded)), syncLockPath(file));
+      const release = acquireSyncLock(ledgerFile(db), db.name);
+      try {
+        assert.equal(liveSyncLockHolder(ledgerFile(padded), padded.name)?.pid, process.pid);
+        await assert.rejects(runSync({ db: padded, client: client(itemResponses({ account: ACCOUNT_ROWS })), itemIds: ["item"], incremental: true }), (error: SaldoError) => error.code === "CONFLICT");
+      } finally { release(); }
+      assert.equal(ledgerFile(new Database(":memory:")), ":memory:");
+    } finally { padded.close(); db.close(); }
   });
 
   it("refuses a second holder in the same process, and releases once and at once", () => {

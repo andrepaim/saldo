@@ -476,14 +476,24 @@ function inRealFolder(file: string): string {
 
 interface LockFiles { lock: string; status: string; legacy: string[] }
 
-function lockFiles(databasePath: string): LockFiles | null {
+/** The file SQLite opened as this connection's ledger, which is what a sync locks. The name a connection was opened by
+ * is not it: the driver trims that name before opening, so two spellings of one path would otherwise get two locks. An
+ * in-memory ledger has no file and keeps its name. */
+export function ledgerFile(db: SqliteDatabase): string {
+  const main = (db.pragma("database_list") as Array<{ name: string; file: string | null }>).find((entry) => entry.name === "main");
+  return main?.file || db.name;
+}
+
+/** `openedAs` is the name the ledger was opened by, when it is not `databasePath` itself: an earlier version names its
+ * lock file after that. */
+function lockFiles(databasePath: string, openedAs = databasePath): LockFiles | null {
   if (!databasePath || databasePath === ":memory:") return null;
   // The ledger's own path, whatever path it was opened by; one not created yet is named in its folder's real path.
   let real: string;
   try { real = fs.realpathSync.native(databasePath); } catch { real = inRealFolder(databasePath); }
   // An earlier version names its lock file after the path it was given. Through a linked folder that is the ledger's
   // own; through a linked file it is another file.
-  return { lock: `${real}.sync.lock`, status: `${real}.sync.status`, legacy: [...new Set([`${real}.sync-lock`, `${inRealFolder(databasePath)}.sync-lock`])] };
+  return { lock: `${real}.sync.lock`, status: `${real}.sync.status`, legacy: [...new Set([`${real}.sync-lock`, `${inRealFolder(databasePath)}.sync-lock`, `${inRealFolder(openedAs)}.sync-lock`])] };
 }
 
 /** The lock database a running sync holds next to the database. */
@@ -573,8 +583,8 @@ const conflict = (holder: { pid: number | null }) =>
 
 /** The process holding this database's sync lock, or null when none is. `pid` is null while the holder has not yet
  * said who it is. It never opens the lock database, so it cannot keep a sync from starting. */
-export function liveSyncLockHolder(databasePath: string): { pid: number | null; startedAt?: string } | null {
-  const files = lockFiles(databasePath);
+export function liveSyncLockHolder(databasePath: string, openedAs?: string): { pid: number | null; startedAt?: string } | null {
+  const files = lockFiles(databasePath, openedAs);
   if (!files) return null;
   if (fs.existsSync(files.status)) {
     let probe: SqliteDatabase | undefined;
@@ -611,8 +621,8 @@ function letGo(db: SqliteDatabase | null) {
 /** Take this database's sync lock, or fail with CONFLICT while another connection, in this process or another, holds
  * it, or an earlier version's sync is running. The returned function releases it at once; until then the caller must
  * keep it reachable, because a collected connection closes and lets the lock go. */
-export function acquireSyncLock(databasePath: string): () => void {
-  const files = lockFiles(databasePath);
+export function acquireSyncLock(databasePath: string, openedAs?: string): () => void {
+  const files = lockFiles(databasePath, openedAs);
   if (!files) return () => undefined;
   let lock: SqliteDatabase | null = null;
   try {
@@ -716,7 +726,7 @@ export async function runSync(options: SyncOptions): Promise<SyncResult> {
   if (!itemIds.length) throw new SaldoError("VALIDATION_ERROR", "No Item IDs to sync.", 2);
   const timestamp = options.timestamp ?? (() => syncTimestamp());
   const lookbackDays = options.lookbackDays ?? 7;
-  const release = acquireSyncLock(db.name);
+  const release = acquireSyncLock(ledgerFile(db), db.name);
   try {
     // The lock is ours, so a run still marked running has no live holder: it
     // was interrupted (B6).

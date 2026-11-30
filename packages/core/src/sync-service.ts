@@ -4,7 +4,7 @@ import { SaldoError, validationError } from "./errors.js";
 import { authenticate, parsePythonJson, PluggyClient, PluggyError, type PluggyErrorCode } from "./pluggy.js";
 import type { SecretStore } from "./secrets.js";
 import { credible, DEFAULT_SYNC_SCHEDULE, parseSyncSchedule, syncSchedulePolicy, type SyncFailure } from "./sync-schedule.js";
-import { liveSyncLockHolder, publicSyncError, runSync, storedSyncError, syncTimestamp, type SyncCounts } from "./sync.js";
+import { ledgerFile, liveSyncLockHolder, publicSyncError, runSync, storedSyncError, syncTimestamp, type SyncCounts } from "./sync.js";
 
 /** What Pluggy sync needs: the application's credentials and the item IDs to read. Passed as arguments, never read
  * from the environment or a file. */
@@ -157,7 +157,7 @@ function readLedger(db: SqliteDatabase): LedgerRuns {
   const lastAt = last ? last.completedAt ?? last.startedAt : null, lastDate = isoDate(lastAt);
   return {
     lastRun: last ? { id: last.id, at: lastDate?.toISOString() ?? String(lastAt), date: lastDate, ok: last.status === "completed", error: last.status === "failed" ? publicSyncError(last.error) ?? "SYNC_FAILED" : null } : null,
-    lastSuccess: isoDate(success?.at), failures, lockHeld: liveSyncLockHolder(db.name) !== null,
+    lastSuccess: isoDate(success?.at), failures, lockHeld: liveSyncLockHolder(ledgerFile(db), db.name) !== null,
   };
 }
 

@@ -4,7 +4,7 @@ import { openReadOnlyDatabase, type SqliteDatabase } from "./database.js";
 import { chmodCommands, findLooseModes } from "./private-files.js";
 import { coreMigrations, listMigrations, recordedOwners, recordedVersions, recordedViewsHash, viewsHash, type MigrationSet } from "./migrations.js";
 import { authenticate, defaultPluggyConfigFile, PluggyClient, resolvePluggySettings, type PluggySettings } from "./pluggy.js";
-import { liveSyncLockHolder, pluggyBillId } from "./sync.js";
+import { ledgerFile, liveSyncLockHolder, pluggyBillId } from "./sync.js";
 import { reattachmentSummary } from "./reattachment.js";
 
 export type DoctorMode = "local" | "online" | "deep";
@@ -181,7 +181,7 @@ function runCoreLocalChecks(db: SqliteDatabase, now: Date, migrations: Migration
   } else if (latestSync.status === "running") {
     // A sync holds a lock file beside the database while it runs. A running
     // row with no live holder was interrupted; the next sync marks it failed.
-    checks.push(liveSyncLockHolder(db.name)
+    checks.push(liveSyncLockHolder(ledgerFile(db), db.name)
       ? check("sync.latest", "warning", "A synchronization is in progress", { startedAt: latestSync.startedAt }, "Run doctor again when it finishes.")
       : check("sync.latest", "fail", "The latest synchronization was interrupted before it finished; it imported nothing", { startedAt: latestSync.startedAt }, "Run saldo sync again."));
   } else if (latestSync.status === "failed") {
