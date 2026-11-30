@@ -10,6 +10,18 @@ import { createWindow } from "./window.js";
 // passed. Main has already pointed userData and SALDO_HOME at a temporary directory.
 
 export const SMOKE_DEADLINE_MS = 90_000;
+/** The heading of the dashboard's first-run setup screen (packages/web/frontend/src/SetupPage.tsx). */
+const SETUP_HEADING = "Welcome to Saldo";
+
+/** Polls `read` until `done` accepts its value or `ms` pass; returns the last value either way. */
+async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, ms: number): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await read();
+    if (done(value) || Date.now() >= end) return value;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
 
 export interface SmokeOptions {
   backend: Backend;
@@ -50,9 +62,12 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
         const body = await response.json() as { desktop?: unknown };
         expect(body.desktop === true, "desktop is not true");
       } },
-      { name: "window loads the dashboard", run: async () => {
+      // The static page has an empty #root either way; only the dashboard's script, run against the backend, renders
+      // the first-run setup screen an empty ledger without keys opens on.
+      { name: "window renders the dashboard", run: async () => {
         await window.loadURL(`${origin}/`);
-        expect(await window.webContents.executeJavaScript(`document.getElementById("root") !== null`), "the page has no #root element");
+        const rendered = await until(() => window.webContents.executeJavaScript(`document.querySelector("#root h1")?.textContent ?? ""`), (text) => text === SETUP_HEADING, 30_000);
+        expect(rendered === SETUP_HEADING, `the setup screen did not render (heading ${JSON.stringify(rendered)})`);
       } },
       { name: "window requests carry the token", run: async () => {
         const status = await window.webContents.executeJavaScript(`fetch("/api/health", { cache: "no-store" }).then((response) => response.status)`);
