@@ -14,6 +14,9 @@ export interface Encryption {
  * keyring). Honoured only in an unpackaged app and only while encryption is unavailable. */
 export const PLAINTEXT_OVERRIDE = "SALDO_DESKTOP_INSECURE_PLAINTEXT_SECRETS";
 
+/** Whether the override applies: never in a packaged app, whatever its environment says. */
+export const plaintextAllowed = (packaged: boolean, env: NodeJS.ProcessEnv) => !packaged && env[PLAINTEXT_OVERRIDE] === "1";
+
 const UNAVAILABLE = "Saldo cannot keep your keys safe on this computer because the system's credential protection is not available.";
 const UNREADABLE = "Saldo could not read the keys saved on this computer. Enter them again in Settings.";
 
@@ -36,7 +39,10 @@ export function createVault(options: VaultOptions): SecretStore {
   const plaintext = path.join(options.directory, "secrets.insecure-development.json");
   const warn = options.warn ?? ((message: string) => console.warn(message));
   let warned = false;
-  let cache: Map<string, string> | undefined;
+  // The values are bound to the file they came from: a change of mode after loading (encryption lost or gained)
+  // refuses to save rather than writing what was read from one file into the other.
+  type Mode = "encrypted" | "plaintext" | "unavailable";
+  let cache: { mode: Mode; values: Map<string, string> } | undefined;
   // Operations run one after another, so two changes made at once cannot overwrite each other.
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
@@ -46,7 +52,7 @@ export function createVault(options: VaultOptions): SecretStore {
   };
 
   // Encryption decides the file: an encrypted vault is never read or written in plain text, and the other way round.
-  async function mode(): Promise<"encrypted" | "plaintext" | "unavailable"> {
+  async function mode(): Promise<Mode> {
     if (await options.encryption.isAsyncEncryptionAvailable() && !options.weak?.()) return "encrypted";
     if (!options.allowPlaintext) return "unavailable";
     if (!warned) { warned = true; warn(`WARNING: ${PLAINTEXT_OVERRIDE} is set and this system cannot encrypt, so secrets are stored UNENCRYPTED in ${plaintext}. Use this only for development.`); }
@@ -60,16 +66,17 @@ export function createVault(options: VaultOptions): SecretStore {
   }
 
   async function load(): Promise<Map<string, string>> {
-    if (cache) return cache;
+    if (cache) return cache.values;
     const current = await mode();
+    const loaded = (values: Map<string, string>) => (cache = { mode: current, values }).values;
     if (current === "unavailable") {
       if (await exists(encrypted)) throw new PublicError(UNAVAILABLE, "VAULT_UNAVAILABLE");
-      return cache = new Map();
+      return loaded(new Map());
     }
     const file = current === "encrypted" ? encrypted : plaintext;
     let bytes: Buffer;
     try { bytes = await fs.readFile(file); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return cache = new Map();
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return loaded(new Map());
       throw new PublicError(UNREADABLE, "VAULT_UNREADABLE");
     }
     let values: Map<string, string>;
@@ -86,16 +93,17 @@ export function createVault(options: VaultOptions): SecretStore {
       const aside = `${file}.unreadable-${Date.now()}`;
       try { await fs.rename(file, aside); } catch { throw new PublicError(UNREADABLE, "VAULT_UNREADABLE"); }
       warn(`The secrets file could not be read; it was moved to ${aside} and Saldo starts with no saved keys.`);
-      return cache = new Map();
+      return loaded(new Map());
     }
+    loaded(values);
     // The system rotated its key: write the same values again under the new one.
     if (reencrypt) await save(values).catch(() => {});
-    return cache = values;
+    return values;
   }
 
   async function save(values: Map<string, string>) {
     const current = await mode();
-    if (current === "unavailable") throw new PublicError(UNAVAILABLE, "VAULT_UNAVAILABLE");
+    if (current === "unavailable" || current !== cache?.mode) throw new PublicError(UNAVAILABLE, "VAULT_UNAVAILABLE");
     const text = JSON.stringify(Object.fromEntries(values));
     const file = current === "encrypted" ? encrypted : plaintext;
     const temporary = `${file}.${process.pid}.tmp`;
@@ -108,7 +116,7 @@ export function createVault(options: VaultOptions): SecretStore {
       await fs.rm(temporary, { force: true });
       throw new PublicError("Saldo could not save your keys. Check that there is free disk space, then try again.", "VAULT_WRITE_FAILED");
     }
-    cache = values;
+    cache = { mode: current, values };
   }
 
   return {

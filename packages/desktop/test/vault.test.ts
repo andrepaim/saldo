@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { PublicError } from "../src/rpc.js";
-import { createVault, type Encryption } from "../src/vault.js";
+import { createVault, type Encryption, PLAINTEXT_OVERRIDE, plaintextAllowed } from "../src/vault.js";
 
 /** Stands in for safeStorage: a reversible transform, so a test can tell encrypted bytes from plain JSON. */
 function fakeEncryption(available = true): Encryption & { available: boolean; rotated: boolean } {
@@ -112,5 +112,37 @@ describe("vault", () => {
     await encrypted.set("pluggy", "secure");
     assert.equal(warnings.length, 1, "with encryption available the override is ignored");
     assert.ok(fs.existsSync(path.join(directory, "secrets.bin")));
+  });
+
+  it("never writes values loaded from the encrypted file in plain text when encryption goes away", async () => {
+    const encryption = fakeEncryption();
+    await createVault({ directory, encryption }).set("pluggy", "secret");
+    const vault = createVault({ directory, encryption, allowPlaintext: true, warn: () => {} });
+    assert.equal(await vault.get("pluggy"), "secret");
+    encryption.available = false;
+    for (const change of [() => vault.set("chatgpt", "other"), () => vault.delete("pluggy")]) {
+      await assert.rejects(change(), (error: unknown) => error instanceof PublicError && error.code === "VAULT_UNAVAILABLE" && /cannot keep your keys safe/.test(error.message));
+    }
+    assert.ok(!fs.existsSync(path.join(directory, "secrets.insecure-development.json")), "no plaintext file appears");
+    assert.deepEqual(fs.readdirSync(directory), ["secrets.bin"]);
+    encryption.available = true;
+    await vault.set("chatgpt", "other");
+    assert.equal(await createVault({ directory, encryption }).get("pluggy"), "secret", "once encryption is back, changes go to the encrypted file again");
+  });
+
+  it("does not move values loaded in plain text into the encrypted file when encryption appears", async () => {
+    const encryption = fakeEncryption(false);
+    const vault = createVault({ directory, encryption, allowPlaintext: true, warn: () => {} });
+    await vault.set("pluggy", "secret");
+    encryption.available = true;
+    await assert.rejects(vault.set("chatgpt", "other"), (error: unknown) => error instanceof PublicError && error.code === "VAULT_UNAVAILABLE");
+    assert.ok(!fs.existsSync(path.join(directory, "secrets.bin")));
+  });
+
+  it("honours the plaintext override only in an unpackaged app, and only for the exact value 1", () => {
+    assert.equal(plaintextAllowed(false, { [PLAINTEXT_OVERRIDE]: "1" }), true);
+    for (const [packaged, env] of [[true, { [PLAINTEXT_OVERRIDE]: "1" }], [false, {}], [false, { [PLAINTEXT_OVERRIDE]: "true" }], [true, {}]] as const) {
+      assert.equal(plaintextAllowed(packaged, env), false, JSON.stringify({ packaged, env }));
+    }
   });
 });

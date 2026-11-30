@@ -17,7 +17,7 @@ import { runSmoke, SMOKE_DEADLINE_MS } from "./smoke.js";
 import { portToRemember } from "./stable-port.js";
 import { type BackendState, trayModel } from "./sync-view.js";
 import { createTray } from "./tray.js";
-import { PLAINTEXT_OVERRIDE, createVault } from "./vault.js";
+import { createVault, plaintextAllowed } from "./vault.js";
 import { attachTokenHeader, createWindow, denyPermissions } from "./window.js";
 
 // Main: the window, the tray, start at login, notifications, power events, the secret vault and the backend's
@@ -58,7 +58,7 @@ function start() {
   }
   const prefs = createPreferences(path.join(userData, "preferences.json"));
   const vault = createVault({
-    directory: userData, encryption: safeStorage, allowPlaintext: !app.isPackaged && process.env[PLAINTEXT_OVERRIDE] === "1",
+    directory: userData, encryption: safeStorage, allowPlaintext: plaintextAllowed(app.isPackaged, process.env),
     // Without a keyring Linux falls back to a fixed, built-in key, which hides nothing.
     weak: () => process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text",
   });
