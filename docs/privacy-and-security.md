@@ -164,8 +164,9 @@ these keys**; the ledger already downloaded stays. When Pluggy refuses the
 stored keys, the same file also keeps a SHA-256 fingerprint of them and of the
 Item IDs, with the time, so that a restart does not try the same keys again; it
 is not the keys, and it is removed once Pluggy accepts keys again. A copy of
-the file does not decrypt on another account or computer; the app then moves it
-aside and starts with no saved keys. Where the system cannot encrypt, the app
+the file does not decrypt on another account or computer. A file the app cannot
+read stays as it is, and the app tries again each time it needs the keys; only
+saving keys again replaces it, and the old file is kept beside the new one. Where the system cannot encrypt, the app
 refuses to store secrets. The ledger itself, in `~/.saldo`, and the app's
 `preferences.json` are not encrypted. Only the main process touches the vault:
 the process that serves the API asks it for a value over a private channel, and

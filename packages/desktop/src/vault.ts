@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { SecretStore } from "@saldo/core/secrets";
@@ -18,7 +19,7 @@ export const PLAINTEXT_OVERRIDE = "SALDO_DESKTOP_INSECURE_PLAINTEXT_SECRETS";
 export const plaintextAllowed = (packaged: boolean, env: NodeJS.ProcessEnv) => !packaged && env[PLAINTEXT_OVERRIDE] === "1";
 
 const UNAVAILABLE = "Saldo cannot keep your keys safe on this computer because the system's credential protection is not available.";
-const UNREADABLE = "Saldo could not read the keys saved on this computer. Enter them again in Settings.";
+const UNREADABLE = "Saldo could not read the keys saved on this computer. It tries again each time; if this keeps happening, enter your keys again in Settings.";
 
 export interface VaultOptions {
   /** The directory the vault file lives in (Electron's userData). */
@@ -33,12 +34,18 @@ export interface VaultOptions {
 
 const exists = (file: string) => fs.access(file).then(() => true, () => false);
 
+/** The vault file exists but could not be read or decrypted. */
+class Unreadable extends PublicError {
+  constructor(readonly file: string) { super(UNREADABLE, "VAULT_UNREADABLE"); }
+}
+
 /** One JSON map of name to value, encrypted as a whole and replaced atomically on every change. */
 export function createVault(options: VaultOptions): SecretStore {
   const encrypted = path.join(options.directory, "secrets.bin");
   const plaintext = path.join(options.directory, "secrets.insecure-development.json");
   const warn = options.warn ?? ((message: string) => console.warn(message));
   let warned = false;
+  let warnedUnreadable = false;
   // The values are bound to the file they came from: a change of mode after loading (encryption lost or gained)
   // refuses to save rather than writing what was read from one file into the other.
   type Mode = "encrypted" | "plaintext" | "unavailable";
@@ -74,10 +81,16 @@ export function createVault(options: VaultOptions): SecretStore {
       return loaded(new Map());
     }
     const file = current === "encrypted" ? encrypted : plaintext;
+    // A file that cannot be read now is left as it is and nothing is cached, so the next read tries again: the system's
+    // decryption can fail for a while (DPAPI before the user's profile is fully loaded) and work later.
+    const unreadable = () => {
+      if (!warnedUnreadable) { warnedUnreadable = true; warn(`The secrets file ${file} could not be read; Saldo leaves it as it is and tries again.`); }
+      return new Unreadable(file);
+    };
     let bytes: Buffer;
     try { bytes = await fs.readFile(file); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return loaded(new Map());
-      throw new PublicError(UNREADABLE, "VAULT_UNREADABLE");
+      throw unreadable();
     }
     let values: Map<string, string>;
     let reencrypt = false;
@@ -87,29 +100,30 @@ export function createVault(options: VaultOptions): SecretStore {
         reencrypt = decrypted.shouldReEncrypt;
         values = parse(decrypted.result);
       } else values = parse(bytes.toString("utf8"));
-    } catch {
-      // A file this user cannot decrypt (copied from another account or machine, or damaged) is kept beside the new
-      // one rather than deleted, and the vault starts empty so the keys can be entered again.
-      const aside = `${file}.unreadable-${Date.now()}`;
-      try { await fs.rename(file, aside); } catch { throw new PublicError(UNREADABLE, "VAULT_UNREADABLE"); }
-      warn(`The secrets file could not be read; it was moved to ${aside} and Saldo starts with no saved keys.`);
-      return loaded(new Map());
-    }
+    } catch { throw unreadable(); }
+    warnedUnreadable = false;
     loaded(values);
     // The system rotated its key: write the same values again under the new one.
     if (reencrypt) await save(values).catch(() => {});
     return values;
   }
 
-  async function save(values: Map<string, string>) {
+  /** Writes `values` as the whole vault. `replacing` names a file that could not be read: it is copied beside the new
+   * one, as `<file>.unreadable-<ms>`, before anything overwrites it, and nothing is written if the copy fails. */
+  async function save(values: Map<string, string>, replacing?: string) {
     const current = await mode();
-    if (current === "unavailable" || current !== cache?.mode) throw new PublicError(UNAVAILABLE, "VAULT_UNAVAILABLE");
-    const text = JSON.stringify(Object.fromEntries(values));
     const file = current === "encrypted" ? encrypted : plaintext;
+    if (current === "unavailable" || (replacing ? replacing !== file : current !== cache?.mode)) throw new PublicError(UNAVAILABLE, "VAULT_UNAVAILABLE");
+    const text = JSON.stringify(Object.fromEntries(values));
     const temporary = `${file}.${process.pid}.tmp`;
     try {
       const bytes = current === "encrypted" ? await options.encryption.encryptStringAsync(text) : text;
       await fs.mkdir(options.directory, { recursive: true, mode: 0o700 });
+      if (replacing) {
+        const backup = `${replacing}.unreadable-${Date.now()}`;
+        await fs.copyFile(replacing, backup, fsConstants.COPYFILE_EXCL);
+        warn(`The secrets file that could not be read is kept as ${backup}; the keys just entered replace it.`);
+      }
       await fs.writeFile(temporary, bytes, { mode: 0o600 });
       await fs.rename(temporary, file);
     } catch {
@@ -121,7 +135,17 @@ export function createVault(options: VaultOptions): SecretStore {
 
   return {
     get: (name) => serial(async () => (await load()).get(name) ?? null),
-    set: (name, value) => serial(async () => { await save(new Map(await load()).set(name, value)); }),
+    // Saving a key is the one change that may replace a file that cannot be read: it is how the user enters the keys
+    // again (what Saldo saves on its own, a refreshed token or a refusal, it saves only after reading the vault).
+    // Removing a key needs the file read first.
+    set: (name, value) => serial(async () => {
+      let values: Map<string, string>, replacing: string | undefined;
+      try { values = await load(); } catch (error) {
+        if (!(error instanceof Unreadable)) throw error;
+        [values, replacing] = [new Map(), error.file];
+      }
+      await save(new Map(values).set(name, value), replacing);
+    }),
     delete: (name) => serial(async () => {
       const values = await load();
       if (!values.has(name)) return;

@@ -7,15 +7,21 @@ import { PublicError } from "../src/rpc.js";
 import { createVault, type Encryption, PLAINTEXT_OVERRIDE, plaintextAllowed } from "../src/vault.js";
 
 /** Stands in for safeStorage: a reversible transform, so a test can tell encrypted bytes from plain JSON. */
-function fakeEncryption(available = true): Encryption & { available: boolean; rotated: boolean } {
+/** `failing` makes every decryption fail, as the system's can for a while; `broken` every encryption. */
+function fakeEncryption(available = true): Encryption & { available: boolean; rotated: boolean; failing: boolean; broken: boolean } {
   return {
     available,
     rotated: false,
+    failing: false,
+    broken: false,
     async isAsyncEncryptionAvailable() { return this.available; },
-    encryptStringAsync: async (plain) => Buffer.from(`enc:${Buffer.from(plain).toString("base64")}`),
+    async encryptStringAsync(plain) {
+      if (this.broken) throw new Error("Error while encrypting the text provided to safeStorage.encryptString.");
+      return Buffer.from(`enc:${Buffer.from(plain).toString("base64")}`);
+    },
     async decryptStringAsync(bytes) {
       const text = bytes.toString("utf8");
-      if (!text.startsWith("enc:")) throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString.");
+      if (this.failing || !text.startsWith("enc:")) throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString.");
       return { result: Buffer.from(text.slice(4), "base64").toString("utf8"), shouldReEncrypt: this.rotated };
     },
   };
@@ -44,21 +50,65 @@ describe("vault", () => {
     assert.deepEqual(fs.readdirSync(directory).sort(), ["secrets.bin"], "no temporary file is left behind");
   });
 
-  it("moves an unreadable file aside and starts empty, so keys can be entered again", async () => {
-    fs.writeFileSync(path.join(directory, "secrets.bin"), "not encrypted by this user");
+  const unreadable = (error: unknown) => error instanceof PublicError && error.code === "VAULT_UNREADABLE" && /could not read the keys saved/.test(error.message);
+  const file = () => path.join(directory, "secrets.bin");
+
+  it("leaves a file it cannot decrypt for now as it is, and reads it once decryption works again", async () => {
+    const encryption = fakeEncryption();
+    await createVault({ directory, encryption }).set("pluggy", "secret");
+    const stored = fs.readFileSync(file());
+    encryption.failing = true;
     const warnings: string[] = [];
-    const vault = createVault({ directory, encryption: fakeEncryption(), warn: (message) => warnings.push(message) });
-    assert.equal(await vault.get("pluggy"), null);
-    assert.equal(warnings.length, 1);
-    assert.ok(fs.readdirSync(directory).some((name) => name.startsWith("secrets.bin.unreadable-")));
-    await vault.set("pluggy", "new");
-    assert.equal(await createVault({ directory, encryption: fakeEncryption() }).get("pluggy"), "new");
+    const vault = createVault({ directory, encryption, warn: (message) => warnings.push(message) });
+    for (const read of [() => vault.get("pluggy"), () => vault.get("chatgpt"), () => vault.delete("pluggy")]) await assert.rejects(read(), unreadable);
+    assert.deepEqual(fs.readdirSync(directory), ["secrets.bin"], "nothing is moved, copied or added");
+    assert.deepEqual(fs.readFileSync(file()), stored);
+    assert.equal(warnings.length, 1, "one warning, not one per read");
+    encryption.failing = false;
+    assert.equal(await vault.get("pluggy"), "secret", "the same vault reads the file once decryption works");
+    await vault.set("chatgpt", "token-abc");
+    assert.equal(await createVault({ directory, encryption }).get("pluggy"), "secret", "a later change keeps what was stored");
   });
 
-  it("treats a decrypted value that is not a map as unreadable", async () => {
+  it("replaces a file it can never read only when a key is saved, keeping the old file beside the new one", async () => {
+    fs.writeFileSync(file(), "not encrypted by this user");
+    const vault = createVault({ directory, encryption: fakeEncryption(), warn: () => {} });
+    await assert.rejects(vault.get("pluggy"), unreadable);
+    await assert.rejects(vault.get("pluggy"), unreadable, "and keeps saying so");
+    await vault.set("pluggy", "new");
+    const backups = fs.readdirSync(directory).filter((name) => name !== "secrets.bin");
+    assert.equal(backups.length, 1);
+    assert.match(backups[0], /^secrets\.bin\.unreadable-\d+$/);
+    assert.equal(fs.readFileSync(path.join(directory, backups[0]), "utf8"), "not encrypted by this user", "the backup is the old file, byte for byte");
+    const reopened = createVault({ directory, encryption: fakeEncryption() });
+    assert.equal(await reopened.get("pluggy"), "new");
+    assert.equal(await reopened.get("chatgpt"), null);
+  });
+
+  it("treats a decrypted value that is not a map as unreadable, and leaves it", async () => {
     const encryption = fakeEncryption();
-    fs.writeFileSync(path.join(directory, "secrets.bin"), await encryption.encryptStringAsync("[1,2]"));
-    assert.equal(await createVault({ directory, encryption, warn: () => {} }).get("x"), null);
+    fs.writeFileSync(file(), await encryption.encryptStringAsync("[1,2]"));
+    await assert.rejects(createVault({ directory, encryption, warn: () => {} }).get("x"), unreadable);
+    assert.deepEqual(fs.readdirSync(directory), ["secrets.bin"]);
+  });
+
+  it("removes nothing when the new vault or the copy of the old one cannot be written", async () => {
+    const encryption = fakeEncryption();
+    fs.writeFileSync(file(), "not encrypted by this user");
+    encryption.broken = true;
+    const vault = createVault({ directory, encryption, warn: () => {} });
+    await assert.rejects(vault.set("pluggy", "new"), (error: unknown) => error instanceof PublicError && error.code === "VAULT_WRITE_FAILED");
+    assert.deepEqual(fs.readdirSync(directory), ["secrets.bin"]);
+    assert.equal(fs.readFileSync(file(), "utf8"), "not encrypted by this user");
+    // A vault path that cannot be read as a file (here a folder) cannot be copied either, so it is not replaced.
+    fs.rmSync(file());
+    fs.mkdirSync(file());
+    fs.writeFileSync(path.join(file(), "kept.txt"), "kept");
+    encryption.broken = false;
+    await assert.rejects(vault.get("pluggy"), unreadable);
+    await assert.rejects(vault.set("pluggy", "new"), (error: unknown) => error instanceof PublicError && error.code === "VAULT_WRITE_FAILED");
+    assert.equal(fs.readFileSync(path.join(file(), "kept.txt"), "utf8"), "kept");
+    assert.deepEqual(fs.readdirSync(directory), ["secrets.bin"]);
   });
 
   it("refuses to store when the system cannot encrypt, with a message for people", async () => {

@@ -336,8 +336,9 @@ Saldo does not use the `pluggy_config` file of the command-line tool.
 **To back up**, choose **Quit** in the tray menu, then copy the whole `.saldo`
 folder. The keys are not part of a backup you can use: the encrypted file
 works only for your account on this computer, so on a new computer enter the
-keys again. Saldo moves a file it cannot read aside, as
-`secrets.bin.unreadable-<number>`, and starts with no saved keys.
+keys again. A file Saldo cannot read stays as it is, and Saldo tries again
+each time it needs the keys. Only saving keys in Settings replaces it, and the
+old file is kept first, beside it, as `secrets.bin.unreadable-<number>`.
 
 ## Uninstalling and removing your data
 
@@ -369,7 +370,7 @@ keys again. Saldo moves a file it cannot read aside, as
 | "You are signed in, but ChatGPT plan use was not allowed." | You did not allow Saldo to use your plan during sign-in. Click **Continue with ChatGPT** again and allow it |
 | "Saldo is no longer signed in to ChatGPT. Sign in again in Settings." or "Your ChatGPT sign-in has ended." | The sign-in expired or was ended on ChatGPT's side. Click **Continue with ChatGPT** again. Use the same ChatGPT account: another one is refused until you click **Disconnect ChatGPT** |
 | "ChatGPT could not answer just now. Try again." or "ChatGPT is not reachable right now. Try again in a few minutes." | ChatGPT was unreachable or cut the answer off. Click **Try again** |
-| "Saldo could not read the keys saved on this computer. Enter them again in Settings." | The keys file was damaged, or copied from another account or computer. Enter them again |
+| "Saldo could not read the keys saved on this computer. It tries again each time; if this keeps happening, enter your keys again in Settings." | Windows could not unlock the keys file just now, or the file was damaged, or copied from another account or computer. If it does not go away, enter the Client ID and the Client Secret again and save: Saldo keeps the old file beside the new one, and you sign in to ChatGPT again |
 | "Saldo cannot keep your keys safe on this computer because the system's credential protection is not available." | Windows' protection for your account is not available, so Saldo refuses to store keys without it |
 | A page "Saldo is starting again" | Saldo's background service stopped, and Saldo is starting it again. The page goes away on its own. Your data is not affected |
 | A page "Saldo stopped working" with **Try again** | Saldo's background service stopped twice within ten minutes. Click **Try again**. Your data is not affected |
@@ -543,7 +544,11 @@ replaces the file atomically on every change. The names in use are `pluggy`
 (the access as JSON), `pluggy.refused` (the fingerprint of an access Pluggy
 refused, above) and `chatgpt` (account, tokens, registration). Names must
 match `^[a-z][a-z0-9_.-]{0,63}$` and values are at most 1 MiB. A file that
-cannot be decrypted is renamed to `secrets.bin.unreadable-<ms>`. Where the
+cannot be read or decrypted is left as it is and nothing is cached, so every
+later read tries it again (`VAULT_UNREADABLE` meanwhile, and a removal is
+refused too). Only `set` replaces it, with a vault holding the one value being
+saved, after copying the old file to `secrets.bin.unreadable-<ms>`; if that
+copy or the write fails, nothing changes. Where the
 system cannot encrypt (a Linux machine with no keyring, or the fixed-key
 `basic_text` store), the vault refuses to store anything. For development
 only, `SALDO_DESKTOP_INSECURE_PLAINTEXT_SECRETS=1` allows an unencrypted
