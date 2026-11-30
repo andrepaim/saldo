@@ -1,12 +1,19 @@
-# Saldo
+<div align="center">
+  <img src="branding/icon.svg" width="96" height="96" alt="Saldo icon">
+  <h1>Saldo</h1>
+  <p><strong>Give your AI agent read-only access to your money.</strong></p>
+  <p>A command-line tool that keeps your Brazilian bank, card and investment data in one SQLite file on your machine and answers your agent's questions in JSON.</p>
+  <p>
+    <a href="https://github.com/andrepaim/saldo/actions/workflows/ci.yml"><img src="https://github.com/andrepaim/saldo/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+    <img src="https://img.shields.io/badge/Node.js-22.12%2B-10192B" alt="Node.js 22.12 or later">
+    <img src="https://img.shields.io/badge/status-pre--1.0-0B7D7B" alt="Pre-1.0">
+  </p>
+  <p><a href="#try-it-with-invented-data"><strong>Try it with invented data</strong></a> · <a href="#set-it-up-with-your-bank">Set it up with your bank</a> · <a href="docs/cli.md">CLI reference</a> · <a href="docs/privacy-and-security.md">Privacy and security</a></p>
+</div>
 
-**Give your AI agent read-only access to your money.**
-
-Saldo is a command-line tool you hand to your AI agent. It keeps your
-Brazilian bank, card and investment data in one SQLite file on your machine,
-pulled read-only through [Pluggy](https://pluggy.ai), and answers the agent's
-questions in JSON. A bundled skill teaches the agent the commands; agents that
-cannot run a shell get the same ledger through an MCP server.
+You hand Saldo to your AI agent. The data is pulled read-only through
+[Pluggy](https://pluggy.ai). A bundled skill teaches the agent the commands;
+agents that cannot run a shell get the same ledger through an MCP server.
 
 <!-- An upload of docs/demos/saldo-agent-demo.webm. After re-rendering the video, upload it again through GitHub's web interface and replace this URL. -->
 https://github.com/user-attachments/assets/0df55e2c-7ec1-43ef-9488-a5cd19423877
