@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { DEFAULT_SYNC_SCHEDULE, parseSyncSchedule, syncSchedulePolicy, type SchedulePolicyInput } from "../src/sync-schedule.js";
+
+const at = (text: string) => new Date(`2026-08-${text}Z`);
+const daily = { kind: "interval", hours: 24 } as const;
+const policy = (input: Partial<SchedulePolicyInput>) => {
+  const result = syncSchedulePolicy({ lastSuccessAt: null, lastFailure: null, schedule: daily, now: at("20T12:00:00"), ...input });
+  return { due: result.due, nextRunAt: result.nextRunAt?.toISOString() ?? null };
+};
+
+describe("sync schedule policy", () => {
+  it("is due at once when nothing has ever succeeded", () => {
+    assert.deepEqual(policy({}), { due: true, nextRunAt: "2026-08-20T12:00:00.000Z" });
+  });
+
+  it("is due once the last success is older than the interval, for each interval", () => {
+    assert.deepEqual(policy({ lastSuccessAt: at("20T01:00:00") }), { due: false, nextRunAt: "2026-08-21T01:00:00.000Z" });
+    assert.deepEqual(policy({ lastSuccessAt: at("19T12:00:00") }), { due: true, nextRunAt: "2026-08-20T12:00:00.000Z" });
+    assert.deepEqual(policy({ lastSuccessAt: at("20T05:00:00"), schedule: { kind: "interval", hours: 6 } }), { due: true, nextRunAt: "2026-08-20T11:00:00.000Z" });
+    assert.deepEqual(policy({ lastSuccessAt: at("20T05:00:00"), schedule: { kind: "interval", hours: 12 } }), { due: false, nextRunAt: "2026-08-20T17:00:00.000Z" });
+  });
+
+  it("never runs on its own when the schedule is off", () => {
+    assert.deepEqual(policy({ schedule: { kind: "off" } }), { due: false, nextRunAt: null });
+    assert.deepEqual(policy({ schedule: { kind: "off" }, lastSuccessAt: at("01T00:00:00") }), { due: false, nextRunAt: null });
+  });
+
+  it("waits an hour after a first failure, then the normal interval after a repeated one", () => {
+    const success = at("19T11:00:00");
+    assert.deepEqual(policy({ lastSuccessAt: success, lastFailure: { at: at("20T11:30:00"), auth: false, count: 1 } }), { due: false, nextRunAt: "2026-08-20T12:30:00.000Z" });
+    assert.deepEqual(policy({ lastSuccessAt: success, lastFailure: { at: at("20T11:00:00"), auth: false, count: 1 } }), { due: true, nextRunAt: "2026-08-20T12:00:00.000Z" });
+    assert.deepEqual(policy({ lastSuccessAt: success, lastFailure: { at: at("20T11:30:00"), auth: false, count: 2 } }), { due: false, nextRunAt: "2026-08-21T11:30:00.000Z" });
+    assert.deepEqual(policy({ lastFailure: { at: at("20T11:30:00"), auth: false, count: 1 } }), { due: false, nextRunAt: "2026-08-20T12:30:00.000Z" });
+  });
+
+  it("does not bring a run forward because a manual one failed soon after a success", () => {
+    assert.deepEqual(policy({ lastSuccessAt: at("20T10:00:00"), lastFailure: { at: at("20T10:05:00"), auth: false, count: 1 } }), { due: false, nextRunAt: "2026-08-21T10:00:00.000Z" });
+  });
+
+  it("stops after an authentication failure, whatever the interval says", () => {
+    assert.deepEqual(policy({ lastSuccessAt: at("01T00:00:00"), lastFailure: { at: at("02T00:00:00"), auth: true, count: 1 } }), { due: false, nextRunAt: null });
+    assert.deepEqual(policy({ lastFailure: { at: at("02T00:00:00"), auth: true, count: 3 } }), { due: false, nextRunAt: null });
+  });
+
+  it("ignores a failure older than the last success", () => {
+    assert.deepEqual(policy({ lastSuccessAt: at("20T01:00:00"), lastFailure: { at: at("19T00:00:00"), auth: true, count: 1 } }), { due: false, nextRunAt: "2026-08-21T01:00:00.000Z" });
+  });
+});
+
+describe("sync schedule values", () => {
+  it("accepts only what the contract allows, rebuilt without extra fields", () => {
+    assert.deepEqual(parseSyncSchedule({ kind: "off", hours: 6 }), { kind: "off" });
+    assert.deepEqual(parseSyncSchedule({ kind: "interval", hours: 12, extra: true }), { kind: "interval", hours: 12 });
+    for (const value of [null, "daily", { kind: "interval", hours: 1 }, { kind: "interval", hours: "24" }, { kind: "weekly" }]) assert.equal(parseSyncSchedule(value), null);
+    assert.deepEqual(DEFAULT_SYNC_SCHEDULE, { kind: "interval", hours: 24 });
+  });
+});

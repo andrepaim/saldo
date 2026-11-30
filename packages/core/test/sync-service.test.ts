@@ -1,0 +1,339 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+import { connectDatabase, openDatabase } from "../src/database.js";
+import { SaldoError } from "../src/errors.js";
+import { memorySecretStore, type SecretStore } from "../src/secrets.js";
+import { createSyncService, PLUGGY_SECRET, type PluggyAccess, type SyncSchedule, type SyncServiceOptions, type SyncStatus } from "../src/sync-service.js";
+import { syncLockPath } from "../src/sync.js";
+import { encodeResponses, runTypeScript, stubFetch, type RecordedRequest } from "./fixtures/sync-harness.js";
+import { SYNC_SCENARIOS, type RecordedResponse, type SyncRunSpec } from "./fixtures/sync-scenarios.js";
+
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-sync-service-test-"));
+after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+const ledgerPath = () => path.join(fs.mkdtempSync(path.join(scratch, "case-")), "finance.db");
+
+// Distinctive invented values, so a leak anywhere is easy to find.
+const CLIENT_ID = "client-id-fake-7f3a";
+const CLIENT_SECRET = "client-secret-fake-91bd";
+const API_KEY = "api-key-fake-c42e";
+const access = (itemIds: string[], secret = CLIENT_SECRET): PluggyAccess => ({ clientId: CLIENT_ID, clientSecret: secret, itemIds });
+const stored = (value: PluggyAccess) => memorySecretStore({ [PLUGGY_SECRET]: JSON.stringify(value) });
+
+type Responses = SyncRunSpec["responses"];
+const HOUR = 60 * 60 * 1000;
+const [scenario] = SYNC_SCENARIOS;
+// The scenario's first run, without the one retry that would wait for a real second.
+const firstRun: Responses = { ...scenario.runs[0].responses, "/consents?itemId=item-beta": { body: { results: [], totalPages: 0 } } };
+const secondRun: Responses = scenario.runs[1].responses;
+
+/** One Item with one account and one transaction. */
+function oneItem(itemId = "item"): Record<string, RecordedResponse> {
+  return {
+    [`/items/${itemId}`]: { body: { id: itemId, status: "UPDATED", executionStatus: "SUCCESS" } },
+    [`/consents?itemId=${itemId}`]: { body: { results: [] } },
+    [`/identity?itemId=${itemId}`]: { status: 404 },
+    [`/accounts?itemId=${itemId}`]: { body: { results: [{ id: "account" }] } },
+    "/accounts/account": { body: { id: "account", type: "BANK", name: "Checking", balance: 10 } },
+    "/v2/transactions?accountId=account": { body: { results: [{ id: "tx-1", date: "2026-08-12T10:00:00.000Z", description: "Mercado Fictício", amount: -12.5, type: "DEBIT", status: "POSTED" }], next: null } },
+    [`/investments?itemId=${itemId}&page=1&pageSize=500`]: { body: { results: [] } },
+    [`/loans?itemId=${itemId}`]: { body: { results: [] } },
+  };
+}
+
+/** The recorded-response stub, behind a /auth that accepts one secret and answers anything else with a 401 whose body
+ * quotes what it was sent (so a test can prove that text never reaches the app). */
+function fakePluggy(responses: Responses) {
+  const state = { secret: CLIENT_SECRET, down: false, authCalls: 0, requests: [] as RecordedRequest[] };
+  let recorded = stubFetch(encodeResponses(responses), state.requests);
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (state.down) throw new TypeError("fetch failed");
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname !== "/auth") return recorded(input, init);
+    state.authCalls += 1;
+    const body = JSON.parse(String(init?.body)) as { clientId: string; clientSecret: string };
+    return body.clientSecret === state.secret ? Response.json({ apiKey: API_KEY }) : new Response(JSON.stringify({ message: `bad secret ${body.clientSecret} for ${body.clientId}` }), { status: 401 });
+  }) as typeof fetch;
+  return { state, fetchImpl, answer(next: Responses) { recorded = stubFetch(encodeResponses(next), state.requests); } };
+}
+
+function harness(options: { responses?: Responses; secrets?: SecretStore; file?: string; schedule?: SyncSchedule | null } = {}) {
+  const pluggy = fakePluggy(options.responses ?? oneItem());
+  const file = options.file ?? ledgerPath();
+  const clock = { now: new Date("2026-08-17T12:00:00.000Z") };
+  const changes: SyncStatus[] = [];
+  let schedule = options.schedule ?? null;
+  const secrets = options.secrets ?? stored(access(["item"]));
+  const settings: SyncServiceOptions["settings"] = { read: async () => schedule, write: async (value) => { schedule = value; } };
+  const service = createSyncService({ secrets, openDatabase: () => openDatabase(file), settings, fetchImpl: pluggy.fetchImpl, now: () => clock.now, onChange: (status) => changes.push(status) });
+  const advance = (milliseconds: number) => { clock.now = new Date(clock.now.valueOf() + milliseconds); };
+  const rows = <T>(sql: string) => { const db = connectDatabase(file); try { return db.prepare(sql).all() as T[]; } finally { db.close(); } };
+  return { service, pluggy, file, clock, changes, secrets, advance, rows, schedule: () => schedule };
+}
+
+const rejection = async (promise: Promise<unknown>) => { try { await promise; } catch (error) { return error; } assert.fail("expected a rejection"); };
+
+describe("sync service", () => {
+  it("runs a first sync into an empty ledger and reports it", async () => {
+    const run = harness({ responses: firstRun, secrets: stored(access(["item-alpha", "item-beta"])) });
+    const before = await run.service.status();
+    assert.deepEqual(before, { configured: true, running: false, lastRun: null, lastSuccessAt: null, nextRunAt: "2026-08-17T12:00:00.000Z", schedule: { kind: "interval", hours: 24 } });
+    const status = await run.service.runNow();
+    assert.equal(status.running, false);
+    assert.deepEqual([status.lastRun?.at, status.lastRun?.ok, status.lastRun?.error], ["2026-08-17T12:00:00.000Z", true, undefined]);
+    assert.equal(status.lastRun?.counts?.items, 2);
+    assert.equal(status.lastRun?.counts?.transactions, 5);
+    assert.equal(status.lastSuccessAt, "2026-08-17T12:00:00.000Z");
+    assert.equal(status.nextRunAt, "2026-08-18T12:00:00.000Z");
+    assert.deepEqual(run.changes.map((change) => change.running), [true, false]);
+    assert.deepEqual(run.changes.at(-1), status);
+    assert.equal(run.rows<{ n: number }>("SELECT COUNT(*) AS n FROM transactions")[0].n, 5);
+    // A first sync of an Item asks for everything Pluggy serves.
+    assert.ok(run.pluggy.state.requests.filter((request) => request.key.startsWith("/v2/transactions")).every((request) => request.dateFrom === null));
+    assert.ok(!fs.existsSync(syncLockPath(run.file)!), "the lock is released");
+  });
+
+  it("runs the next sync incrementally once it is due, and not before", async () => {
+    const run = harness({ responses: firstRun, secrets: stored(access(["item-alpha", "item-beta"])) });
+    await run.service.runNow();
+    run.pluggy.answer(secondRun);
+    const sent = run.pluggy.state.requests.length;
+    run.advance(23 * HOUR);
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.requests.length, sent, "not due yet");
+    run.advance(HOUR);
+    await run.service.runIfDue();
+    const status = await run.service.status();
+    assert.equal(status.lastSuccessAt, "2026-08-18T12:00:00.000Z");
+    // tx-odd is inside the window and gone; tx-pix is older than the window and kept.
+    assert.equal(status.lastRun?.counts?.transactions_deleted, 1);
+    // The CLI's default window: the last success minus seven days, asked from the day before.
+    const windows = run.pluggy.state.requests.slice(sent).filter((request) => request.key.startsWith("/v2/transactions")).map((request) => request.dateFrom);
+    assert.ok(windows.length > 0 && windows.every((dateFrom) => dateFrom === "2026-08-09"), String(windows));
+    assert.deepEqual(run.rows<{ status: string }>("SELECT status FROM sync_runs ORDER BY id").map((row) => row.status), ["completed", "completed"]);
+  });
+
+  it("joins a run that is already going instead of starting another", async () => {
+    const run = harness();
+    const first = run.service.runNow(), second = run.service.runNow();
+    assert.equal(first, second);
+    const [one, two] = await Promise.all([first, second, run.service.runIfDue()]);
+    assert.deepEqual(one, two);
+    assert.equal(run.pluggy.state.authCalls, 1);
+    assert.equal(run.rows("SELECT id FROM sync_runs").length, 1);
+    await run.service.runNow();
+    assert.equal(run.pluggy.state.authCalls, 2, "a call after the run ended starts a new one");
+  });
+
+  it("refuses to run without stored access, and treats malformed access the same way", async () => {
+    for (const secrets of [memorySecretStore(), memorySecretStore({ [PLUGGY_SECRET]: "{not json" }), memorySecretStore({ [PLUGGY_SECRET]: JSON.stringify({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, itemIds: [] }) }), memorySecretStore({ [PLUGGY_SECRET]: JSON.stringify({ clientId: CLIENT_ID, itemIds: ["item"] }) })]) {
+      const run = harness({ secrets });
+      const error = await rejection(run.service.runNow());
+      assert.ok(error instanceof SaldoError);
+      assert.equal(error.code, "VALIDATION_ERROR");
+      assert.deepEqual(error.details, { code: "NOT_CONFIGURED" });
+      assert.match(error.message, /not set up yet/);
+      await run.service.runIfDue();
+      const status = await run.service.status();
+      assert.deepEqual([status.configured, status.running, status.lastRun, status.nextRunAt], [false, false, null, null]);
+      assert.equal(run.pluggy.state.authCalls + run.pluggy.state.requests.length, 0);
+      assert.deepEqual(run.changes, []);
+    }
+  });
+
+  it("stops the schedule after wrong credentials until the stored access changes, and never shows a credential", async () => {
+    const run = harness();
+    run.pluggy.state.secret = "the-real-secret";
+    const seen: unknown[] = [];
+    const error = await rejection(run.service.runNow());
+    seen.push(error, (error as Error).message, (error as SaldoError).details, String(error), (error as Error).stack);
+    assert.ok(error instanceof SaldoError);
+    assert.equal(error.message, "Pluggy did not accept the Client ID and Client Secret.");
+    assert.deepEqual(error.details, { code: "PLUGGY_AUTH_FAILED (HTTP 401)", status: 401 });
+    let status = await run.service.status();
+    assert.deepEqual([status.lastRun, status.lastSuccessAt, status.nextRunAt], [{ at: "2026-08-17T12:00:00.000Z", ok: false, error: "Pluggy did not accept the Client ID and Client Secret.", kind: "credentials" }, null, null]);
+    assert.equal(run.rows("SELECT id FROM sync_runs").length, 0, "authentication fails before a run is recorded");
+
+    run.advance(3 * 24 * HOUR);
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 1, "no automatic attempt with the access that was refused");
+    seen.push(await run.service.status());
+
+    await run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item"], "the-real-secret")));
+    status = await run.service.status();
+    assert.equal(status.nextRunAt, "2026-08-20T12:00:00.000Z", "new access is tried at once");
+    await run.service.runIfDue();
+    status = await run.service.status();
+    assert.equal(run.pluggy.state.authCalls, 2);
+    assert.deepEqual([status.lastRun?.ok, status.lastSuccessAt], [true, "2026-08-20T12:00:00.000Z"]);
+    seen.push(...run.changes, status);
+
+    const text = seen.map((value) => (typeof value === "string" ? value : JSON.stringify(value))).join("\n");
+    for (const secret of [CLIENT_ID, CLIENT_SECRET, "the-real-secret", API_KEY, "bad secret"]) assert.ok(!text.includes(secret), `${secret} leaked`);
+  });
+
+  it("waits an hour after an HTTP failure, then the normal interval", async () => {
+    const run = harness();
+    await run.service.runNow();
+    const failing = { ...oneItem(), "/items/item": { status: 503, headers: { "Retry-After": "0" }, body: { message: "upstream trouble for Fulana Exemplo" } } };
+    run.pluggy.answer(failing);
+    run.advance(24 * HOUR);
+    await run.service.runIfDue();
+    let status = await run.service.status();
+    assert.deepEqual(status.lastRun, { at: "2026-08-18T12:00:00.000Z", ok: false, error: "Pluggy is not responding properly right now (HTTP 503). Try again later.", kind: "other" });
+    assert.equal(status.lastSuccessAt, "2026-08-17T12:00:00.000Z");
+    assert.equal(status.nextRunAt, "2026-08-18T13:00:00.000Z");
+    assert.deepEqual(run.changes.slice(-2).map((change) => [change.running, change.lastRun?.ok]), [[true, true], [false, false]]);
+
+    const auths = run.pluggy.state.authCalls;
+    run.advance(HOUR / 2);
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, auths, "still inside the hour");
+    run.advance(HOUR / 2);
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, auths + 1, "the one retry after an hour");
+    status = await run.service.status();
+    assert.equal(status.nextRunAt, "2026-08-19T13:00:00.000Z", "a repeated failure waits the normal interval");
+
+    const error = await rejection(run.service.runNow());
+    assert.ok(error instanceof SaldoError);
+    assert.equal(error.message, "Pluggy is not responding properly right now (HTTP 503). Try again later.");
+    assert.ok(!JSON.stringify([error.message, error.details, run.changes]).includes("Fulana"));
+
+    run.pluggy.answer(oneItem());
+    run.advance(24 * HOUR);
+    await run.service.runIfDue();
+    status = await run.service.status();
+    assert.deepEqual([status.lastRun?.ok, status.lastSuccessAt, status.nextRunAt], [true, "2026-08-19T13:00:00.000Z", "2026-08-20T13:00:00.000Z"]);
+  });
+
+  it("records a failure to reach Pluggy and backs off without throwing from runIfDue", async () => {
+    const run = harness();
+    run.pluggy.state.down = true;
+    await run.service.runIfDue();
+    const status = await run.service.status();
+    assert.deepEqual([status.lastRun?.error, status.lastRun?.kind, status.nextRunAt], ["Could not reach Pluggy. Check the internet connection and try again.", "network", "2026-08-17T13:00:00.000Z"]);
+  });
+
+  it("reports status on a ledger that does not exist yet", async () => {
+    const file = path.join(scratch, "not-yet", "nested", "finance.db");
+    const run = harness({ file, secrets: memorySecretStore() });
+    assert.deepEqual(await run.service.status(), { configured: false, running: false, lastRun: null, lastSuccessAt: null, nextRunAt: null, schedule: { kind: "interval", hours: 24 } });
+  });
+
+  it("reflects runs made outside the service, a sync another process holds, and hides legacy error text", async () => {
+    const run = harness({ responses: firstRun, secrets: stored(access(["item-alpha", "item-beta"])) });
+    const outside = await runTypeScript(run.file, { ...scenario.runs[0], responses: firstRun });
+    assert.ok(outside.ok);
+    let status = await run.service.status();
+    assert.deepEqual(status.lastRun, { at: "2026-08-17T12:00:05.500Z", ok: true });
+    assert.equal(status.lastSuccessAt, "2026-08-17T12:00:05.500Z");
+    assert.equal(status.nextRunAt, "2026-08-18T12:00:05.500Z");
+
+    const db = connectDatabase(run.file);
+    db.prepare("INSERT INTO sync_runs (started_at, completed_at, status, item_ids_json, error) VALUES (?, ?, 'failed', '[]', ?)").run("2026-08-17T13:00:00+00:00", "2026-08-17T13:00:01+00:00", "HTTP 500: {\"message\": \"error for Fulana Exemplo\"}");
+    db.close();
+    status = await run.service.status();
+    assert.deepEqual(status.lastRun, { at: "2026-08-17T13:00:01.000Z", ok: false, error: "The sync failed; nothing was imported.", kind: "other" });
+    assert.equal(status.nextRunAt, "2026-08-18T12:00:05.500Z");
+
+    fs.writeFileSync(syncLockPath(run.file)!, JSON.stringify({ pid: process.pid, startedAt: "2026-08-17T14:00:00.000Z" }));
+    run.advance(2 * 24 * HOUR);
+    status = await run.service.status();
+    assert.equal(status.running, true);
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 0, "the other process's sync counts as this one's turn");
+    await assert.rejects(run.service.runNow(), (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT");
+    fs.rmSync(syncLockPath(run.file)!);
+    status = await run.service.status();
+    assert.equal(status.running, false);
+    assert.deepEqual([status.lastRun?.ok, status.lastRun?.kind, status.lastRun?.error], [false, "busy", "Another sync of this ledger was running. Saldo will try again later."]);
+  });
+
+  it("says why a run failed, and maps what a run recorded outside the service still tells", async () => {
+    const run = harness({ responses: { ...oneItem(), "/items/item": { status: 404, body: { message: "no item for Fulana Exemplo" } } } });
+    await rejection(run.service.runNow());
+    let status = await run.service.status();
+    assert.deepEqual(status.lastRun, { at: "2026-08-17T12:00:00.000Z", ok: false, error: "Pluggy could not find the Item ID. Check that it was copied in full.", kind: "item" });
+    assert.deepEqual(run.rows<{ error: string }>("SELECT error FROM sync_runs").map((row) => row.error), ["PLUGGY_HTTP_ERROR (HTTP 404)"]);
+
+    const recorded = (error: string) => {
+      run.advance(HOUR);
+      const db = connectDatabase(run.file);
+      try { db.prepare("INSERT INTO sync_runs (started_at, completed_at, status, item_ids_json, error) VALUES (?, ?, 'failed', '[]', ?)").run(run.clock.now.toISOString(), run.clock.now.toISOString(), error); } finally { db.close(); }
+      return run.service.status();
+    };
+    const seen: unknown[] = [];
+    for (const error of ["PLUGGY_AUTH_FAILED (HTTP 401)", "PLUGGY_AUTH_FAILED (HTTP 503)", "PLUGGY_UNREACHABLE", "PLUGGY_HTTP_ERROR (HTTP 404)", "SQLITE_BUSY", "LEGACY_ERROR_TEXT_HIDDEN"]) {
+      status = await recorded(error);
+      seen.push([status.lastRun?.kind, status.lastRun?.error]);
+    }
+    assert.deepEqual(seen, [
+      ["credentials", "Pluggy did not accept the Client ID and Client Secret."],
+      ["other", "Pluggy is not responding properly right now (HTTP 503). Try again later."],
+      ["network", "Could not reach Pluggy. Check the internet connection and try again."],
+      // Without the endpoint, a 404 cannot be pinned on an Item ID.
+      ["other", "Pluggy refused a request (HTTP 404). Try again later."],
+      ["other", "The sync failed; nothing was imported."],
+      ["other", "The sync failed; nothing was imported."],
+    ]);
+    run.pluggy.answer(oneItem());
+    assert.equal((await run.service.runNow()).lastRun?.kind, undefined, "a run that succeeds carries no failure");
+  });
+
+  it("persists a valid schedule, refuses anything else, and runs nothing when off", async () => {
+    const run = harness();
+    await assert.rejects(run.service.setSchedule({ kind: "interval", hours: 1 } as unknown as SyncSchedule), (error: unknown) => error instanceof SaldoError && error.code === "VALIDATION_ERROR");
+    assert.equal(run.schedule(), null);
+    let status = await run.service.setSchedule({ kind: "interval", hours: 6 });
+    assert.deepEqual([status.schedule, run.schedule(), run.changes.at(-1)?.schedule], [{ kind: "interval", hours: 6 }, { kind: "interval", hours: 6 }, { kind: "interval", hours: 6 }]);
+    status = await run.service.setSchedule({ kind: "off" });
+    assert.equal(status.nextRunAt, null);
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 0);
+    status = await run.service.runNow();
+    assert.equal(status.lastRun?.ok, true, "a manual run still works when the schedule is off");
+  });
+
+  it("falls back to the daily default when the stored schedule is unreadable", async () => {
+    const run = harness({ schedule: { kind: "interval", hours: 48 } as unknown as SyncSchedule });
+    assert.deepEqual((await run.service.status()).schedule, { kind: "interval", hours: 24 });
+  });
+});
+
+describe("sync service connection test", () => {
+  const responses = { ...oneItem("item-one"), "/items/item-missing": { status: 404, body: { message: "no item item-missing for Fulana Exemplo" } } };
+
+  it("accepts working access without syncing or storing anything", async () => {
+    const secrets = memorySecretStore();
+    const run = harness({ responses, secrets });
+    assert.deepEqual(await run.service.testConnection(access(["item-one", " item-one "])), { ok: true, items: 1 });
+    assert.equal(await secrets.get(PLUGGY_SECRET), null);
+    assert.deepEqual(run.pluggy.state.requests.map((request) => request.key), ["/items/item-one"]);
+    assert.ok(!fs.existsSync(run.file), "the ledger is not touched");
+    assert.deepEqual(run.changes, []);
+  });
+
+  it("tells wrong credentials, an unknown Item and an unreachable Pluggy apart, without echoing either", async () => {
+    const run = harness({ responses });
+    run.pluggy.state.secret = "the-real-secret";
+    const wrong = await run.service.testConnection(access(["item-one"]));
+    run.pluggy.state.secret = CLIENT_SECRET;
+    const unknownOfTwo = await run.service.testConnection(access(["item-one", "item-missing"]));
+    const unknownAlone = await run.service.testConnection(access(["item-missing"]));
+    run.pluggy.state.down = true;
+    const unreachable = await run.service.testConnection(access(["item-one"]));
+    const incomplete = await run.service.testConnection({ clientId: CLIENT_ID, clientSecret: " ", itemIds: ["item-one"] });
+    assert.deepEqual([wrong, unknownOfTwo, unknownAlone, unreachable, incomplete], [
+      { ok: false, error: "Pluggy did not accept the Client ID and Client Secret." },
+      { ok: false, error: "Pluggy could not find Item ID 2 of 2. Check that it was copied in full." },
+      { ok: false, error: "Pluggy could not find the Item ID. Check that it was copied in full." },
+      { ok: false, error: "Could not reach Pluggy. Check the internet connection and try again." },
+      { ok: false, error: "Enter the Client ID, the Client Secret and at least one Item ID." },
+    ]);
+    const text = JSON.stringify([wrong, unknownOfTwo, unknownAlone, unreachable]);
+    for (const value of [CLIENT_ID, CLIENT_SECRET, "item-missing", "Fulana"]) assert.ok(!text.includes(value), `${value} leaked`);
+  });
+});
