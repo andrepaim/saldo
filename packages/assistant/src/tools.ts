@@ -42,12 +42,15 @@ export async function withLedger<T>(context: () => CapabilityContext, run: (cont
   }
 }
 
+/** `text` in at most `max` characters, the note saying where it was cut included: the note for a shorter cut is never
+ * longer. Only a `max` shorter than the note itself is exceeded, by the note. */
 export function truncate(text: string, max = MAX_TOOL_RESULT_CHARS, advice = "Ask again with a narrower period, a filter or a smaller limit."): string {
   if (text.length <= max) return text;
-  let cut = Math.max(0, max);
+  const note = (cut: number) => `\n[TRUNCATED: the result has ${text.length} characters and only the first ${cut} are shown. ${advice}]`;
+  let cut = Math.max(0, max - note(max).length);
   const code = text.charCodeAt(cut - 1);
   if (code >= 0xd800 && code <= 0xdbff) cut--;
-  return `${text.slice(0, cut)}\n[TRUNCATED: the result has ${text.length} characters and only the first ${cut} are shown. ${advice}]`;
+  return `${text.slice(0, cut)}${note(cut)}`;
 }
 
 const failure = (code: string, message: string) => ({ error: { code, message } });

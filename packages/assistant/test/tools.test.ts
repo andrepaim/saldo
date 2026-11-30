@@ -172,10 +172,11 @@ describe("tool bridge", () => {
     const bridge = createToolBridge([huge], ledger.context());
     const result = await bridge.run(call("huge"));
     assert.equal(result.ok, true);
-    assert.ok(result.output.length < MAX_TOOL_RESULT_CHARS + 300);
-    assert.match(result.output, /\n\[TRUNCATED: the result has \d+ characters and only the first 24000 are shown\./);
-    const small = createToolBridge([huge], ledger.context(), { maxResultChars: 100 });
-    assert.ok((await small.run(call("huge"))).output.startsWith('{"rows":[{"index":0'));
+    assert.ok(result.output.length <= MAX_TOOL_RESULT_CHARS, "the marker included");
+    assert.ok(result.output.length > MAX_TOOL_RESULT_CHARS - 300);
+    assert.match(result.output, /\n\[TRUNCATED: the result has \d+ characters and only the first 23\d{3} are shown\./);
+    const small = await createToolBridge([huge], ledger.context(), { maxResultChars: 400 }).run(call("huge"));
+    assert.ok(small.output.startsWith('{"rows":[{"index":0') && small.output.length <= 400, small.output);
   });
 
   it("reads the ledger's currency for the instructions", async () => {
