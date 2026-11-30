@@ -38,12 +38,26 @@ console.log(`self-test: ${packaged ? "packaged app" : "checkout"} (${command} ${
 const child = spawn(command, args, { cwd: DESKTOP, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 child.stdout.pipe(process.stdout);
 child.stderr.pipe(process.stderr);
-const timer = setTimeout(() => { console.error(`self-test: no result within ${TIMEOUT_MS / 1000} s`); child.kill(); }, TIMEOUT_MS);
+// The result is the app's exit code, taken when the app exits: a process it started may hold on to the app's output
+// (on Windows, by inheriting its handles), and waiting for the output to close would wait for that process instead.
+let lastLine = "";
+child.stdout.on("data", (chunk) => { lastLine = String(chunk).trim().split(/\r?\n/).pop() || lastLine; });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const timer = setTimeout(() => {
+  const state = child.pid !== undefined && alive(child.pid) ? `process ${child.pid} is still running` : "its process is gone, but no exit was reported";
+  console.error(`self-test: no result within ${TIMEOUT_MS / 1000} s: ${state}; its last line was ${JSON.stringify(lastLine)}`);
+  child.kill();
+}, TIMEOUT_MS);
 const code = await new Promise((resolve) => {
   child.on("error", (error) => { console.error(`self-test: could not start ${command}: ${error.message}`); resolve(1); });
-  child.on("close", (status) => resolve(status ?? 1));
+  child.on("exit", (status, signal) => {
+    if (status !== 0) console.error(`self-test: the app exited with ${status ?? signal}`);
+    resolve(status ?? 1);
+  });
 });
 clearTimeout(timer);
+// What the app wrote last is still in the pipes for a moment after it exits.
+await new Promise((resolve) => { if (child.stdout.readableEnded && child.stderr.readableEnded) resolve(); else { child.once("close", resolve); setTimeout(resolve, 5_000).unref(); } });
 // A process the app left running can hold a file of the copy for a moment on Windows; the result stands regardless.
 try { if (copy) fs.rmSync(copy, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch (error) { console.error(`self-test: could not remove ${copy}: ${error.message}`); }
 process.exit(code);

@@ -41,8 +41,17 @@ function start() {
   // A smoke run never touches the real profile or ledger: both live in a temporary directory it removes at the end.
   const scratch = smoke ? fs.mkdtempSync(path.join(os.tmpdir(), "saldo-desktop-smoke-")) : undefined;
   // The ledger, vault and preferences go as the process exits; Chromium writes its own profile files into userData
-  // later still, so a detached remover takes the rest once this process has ended.
-  if (scratch) process.on("exit", () => { fs.rmSync(scratch, { recursive: true, force: true }); removeAfterExit(scratch); });
+  // later still, so a detached remover takes the rest once this process has ended. On Windows the files Chromium
+  // still holds open make the removal here fail, and it must not throw: an exception while exiting would raise
+  // Electron's error dialog, which keeps a run with no one at the keyboard alive until it is killed.
+  if (scratch) {
+    process.on("exit", () => {
+      removeAfterExit(scratch);
+      try { fs.rmSync(scratch, { recursive: true, force: true }); } catch { /* the remover takes what is left */ }
+    });
+    // No dialog in a self-test: an uncaught exception is a failure, reported on stdout, with the exit code.
+    process.on("uncaughtException", (error) => { console.log(`FAIL uncaught exception: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); app.exit(1); });
+  }
   app.setName("Saldo");
   app.setPath("userData", scratch ? path.join(scratch, "user-data") : path.join(app.getPath("appData"), "Saldo"));
   if (process.platform === "win32") app.setAppUserModelId(APP_ID);
