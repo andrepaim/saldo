@@ -5,9 +5,10 @@ import path from "node:path";
 import { after, beforeEach, describe, it, mock } from "node:test";
 import Database from "better-sqlite3";
 import { connectDatabase, type SqliteDatabase } from "../src/database.js";
+import type { SaldoError } from "../src/errors.js";
 import { migrateDatabase } from "../src/migrations.js";
 import { parsePythonJson, PluggyClient } from "../src/pluggy.js";
-import { applyItem, backupLedger, fetchItem, knownItemIds, liveSyncLockHolder, overlayTables, publicSyncError, runSync, storedSyncError, SYNC_COUNT_KEYS, syncLockPath, transactionDateFrom, type SyncCounts } from "../src/sync.js";
+import { acquireSyncLock, applyItem, backupLedger, fetchItem, knownItemIds, liveSyncLockHolder, overlayTables, publicSyncError, runSync, storedSyncError, SYNC_COUNT_KEYS, syncLockPath, transactionDateFrom, type SyncCounts } from "../src/sync.js";
 import { diagnoseSaldo } from "../src/doctor.js";
 import { encodeResponses, LEGACY_SCHEMA, stubFetch, type RecordedRequest } from "./fixtures/sync-harness.js";
 import type { RecordedResponse } from "./fixtures/sync-scenarios.js";
@@ -364,6 +365,72 @@ describe("sync runs", () => {
     assert.equal(result.counts.items, 1);
     assert.equal(fs.existsSync(lock), false);
     db.close();
+  });
+
+  it("treats an unreadable or half-written lock as held until it is demonstrably stale", async () => {
+    const { file, db } = ledger();
+    const lock = syncLockPath(file)!;
+    for (const body of ["", '{"pid":', "{}"]) {
+      // A sync that has created the file and not yet written it, or an older build that writes in two steps.
+      fs.writeFileSync(lock, body, { mode: 0o600 });
+      assert.deepEqual(liveSyncLockHolder(file), { pid: null }, JSON.stringify(body));
+      await assert.rejects(runSync({ db, client: client(itemResponses({ account: ACCOUNT_ROWS })), itemIds: ["item"], incremental: true }), /Another sync of this database is starting/);
+      assert.equal(fs.readFileSync(lock, "utf8"), body, "the lock is left alone");
+    }
+    // Still empty a few minutes later: its writer died before writing it.
+    const earlier = new Date(Date.now() - 5 * 60_000);
+    fs.utimesSync(lock, earlier, earlier);
+    assert.equal(liveSyncLockHolder(file), null);
+    await runSync({ db, client: client(itemResponses({ account: ACCOUNT_ROWS })), itemIds: ["item"], incremental: true });
+    assert.equal(fs.existsSync(lock), false);
+    // A lock that cannot be read at all counts as held.
+    fs.mkdirSync(lock);
+    assert.deepEqual(liveSyncLockHolder(file), { pid: null });
+    await assert.rejects(runSync({ db, client: client(itemResponses({ account: ACCOUNT_ROWS })), itemIds: ["item"], incremental: true }), (error: SaldoError) => error.code === "CONFLICT");
+    fs.rmdirSync(lock);
+    db.close();
+  });
+
+  it("releases only its own lock, never the one that replaced it", async () => {
+    const { file, db } = ledger();
+    const lock = syncLockPath(file)!;
+    const successor = JSON.stringify({ pid: process.pid, startedAt: "later", token: "successor" });
+    const recorded = stubFetch(encodeResponses(itemResponses({ account: ACCOUNT_ROWS })), []);
+    // While this run fetches, its lock is replaced (another process took it over after deciding it was stale).
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("/accounts/account")) { fs.rmSync(lock); fs.writeFileSync(lock, successor); }
+      return recorded(input, init);
+    }) as typeof fetch;
+    await runSync({ db, client: new PluggyClient({ apiKey: "k", fetchImpl, parseJson: parsePythonJson }), itemIds: ["item"], incremental: true });
+    assert.equal(fs.readFileSync(lock, "utf8"), successor);
+    fs.rmSync(lock);
+    db.close();
+  });
+
+  it("lets only one of two processes take over a dead holder's lock", () => {
+    const { file } = ledger();
+    const lock = syncLockPath(file)!;
+    const DEAD = 4_000_001, FIRST = 4_000_002, SECOND = 4_000_003;
+    const live = new Set([FIRST, SECOND]), alive = (pid: number) => live.has(pid);
+    const dead = JSON.stringify({ pid: DEAD, startedAt: "earlier" });
+    fs.writeFileSync(lock, dead, { mode: 0o600 });
+    let second: (() => void) | undefined;
+    // Both find the dead lock; the second takes it over and enters while the first is between its read and its removal.
+    assert.throws(() => acquireSyncLock(file, { pid: FIRST, alive, beforeTakeover: () => { second = acquireSyncLock(file, { pid: SECOND, alive }); } }),
+      (error: SaldoError) => error.code === "CONFLICT" && /process 4000003/.test(error.message));
+    assert.ok(second);
+    assert.equal(JSON.parse(fs.readFileSync(lock, "utf8")).pid, SECOND, "the first did not remove the second's lock");
+    assert.deepEqual(fs.readdirSync(path.dirname(lock)).filter((name) => name.startsWith(path.basename(lock))), [path.basename(lock)], "no guard or temporary file is left");
+    // The written lock is complete from the moment it exists, and names its owner.
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(lock, "utf8"))).sort(), ["pid", "startedAt", "token"]);
+    second();
+    assert.equal(fs.existsSync(lock), false);
+
+    // A guard left by a process that crashed while removing a dead lock does not block the next sync.
+    fs.writeFileSync(lock, dead, { mode: 0o600 });
+    fs.writeFileSync(`${lock}.takeover`, JSON.stringify({ pid: DEAD, startedAt: "earlier" }), { mode: 0o600 });
+    acquireSyncLock(file, { pid: FIRST, alive })();
+    assert.deepEqual(fs.readdirSync(path.dirname(lock)).filter((name) => name.startsWith(path.basename(lock))), []);
   });
 
   it("keeps the identity when its ID changes (the Python importer failed every later sync)", async () => {

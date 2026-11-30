@@ -277,6 +277,31 @@ describe("sync service", () => {
     assert.deepEqual([status.lastRun?.ok, status.lastRun?.kind, status.lastRun?.error], [false, "busy", "Another sync of this ledger was running. Saldo will try again later."]);
   });
 
+  it("leaves a lock another process is still writing alone, and never releases one it does not own", async () => {
+    const run = harness();
+    const lock = syncLockPath(run.file)!;
+    await run.service.runNow();
+    fs.writeFileSync(lock, "");
+    run.advance(24 * HOUR);
+    assert.equal((await run.service.status()).running, true, "a half-written lock is a sync starting up");
+    await assert.rejects(run.service.runNow(), (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT");
+    assert.equal(fs.readFileSync(lock, "utf8"), "");
+    assert.equal(run.rows("SELECT id FROM sync_runs WHERE status='running'").length, 0);
+    fs.rmSync(lock);
+
+    // Another process takes the lock over while this run fetches; this run's release must not remove it.
+    const successor = JSON.stringify({ pid: process.pid, startedAt: "later", token: "successor" });
+    const fetchImpl = run.pluggy.fetchImpl;
+    const service = createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined }, now: () => run.clock.now,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).includes("/accounts/account")) { fs.rmSync(lock, { force: true }); fs.writeFileSync(lock, successor); }
+        return fetchImpl(input, init);
+      }) as typeof fetch });
+    await service.runNow();
+    assert.equal(fs.readFileSync(lock, "utf8"), successor);
+    fs.rmSync(lock);
+  });
+
   it("says why a run failed, and maps what a run recorded outside the service still tells", async () => {
     const run = harness({ responses: { ...oneItem(), "/items/item": { status: 404, body: { message: "no item for Fulana Exemplo" } } } });
     await rejection(run.service.runNow());
