@@ -215,7 +215,7 @@ describe("sync service", () => {
     await again.runIfDue();
     assert.equal(run.pluggy.state.authCalls, 1, "no attempt with the access that was refused");
     const kept = String(await run.secrets.get("pluggy.refused"));
-    assert.match(kept, /^\{"fingerprint":"[0-9a-f]{64}","at":"2026-08-17T12:00:00.000Z"\}$/);
+    assert.match(kept, /^\[\{"fingerprint":"[0-9a-f]{64}","at":"2026-08-17T12:00:00.000Z"\}\]$/);
     for (const value of [CLIENT_ID, CLIENT_SECRET]) assert.ok(!kept.includes(value), `${value} is kept`);
 
     // New keys are tried at once, and once they work nothing is suspended after the next restart either. The refusal
@@ -278,6 +278,107 @@ describe("sync service", () => {
     assert.match(String(await run.secrets.get("pluggy.refused")), /"at":"2026-08-20T12:00:00.000Z"/);
     status = await run.service.status();
     assert.deepEqual([status.nextRunAt, status.lastRun?.kind], [null, "credentials"]);
+  });
+
+  it("remembers each pair of keys Pluggy refused, and clears one only on evidence about that pair", async () => {
+    const run = harness();
+    const restart = () => createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined },
+      fetchImpl: run.pluggy.fetchImpl, now: () => run.clock.now });
+    const use = (secret: string) => run.secrets.set(PLUGGY_SECRET, JSON.stringify(access(["item"], secret)));
+    const stopped = async (service = run.service) => { const status = await service.status(); return [status.nextRunAt, status.lastRun?.kind]; };
+    run.pluggy.state.secret = "the-real-secret";
+    // Keys A refused, then keys B refused.
+    await rejection(run.service.runNow());
+    await use("secret-b");
+    await rejection(run.service.runNow());
+    assert.equal(run.pluggy.state.authCalls, 2);
+    // Back to A, which nothing has shown to work: still stopped, and not tried. Then B again.
+    await use(CLIENT_SECRET);
+    run.advance(3 * 24 * HOUR);
+    assert.deepEqual(await stopped(), [null, "credentials"]);
+    await run.service.runIfDue();
+    await use("secret-b");
+    await run.service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 2, "neither pair is tried again on its own");
+    // Both survive a restart.
+    const again = restart();
+    await again.runIfDue();
+    await use(CLIENT_SECRET);
+    await again.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 2);
+    assert.equal(JSON.parse(String(await run.secrets.get("pluggy.refused"))).length, 2);
+    // Pluggy now accepts A, and a test proves it: A runs again, and B stays refused.
+    run.pluggy.state.secret = CLIENT_SECRET;
+    assert.deepEqual(await again.testConnection(access(["item"])), { ok: true, items: 1 });
+    assert.equal(JSON.parse(String(await run.secrets.get("pluggy.refused"))).length, 1);
+    await again.runIfDue();
+    assert.equal((await again.status()).lastRun?.ok, true);
+    await use("secret-b");
+    assert.deepEqual(await stopped(again), [null, "credentials"]);
+    // Only so many are kept: past that, the oldest refusal is forgotten and those keys are tried once more.
+    run.pluggy.state.secret = "the-real-secret";
+    for (let index = 0; index < 10; index++) { await use(`secret-${index}`); await rejection(again.runNow()); }
+    const kept = JSON.parse(String(await run.secrets.get("pluggy.refused"))) as unknown[];
+    assert.equal(kept.length, 10);
+    await use("secret-b");
+    const calls = run.pluggy.state.authCalls;
+    run.advance(25 * HOUR);
+    await again.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, calls + 1, "the oldest refusal, B's, was forgotten");
+    // Refused again, B is now the newest, which leaves the then oldest out instead; the rest still stand.
+    await use("secret-9");
+    await again.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, calls + 1, "a newer one still stands");
+    assert.equal(JSON.parse(String(await run.secrets.get("pluggy.refused"))).length, 10);
+  });
+
+  it("reads a refusal kept on its own, as before there could be several", async () => {
+    const run = harness();
+    run.pluggy.state.secret = "the-real-secret";
+    await rejection(run.service.runNow());
+    const [refusal] = JSON.parse(String(await run.secrets.get("pluggy.refused"))) as unknown[];
+    await run.secrets.set("pluggy.refused", JSON.stringify(refusal));
+    const restarted = createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined }, fetchImpl: run.pluggy.fetchImpl, now: () => run.clock.now });
+    run.advance(3 * 24 * HOUR);
+    await restarted.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, 1);
+    assert.equal((await restarted.status()).lastRun?.kind, "credentials");
+  });
+
+  it("does not take a store that failed to answer for one that holds nothing, and asks it again", async () => {
+    const run = harness();
+    run.pluggy.state.secret = "the-real-secret";
+    await rejection(run.service.runNow());
+    run.pluggy.state.down = true;
+    run.advance(HOUR);
+    await rejection(run.service.runNow());
+    run.pluggy.state.down = false;
+    const before = { refused: await run.secrets.get("pluggy.refused"), failures: await run.secrets.get("pluggy.failures") };
+    assert.ok(before.refused && before.failures);
+    // The store fails to answer for what was kept, as a vault can for a moment after launch.
+    let failing = true;
+    const secrets: SecretStore = {
+      get: async (name) => { if (failing && name !== PLUGGY_SECRET) throw new Error("the store did not answer"); return run.secrets.get(name); },
+      set: (name, value) => run.secrets.set(name, value), delete: (name) => run.secrets.delete(name),
+    };
+    const service = createSyncService({ secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined }, fetchImpl: run.pluggy.fetchImpl, now: () => run.clock.now });
+    run.advance(30 * 24 * HOUR);
+    const calls = run.pluggy.state.authCalls;
+    await service.runIfDue();
+    assert.equal((await service.status()).configured, true);
+    assert.equal(run.pluggy.state.authCalls, calls, "not knowing what was refused, nothing runs on its own");
+    const refusedNow = await rejection(service.runNow());
+    assert.ok(refusedNow instanceof SaldoError);
+    assert.equal(refusedNow.message, "Saldo could not read its saved sync state. Try again in a moment.");
+    assert.equal(run.pluggy.state.authCalls, calls, "nor when asked to");
+    assert.equal((await service.testConnection(access(["item"]))).ok, false, "a test still answers");
+    assert.deepEqual({ refused: await run.secrets.get("pluggy.refused"), failures: await run.secrets.get("pluggy.failures") }, before, "and nothing kept is written over");
+    // Once the store answers, what it holds counts: the keys are still refused.
+    failing = false;
+    const status = await service.status();
+    assert.deepEqual([status.nextRunAt, status.lastRun?.kind], [null, "credentials"]);
+    await service.runIfDue();
+    assert.equal(run.pluggy.state.authCalls, calls + 1, "only the test reached Pluggy");
   });
 
   it("keeps the backoff of a failure that never reached the ledger across a restart, holding no error text", async () => {
