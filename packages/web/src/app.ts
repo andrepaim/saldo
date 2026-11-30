@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import Fastify, { LogController } from "fastify";
@@ -6,6 +7,8 @@ import { z } from "zod";
 import { config } from "@saldo/core/config";
 import { engineConfig } from "@saldo/engine/config";
 import { webConfig } from "./config.js";
+import type { HostServices } from "./host.js";
+import { registerHostRoutes } from "./host-routes.js";
 import { type SqliteDatabase } from "@saldo/core/database";
 import { openEngineDatabase } from "@saldo/engine/database";
 import { ACTIVITY_SORT_FIELDS, getActivity, getCardDetail, getCards, getCardSpending, getTransaction } from "@saldo/core/analytics";
@@ -55,6 +58,8 @@ const planLineSchema = z.object({
  * one, so the header proves the request came from a same-origin script (the
  * dashboard) or a local non-browser client. */
 export const REQUEST_MARKER_HEADER = "x-saldo-request";
+/** Header that carries the host's per-launch token (HostServices.apiToken) on every /api request. */
+export const API_TOKEN_HEADER = "x-saldo-token";
 const MUTATING_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 const LOOPBACK_HOSTNAMES = ["127.0.0.1", "localhost", "[::1]"];
 
@@ -68,6 +73,18 @@ function hostnameOf(value: string, kind: "host" | "origin"): string | undefined 
   }
 }
 
+/** Whether a request is for the API, judged both by the route Fastify matched and by the path as sent: the router
+ * decodes percent escapes, so `/%61pi/health` reaches `/api/health`, and a request no route matches still needs the
+ * token, so it learns nothing about which API paths exist. */
+function isApiRequest(request: { url: string; routeOptions: { url?: string } }) {
+  if (request.routeOptions.url?.startsWith("/api/")) return true;
+  let target = request.url.split("?")[0];
+  try { target = decodeURIComponent(target); } catch { /* keep the raw path */ }
+  return /^[/\\]+api(?:[/\\;]|$)/i.test(target);
+}
+
+const tokenDigest = (value: string) => createHash("sha256").update(value).digest();
+
 function allowedHostnames(extra: Array<string | undefined>) {
   const names = new Set(LOOPBACK_HOSTNAMES);
   for (const host of extra) {
@@ -79,7 +96,7 @@ function allowedHostnames(extra: Array<string | undefined>) {
   return names;
 }
 
-export async function createApp(options: { db?: SqliteDatabase; databasePath?: string; frontend?: boolean; closeDatabase?: boolean; classificationProvider?: ClassificationProvider; allowedHosts?: string[] } = {}) {
+export async function createApp(options: { db?: SqliteDatabase; databasePath?: string; frontend?: boolean; closeDatabase?: boolean; classificationProvider?: ClassificationProvider; allowedHosts?: string[]; host?: HostServices } = {}) {
   const databasePath = options.db
     ? ((options.db.prepare("PRAGMA database_list").all() as Array<{ name: string; file: string }>).find((row) => row.name === "main")?.file || ":memory:")
     : options.databasePath ?? config.databasePath;
@@ -93,6 +110,10 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
   // stdout (L6). Only failures are logged, by the error handler below.
   const app = Fastify({ logger: ownedDatabase, logController: new LogController({ disableRequestLogging: true }), bodyLimit: 15 * 1024 * 1024 });
   const hostnames = allowedHostnames(options.allowedHosts ?? [webConfig.host]);
+  const apiToken = options.host?.apiToken;
+  if (apiToken !== undefined && apiToken.length < 16) throw new Error("The API token must be at least 16 characters long");
+  // Digests of equal length let the comparison run in constant time whatever the length of what a caller sent.
+  const expectedToken = apiToken === undefined ? undefined : tokenDigest(apiToken);
   const classificationWorker = createClassificationWorker(db, provider);
   app.addHook("onReady", async () => classificationWorker.start());
   app.addHook("onClose", async () => {
@@ -119,6 +140,15 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     if (!host || !hostnames.has(hostnameOf(host, "host") ?? "")) return reject("this server only answers to its local address");
     const origin = request.headers.origin;
     if (origin !== undefined && !hostnames.has(hostnameOf(origin, "origin") ?? "")) return reject("cross-origin requests are not allowed");
+    // A host that sets a token is reachable by every local user and process through the loopback port; only the
+    // window it launched knows the token. A missing and a wrong token get the same answer.
+    if (expectedToken && isApiRequest(request)) {
+      const sent = request.headers[API_TOKEN_HEADER];
+      if (typeof sent !== "string" || !timingSafeEqual(tokenDigest(sent), expectedToken)) {
+        request.log.warn({ method: request.method, code: "UNAUTHORIZED", reason: "the API token is missing or wrong" }, "Rejected request");
+        return reply.code(401).send({ error: "Unauthorized" });
+      }
+    }
     if (MUTATING_METHODS.has(request.method) && request.headers[REQUEST_MARKER_HEADER] !== "1") {
       return reject(`state-changing requests must send the ${REQUEST_MARKER_HEADER} header`);
     }
@@ -131,7 +161,8 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
   const handlerStarted = new WeakSet<object>();
   app.addHook("preHandler", async (request) => { if (request.routeOptions.url?.startsWith("/api/")) handlerStarted.add(request); });
   app.addHook("onSend", async (request, reply, payload) => {
-    if (request.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
+    // The same rule as the token check: the route reached, or the decoded path, so `/%61pi/...` is covered too.
+    if (isApiRequest(request)) reply.header("Cache-Control", "no-store");
     return payload;
   });
   app.get("/api/health", async () => {
@@ -266,6 +297,8 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     const result = getCardDetail(db, id, dateQuery.parse(request.query));
     return result ?? reply.code(404).send({ error: "Card not found" });
   });
+
+  if (options.host) registerHostRoutes(app, options.host);
 
   app.setErrorHandler((error, request, reply) => {
     // Log the route pattern, never the URL: URLs carry search terms and IDs.

@@ -1,0 +1,64 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { SaldoError, validationError } from "@saldo/core/errors";
+import type { AssistantService, TurnEvent } from "@saldo/assistant/types";
+
+// A question is something a person types; the history is resent whole with every turn, so it is bounded by count and
+// by total length, well inside what a model's context holds.
+const MAX_QUESTION = 4_000, MAX_HISTORY_MESSAGES = 50, MAX_HISTORY_TEXT = 200_000;
+const HEARTBEAT_MS = 15_000;
+const turnInput = z.object({
+  question: z.string().trim().min(1).max(MAX_QUESTION),
+  history: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(MAX_HISTORY_TEXT) })).default([]),
+});
+const ENDED_EARLY: TurnEvent = { type: "error", code: "internal", message: "The answer stopped before it was finished. Try again." };
+const FAILED: TurnEvent = { type: "error", code: "internal", message: "Something went wrong while answering. Try again." };
+const frame = (event: TurnEvent) => `data: ${JSON.stringify(event)}\n\n`;
+
+function parseTurn(body: unknown) {
+  const input = turnInput.parse(body);
+  if (input.history.length > MAX_HISTORY_MESSAGES || input.history.reduce((total, message) => total + message.text.length, 0) > MAX_HISTORY_TEXT) {
+    throw validationError("This conversation is too long to continue. Start a new one.");
+  }
+  return input;
+}
+
+/** `POST /api/assistant/turns`: one turn as a server-sent event stream, one `data:` line of JSON per TurnEvent, ending
+ * after `done` or `error`. A bad body is refused as JSON before the stream opens; once it is open every failure is an
+ * `error` event. The reply is hijacked, so Fastify's onSend hooks and error handler never see it: this handler sets
+ * its own headers, never throws after the hijack, and logs a failure by its code only, because a turn's question and
+ * the model's text must not reach the log. */
+export function registerTurnRoute(app: FastifyInstance, assistant: AssistantService) {
+  app.post("/api/assistant/turns", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply) => {
+    const { question, history } = parseTurn(request.body);
+    const controller = new AbortController();
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+    res.flushHeaders();
+    const write = (chunk: string) => { if (!res.destroyed && !res.writableEnded) res.write(chunk); };
+    // The response closes before it ends only when the client went away: stop the turn.
+    const closed = () => { if (!res.writableEnded) controller.abort(); };
+    res.on("close", closed);
+    res.on("error", closed);
+    // A comment line every few seconds keeps proxies and the browser from closing a stream the model is silent on.
+    const heartbeat = setInterval(() => write(": keep-alive\n\n"), HEARTBEAT_MS);
+    try {
+      let ended = false;
+      for await (const event of assistant.turn({ history, question, signal: controller.signal })) {
+        if (controller.signal.aborted) break;
+        write(frame(event));
+        if (event.type === "done" || event.type === "error") { ended = true; break; }
+      }
+      if (!ended && !controller.signal.aborted) write(frame(ENDED_EARLY));
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        request.log.error({ method: request.method, route: request.routeOptions.url, statusCode: 200, code: error instanceof SaldoError ? error.code : "TURN_FAILED" }, "Assistant turn failed");
+        write(frame(FAILED));
+      }
+    } finally {
+      clearInterval(heartbeat);
+      if (!res.destroyed && !res.writableEnded) res.end();
+    }
+  });
+}
