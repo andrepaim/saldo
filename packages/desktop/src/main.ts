@@ -17,7 +17,7 @@ import { portToRemember } from "./stable-port.js";
 import { type BackendState, trayModel } from "./sync-view.js";
 import { createTray } from "./tray.js";
 import { createVault, plaintextAllowed } from "./vault.js";
-import { attachTokenHeader, createWindow, denyPermissions } from "./window.js";
+import { attachTokenHeader, confineRequests, createWindow, denyPermissions } from "./window.js";
 
 // Main: the window, the tray, start at login, notifications, power events, the secret vault and the backend's
 // lifecycle. The ledger and the web app live in the backend (backend.ts); this process never opens the ledger.
@@ -228,7 +228,10 @@ function start() {
 
   app.whenReady().then(async () => {
     denyPermissions(session.defaultSession);
-    attachTokenHeader(session.defaultSession, backend.token, () => origin);
+    // The origin counts only while its process exists: the OS knows of an exit before main hears of it.
+    const liveOrigin = () => origin !== null && backend.alive() ? origin : null;
+    confineRequests(session.defaultSession, liveOrigin, errorPage);
+    attachTokenHeader(session.defaultSession, backend.token, liveOrigin);
     if (smoke) {
       // The runner ends a check that hangs; this ends a run whose cleanup hangs as well.
       setTimeout(() => { console.log("FAIL deadline: the smoke run did not end"); app.exit(1); }, SMOKE_DEADLINE_MS + 20_000);

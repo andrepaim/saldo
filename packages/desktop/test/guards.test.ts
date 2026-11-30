@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { allowNavigation, attachToken, backendOrigin, externalUrl, isRetryRequest, onBackend } from "../src/guards.js";
+import { allowNavigation, allowRequest, attachToken, backendOrigin, externalUrl, isRetryRequest, onBackend } from "../src/guards.js";
 import { loginArguments } from "../src/login-item.js";
 
 const origin = backendOrigin(51234);
@@ -20,6 +20,34 @@ describe("token header rule", () => {
 
   it("attaches nothing while the backend has no origin", () => {
     assert.equal(attachToken(`${origin}/api/health`, null), false);
+  });
+});
+
+describe("request filter", () => {
+  const oldOrigin = backendOrigin(51200);
+
+  it("lets the window reach the running backend's origin and the local error page", () => {
+    for (const url of [`${origin}/`, `${origin}/api/settings/pluggy`, `${origin}/assets/index.js`, errorPage, `${errorPage}#restarting`, `${errorPage}?retry=1`]) {
+      assert.equal(allowRequest(url, origin, errorPage), true, url);
+    }
+  });
+
+  it("lets through what never leaves the renderer", () => {
+    for (const url of ["data:image/svg+xml,<svg/>", `blob:${origin}/0c4e2d6a-8f1b-4c3a-9e57-2b6d1f0a7c9e`, "devtools://devtools/bundled/devtools_app.html"]) assert.equal(allowRequest(url, null, errorPage), true, url);
+  });
+
+  it("cancels a request to the origin of a backend that is gone, and everything while none runs", () => {
+    assert.equal(allowRequest(`${oldOrigin}/api/settings/pluggy`, origin, errorPage), false);
+    assert.equal(allowRequest(`${origin}/api/assistant/turns`, null, errorPage), false);
+    assert.equal(allowRequest(`${origin}/`, null, errorPage), false);
+  });
+
+  it("cancels every other loopback port and host, and every external address", () => {
+    for (const url of [
+      "http://127.0.0.1:51235/api/health", "http://localhost:51234/api/health", "https://127.0.0.1:51234/", "http://[::1]:51234/", "ws://127.0.0.1:51234/",
+      "http://user:pass@127.0.0.1:51234/api/health", "https://api.openai.com/v1/responses", "https://fonts.example.com/font.woff2", "file:///etc/passwd",
+      "file:///opt/saldo/resources/app/assets/other.html", "javascript:alert(1)", "not a url",
+    ]) assert.equal(allowRequest(url, origin, errorPage), false, url);
   });
 });
 

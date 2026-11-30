@@ -27,6 +27,13 @@ export function allowNavigation(url: string, origin: string | null, errorPage: s
 
 const stripQuery = (url: string) => url.split(/[?#]/)[0];
 
+/** Whether the window may make a request at all: to the running backend's origin, the local error page, a data: or
+ * blob: URL, which the renderer answers itself, or the developer tools' own pages. Anything else is cancelled before it leaves, above all a request
+ * from a page of a backend that is gone to its old port, where another program may be listening by now. */
+export function allowRequest(url: string, origin: string | null, errorPage: string): boolean {
+  return allowNavigation(url, origin, errorPage) || /^(data|blob|devtools):/i.test(url);
+}
+
 /** The error page's "Try again" button submits the page to itself with `?retry`. */
 export function isRetryRequest(url: string, errorPage: string): boolean {
   return stripQuery(url) === errorPage && parse(url)?.searchParams.has("retry") === true;

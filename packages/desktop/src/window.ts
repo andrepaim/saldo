@@ -1,5 +1,5 @@
 import { BrowserWindow, type Session, screen, shell } from "electron";
-import { allowNavigation, attachToken, externalUrl, isRetryRequest, TOKEN_HEADER } from "./guards.js";
+import { allowNavigation, allowRequest, attachToken, externalUrl, isRetryRequest, TOKEN_HEADER } from "./guards.js";
 import { restoreBounds, type WindowBounds } from "./preferences.js";
 
 // The one window: the dashboard from the backend's origin, sandboxed, with nothing reachable outside that origin
@@ -12,6 +12,12 @@ export function attachTokenHeader(session: Session, token: () => string | null, 
     if (!value || !attachToken(details.url, origin())) return callback({ requestHeaders: details.requestHeaders });
     callback({ requestHeaders: { ...details.requestHeaders, [TOKEN_HEADER]: value } });
   });
+}
+
+/** Cancels every request this session makes that `allowRequest` refuses: once the backend is gone (`origin` null, or
+ * another backend's), a page it served can no longer send anything to its port. */
+export function confineRequests(session: Session, origin: () => string | null, errorPage: string) {
+  session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !allowRequest(details.url, origin(), errorPage) }));
 }
 
 /** Denies every permission (camera, notifications from the page, clipboard reads and the rest) and every check. */
