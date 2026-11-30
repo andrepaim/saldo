@@ -550,7 +550,10 @@ refused too). Only `set` replaces it, with a vault holding the one value being
 saved, after copying the old file to `secrets.bin.unreadable-<ms>`; if that
 copy or the write fails, nothing changes. Where the
 system cannot encrypt (a Linux machine with no keyring, or the fixed-key
-`basic_text` store), the vault refuses to store anything. For development
+`basic_text` store), the vault refuses to store anything, and asks again on
+the next change, so it starts encrypting once encryption becomes available,
+without a restart. Values read from the encrypted file are never written to
+the unencrypted one, or the other way round. For development
 only, `SALDO_DESKTOP_INSECURE_PLAINTEXT_SECRETS=1` allows an unencrypted
 `secrets.insecure-development.json`, and only in an unpackaged app.
 

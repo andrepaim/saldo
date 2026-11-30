@@ -47,7 +47,9 @@ export function createVault(options: VaultOptions): SecretStore {
   let warned = false;
   let warnedUnreadable = false;
   // The values are bound to the file they came from: a change of mode after loading (encryption lost or gained)
-  // refuses to save rather than writing what was read from one file into the other.
+  // refuses to save rather than writing what was read from one file into the other. While encryption is unavailable
+  // nothing was read and nothing can be stored, so that state is not kept: once encryption appears, the next change
+  // loads the encrypted file (or starts it) as on a fresh start.
   type Mode = "encrypted" | "plaintext" | "unavailable";
   let cache: { mode: Mode; values: Map<string, string> } | undefined;
   // Operations run one after another, so two changes made at once cannot overwrite each other.
@@ -73,7 +75,7 @@ export function createVault(options: VaultOptions): SecretStore {
   }
 
   async function load(): Promise<Map<string, string>> {
-    if (cache) return cache.values;
+    if (cache && cache.mode !== "unavailable") return cache.values;
     const current = await mode();
     const loaded = (values: Map<string, string>) => (cache = { mode: current, values }).values;
     if (current === "unavailable") {

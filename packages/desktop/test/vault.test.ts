@@ -180,6 +180,30 @@ describe("vault", () => {
     assert.equal(await createVault({ directory, encryption }).get("pluggy"), "secret", "once encryption is back, changes go to the encrypted file again");
   });
 
+  it("starts encrypting once encryption appears, when nothing was stored while it was missing", async () => {
+    const encryption = fakeEncryption(false);
+    const vault = createVault({ directory, encryption });
+    assert.equal(await vault.get("pluggy"), null);
+    await assert.rejects(vault.set("pluggy", "secret"), (error: unknown) => error instanceof PublicError && error.code === "VAULT_UNAVAILABLE");
+    encryption.available = true;
+    await vault.set("pluggy", "secret");
+    assert.equal(await vault.get("pluggy"), "secret");
+    assert.deepEqual(fs.readdirSync(directory), ["secrets.bin"]);
+    assert.doesNotMatch(fs.readFileSync(path.join(directory, "secrets.bin"), "utf8"), /secret"/);
+    assert.equal(await createVault({ directory, encryption }).get("pluggy"), "secret");
+  });
+
+  it("reads an encrypted file it could not open while encryption was missing, once encryption is back", async () => {
+    const encryption = fakeEncryption();
+    await createVault({ directory, encryption }).set("pluggy", "secret");
+    encryption.available = false;
+    const vault = createVault({ directory, encryption });
+    await assert.rejects(vault.get("pluggy"), (error: unknown) => error instanceof PublicError && error.code === "VAULT_UNAVAILABLE");
+    encryption.available = true;
+    await vault.set("chatgpt", "other");
+    assert.equal(await vault.get("pluggy"), "secret", "the change kept what the file held");
+  });
+
   it("does not move values loaded in plain text into the encrypted file when encryption appears", async () => {
     const encryption = fakeEncryption(false);
     const vault = createVault({ directory, encryption, allowPlaintext: true, warn: () => {} });
