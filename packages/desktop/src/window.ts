@@ -5,11 +5,12 @@ import { restoreBounds, type WindowBounds } from "./preferences.js";
 // The one window: the dashboard from the backend's origin, sandboxed, with nothing reachable outside that origin
 // except the local error page and https links, which open in the system browser.
 
-/** Every request this session makes to the backend's origin carries the launch's token; nothing else does. */
-export function attachTokenHeader(session: Session, token: string, origin: () => string | null) {
+/** Every request this session makes to the backend's origin carries that backend's token; nothing else does. */
+export function attachTokenHeader(session: Session, token: () => string | null, origin: () => string | null) {
   session.webRequest.onBeforeSendHeaders((details, callback) => {
-    if (!attachToken(details.url, origin())) return callback({ requestHeaders: details.requestHeaders });
-    callback({ requestHeaders: { ...details.requestHeaders, [TOKEN_HEADER]: token } });
+    const value = token();
+    if (!value || !attachToken(details.url, origin())) return callback({ requestHeaders: details.requestHeaders });
+    callback({ requestHeaders: { ...details.requestHeaders, [TOKEN_HEADER]: value } });
   });
 }
 

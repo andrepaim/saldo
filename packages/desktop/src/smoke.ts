@@ -25,7 +25,6 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, ms:
 
 export interface SmokeOptions {
   backend: Backend;
-  token: string;
   errorPage: string;
   preload: string;
   trayIcons: { normal: string; attention: string };
@@ -49,7 +48,7 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
       } },
       { name: "ledger is in the temporary SALDO_HOME", run: () => expect(fs.existsSync(options.ledgerFile), `no ledger at ${options.ledgerFile}`) },
       { name: "health answers with the token", run: async () => {
-        const response = await get("/api/health", options.token);
+        const response = await get("/api/health", options.backend.token() ?? undefined);
         expect(response.ok, `status ${response.status}`);
       } },
       { name: "health refuses a request without the token", run: async () => {
@@ -57,7 +56,7 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
         expect(response.status === 401, `status ${response.status}`);
       } },
       { name: "host reports desktop", run: async () => {
-        const response = await get("/api/host", options.token);
+        const response = await get("/api/host", options.backend.token() ?? undefined);
         expect(response.ok, `status ${response.status}`);
         const body = await response.json() as { desktop?: unknown };
         expect(body.desktop === true, "desktop is not true");

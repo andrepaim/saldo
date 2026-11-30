@@ -4,7 +4,7 @@ import type { SyncSchedule, SyncStatus } from "@saldo/core/sync-service";
 // files in userData; the backend owns the ledger, the web app and the sync triggers.
 
 export interface InitParams {
-  /** The per-launch API token the window's requests carry in X-Saldo-Token. */
+  /** This backend's API token, new for every start; the window's requests carry it in X-Saldo-Token. */
   token: string;
   version: string;
   /** Smoke runs only: enables the `smoke.query` method. */

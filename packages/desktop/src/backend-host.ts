@@ -1,4 +1,5 @@
-import { type UtilityProcess, utilityProcess } from "electron";
+import { randomBytes } from "node:crypto";
+import type { UtilityProcess, utilityProcess } from "electron";
 import type { SyncStatus } from "@saldo/core/sync-service";
 import { type BackendEvents, type BackendMethods, MAIN_TIMEOUTS, type MainEvents, type MainMethods } from "./protocol.js";
 import { createPeer, type Handlers, type Peer } from "./rpc.js";
@@ -8,8 +9,9 @@ import { createPeer, type Handlers, type Peer } from "./rpc.js";
 
 export interface BackendOptions {
   modulePath: string;
+  /** Electron's utilityProcess.fork; a parameter so the lifecycle is tested without Electron. */
+  fork: typeof utilityProcess.fork;
   env: NodeJS.ProcessEnv;
-  token: string;
   version: string;
   smoke: boolean;
   /** The port the backend tries first on each start. */
@@ -28,16 +30,30 @@ export interface Backend {
   /** Asks the backend to close the server and the ledger, and kills it if it has not exited after a few seconds. */
   stop(): Promise<void>;
   peer(): Peer<BackendMethods, MainEvents, BackendEvents> | undefined;
+  /** The API token of the running backend, or null. Each start draws a new one, so a token that left with a
+   * backend that is gone (in a request sent to its port) opens nothing on the next. */
+  token(): string | null;
+  /** The running backend's process ID, while there is one. */
+  pid(): number | undefined;
+  /** True while the backend's process exists: asked of the OS, so an exit counts before its event arrives. */
+  alive(): boolean;
+}
+
+/** Whether a process with this ID exists (signal 0 only checks; EPERM means it exists but is not ours to signal). */
+function running(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
 export function createBackend(options: BackendOptions): Backend {
   let child: UtilityProcess | undefined;
   let current: Peer<BackendMethods, MainEvents, BackendEvents> | undefined;
+  let token: string | null = null;
   let stopping = false;
 
   function start(): Promise<number> {
     stopping = false;
-    const forked = utilityProcess.fork(options.modulePath, [], { env: options.env, stdio: "pipe", serviceName: "Saldo background service" });
+    const forked = options.fork(options.modulePath, [], { env: options.env, stdio: "pipe", serviceName: "Saldo background service" });
+    const own = randomBytes(32).toString("hex");
     const peer = createPeer<MainMethods, BackendMethods, MainEvents, BackendEvents>({
       send: (message) => forked.postMessage(message),
       handlers: options.handlers,
@@ -46,6 +62,7 @@ export function createBackend(options: BackendOptions): Backend {
     });
     child = forked;
     current = peer;
+    token = own;
     if (options.output.stdout) forked.stdout?.pipe(options.output.stdout, { end: false }); else forked.stdout?.resume();
     if (options.output.stderr) forked.stderr?.pipe(options.output.stderr, { end: false }); else forked.stderr?.resume();
     forked.on("message", (message) => peer.receive(message));
@@ -54,12 +71,12 @@ export function createBackend(options: BackendOptions): Backend {
     return new Promise<number>((resolve, reject) => {
       forked.once("exit", (code) => {
         peer.close();
-        if (child === forked) { child = undefined; current = undefined; }
+        if (child === forked) { child = undefined; current = undefined; token = null; }
         if (!ready) reject(new Error(`the background service exited during startup (code ${code})`));
         else if (!stopping) options.onCrash(code);
       });
       forked.once("spawn", () => {
-        peer.call("init", { token: options.token, version: options.version, smoke: options.smoke, port: options.port() }).then(({ port }) => { ready = true; resolve(port); }, (error) => {
+        peer.call("init", { token: own, version: options.version, smoke: options.smoke, port: options.port() }).then(({ port }) => { ready = true; resolve(port); }, (error) => {
           reject(error);
           forked.kill();
         });
@@ -79,5 +96,5 @@ export function createBackend(options: BackendOptions): Backend {
     clearTimeout(timer);
   }
 
-  return { start, stop, peer: () => current };
+  return { start, stop, peer: () => current, token: () => token, pid: () => child?.pid, alive: () => child?.pid !== undefined && running(child.pid) };
 }

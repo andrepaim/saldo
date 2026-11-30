@@ -1,9 +1,8 @@
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, type BrowserWindow, Notification, net, powerMonitor, safeStorage, session, shell } from "electron";
+import { app, type BrowserWindow, Notification, net, powerMonitor, safeStorage, session, shell, utilityProcess } from "electron";
 import type { SyncStatus } from "@saldo/core/sync-service";
 import { createBackend } from "./backend-host.js";
 import { removeAfterExit } from "./cleanup.js";
@@ -62,7 +61,6 @@ function start() {
     // Without a keyring Linux falls back to a fixed, built-in key, which hides nothing.
     weak: () => process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text",
   });
-  const token = randomBytes(32).toString("hex");
   const errorPage = pathToFileURL(asset("error.html")).href;
   const restarts = createRestartPolicy();
   let origin: string | null = null;
@@ -127,7 +125,7 @@ function start() {
 
   const backend = createBackend({
     // A smoke run listens on any free port, so it never meets a running Saldo's.
-    modulePath: here("./backend.js"), env, token, version: app.getVersion(), smoke, handlers, port: () => smoke ? null : prefs.value.port,
+    modulePath: here("./backend.js"), fork: (...args) => utilityProcess.fork(...args), env, version: app.getVersion(), smoke, handlers, port: () => smoke ? null : prefs.value.port,
     output: smoke ? { stderr: process.stderr } : { stdout: process.stdout, stderr: process.stderr },
     onStatus: (status) => { lastStatus = status; if (state.kind === "ready") state = { kind: "ready", status }; refreshTray(); },
     onCrash: (code) => {
@@ -230,11 +228,11 @@ function start() {
 
   app.whenReady().then(async () => {
     denyPermissions(session.defaultSession);
-    attachTokenHeader(session.defaultSession, token, () => origin);
+    attachTokenHeader(session.defaultSession, backend.token, () => origin);
     if (smoke) {
       // The runner ends a check that hangs; this ends a run whose cleanup hangs as well.
       setTimeout(() => { console.log("FAIL deadline: the smoke run did not end"); app.exit(1); }, SMOKE_DEADLINE_MS + 20_000);
-      const code = await runSmoke({ backend, token, errorPage, trayIcons: trayIcons(), ledgerFile: path.join(env.SALDO_HOME ?? "", "finance.db"), preload: here("./preload.cjs"), setOrigin: (value) => { origin = value; } });
+      const code = await runSmoke({ backend, errorPage, trayIcons: trayIcons(), ledgerFile: path.join(env.SALDO_HOME ?? "", "finance.db"), preload: here("./preload.cjs"), setOrigin: (value) => { origin = value; } });
       await backend.stop().catch(() => {});
       stopped = true;
       app.exit(code);
