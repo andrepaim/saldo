@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
+import net from "node:net";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type Database from "better-sqlite3";
@@ -106,6 +107,48 @@ describe("per-launch API token", () => {
     const page = await app.inject({ method: "GET", url: "/%E0%A4%A" });
     assert.deepEqual([page.statusCode, page.body], [400, '{"error":"Invalid request"}']);
     assert.notEqual(page.headers["cache-control"], "no-store");
+  });
+
+  /** One request line written to the socket as is: an HTTP client would rewrite an absolute-form target. */
+  const raw = async (target: string, headers: Record<string, string> = {}) => {
+    if (!app.server.listening) await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as net.AddressInfo;
+    return new Promise<{ status: number; head: string; body: string }>((resolve, reject) => {
+      const socket = net.connect(port, "127.0.0.1");
+      let data = "";
+      socket.setTimeout(5000, () => { socket.destroy(); reject(new Error("no answer")); });
+      socket.on("data", (chunk) => { data += chunk; }).on("error", reject).on("close", () => {
+        const [head, ...rest] = data.split("\r\n\r\n");
+        resolve({ status: Number(/^HTTP\/1\.1 (\d+)/.exec(head)?.[1]), head: head.toLowerCase(), body: rest.join("\r\n\r\n") });
+      });
+      const lines = Object.entries({ host: `127.0.0.1:${port}`, connection: "close", ...headers }).map(([name, value]) => `${name}: ${value}`);
+      socket.write(`GET ${target.replace("PORT", String(port))} HTTP/1.1\r\n${lines.join("\r\n")}\r\n\r\n`);
+    });
+  };
+
+  it("applies the API policy to a malformed target whether it is sent in origin-form or absolute-form", async () => {
+    const paths = ["/api/transactions/%E0%A4%A", "/%61pi/cards/%zz"];
+    for (const target of [...paths, ...paths.map((item) => `http://127.0.0.1:PORT${item}`), "http://127.0.0.1:PORT/api/transactions/txn", "http://%zz/api/x"]) {
+      const missing = await raw(target);
+      assert.equal(missing.status, 401, target);
+      assert.match(missing.head, /cache-control: no-store/, target);
+      assert.equal(missing.body.includes("Unauthorized"), true, target);
+      const wrong = await raw(target, { "x-saldo-token": `${INVENTED_TOKEN}x` });
+      assert.equal(wrong.status, 401, target);
+    }
+    for (const target of paths) {
+      for (const form of [target, `http://127.0.0.1:PORT${target}`]) {
+        const refused = await raw(form, token);
+        assert.deepEqual([refused.status, refused.body, /cache-control: no-store/.test(refused.head)], [400, '{"error":"Invalid request"}', true], form);
+      }
+    }
+    // The same targets outside the API still need no token.
+    for (const form of ["/%E0%A4%A", "http://127.0.0.1:PORT/%E0%A4%A"]) {
+      const page = await raw(form);
+      assert.deepEqual([page.status, /no-store/.test(page.head)], [400, false], form);
+    }
+    // A well-formed absolute-form request is routed as its path says.
+    assert.equal((await raw("http://127.0.0.1:PORT/api/transactions/txn", token)).status, 200);
   });
 
   it("marks every API response no-store however its path is spelled, and leaves the dashboard's files alone", async () => {

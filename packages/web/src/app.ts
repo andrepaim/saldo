@@ -79,6 +79,13 @@ function hostnameOf(value: string, kind: "host" | "origin"): string | undefined 
 function isApiRequest(request: { url: string; routeOptions: { url?: string } }) {
   if (request.routeOptions.url?.startsWith("/api/")) return true;
   let target = request.url.split("?")[0];
+  // An absolute-form target (`http://host/path`) names the path after the authority. When there is no path to read, the
+  // request is treated as an API request: the token is the answer that reveals nothing.
+  if (!target.startsWith("/")) {
+    const authority = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*(\/[^?#]*)?/i.exec(request.url);
+    if (!authority) return true;
+    target = authority[1] ?? "/";
+  }
   // A path that does not decode as a whole, such as `/%61pi/x/%zz`, is decoded escape by escape: enough to read its start.
   try { target = decodeURIComponent(target); } catch { target = target.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))); }
   return /^[/\\]+api(?:[/\\;]|$)/i.test(target);
