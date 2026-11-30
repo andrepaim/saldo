@@ -61,8 +61,8 @@ function openInBrowser(url: string) {
 const sse = (events: unknown[]) => new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 
 /** What the scripted server refuses: nothing, replayed reasoning items, the tools namespace, or every follow-up; or it
- * answers with no amount, only a year and a count. */
-const SCENARIOS = ["accept", "reject-reasoning", "reject-namespace", "reject-replay", "no-amount"];
+ * answers with no amount, only a year and a count; or it searches transactions and quotes only how many it found. */
+const SCENARIOS = ["accept", "reject-reasoning", "reject-namespace", "reject-replay", "no-amount", "count-only"];
 
 function dryRunFetch(scenario: string): typeof fetch {
   return (async (target: string | URL | Request, init: RequestInit = {}) => {
@@ -82,13 +82,15 @@ function dryRunFetch(scenario: string): typeof fetch {
     const outputs = input.filter((item) => item.type === "function_call_output");
     if (!outputs.length) {
       const reasoning = { type: "reasoning", id: "rs_dry", summary: [], encrypted_content: "dry-run-encrypted" };
-      const call = { type: "function_call", id: "fc_dry", call_id: "call_dry", name: "category_summary", ...(namespaced ? { namespace: "saldo" } : {}), arguments: JSON.stringify(PERIOD), status: "completed" };
+      const call = { type: "function_call", id: "fc_dry", call_id: "call_dry", name: scenario === "count-only" ? "transaction_search" : "category_summary", ...(namespaced ? { namespace: "saldo" } : {}), arguments: JSON.stringify(PERIOD), status: "completed" };
       return sse([{ type: "response.output_item.done", output_index: 0, item: reasoning }, { type: "response.output_item.done", output_index: 1, item: call },
         { type: "response.completed", response: { status: "completed", output: [reasoning, call] } }]);
     }
     if (scenario === "reject-replay" || (scenario === "reject-reasoning" && input.some((item) => item.type === "reasoning"))) return refuse("input");
     const figure = String(outputs[0].output).match(/"spendingAmount":\s*(\d+(?:\.\d+)?)/g)?.map((match) => Number(match.split(":")[1])).find((value) => value > 0);
+    const found = String(outputs[0].output).match(/"total":\s*(\d+)/)?.[1];
     const text = scenario === "no-amount" ? "In October 2026 you had 13 grocery purchases (dry run)."
+      : scenario === "count-only" ? `In October 2026 you made ${found ?? 0} transactions (dry run).`
       : figure ? `In October 2026 you spent R$ ${figure.toFixed(2)} in your largest category (dry run).` : "I found no spending in October 2026 (dry run).";
     return sse([{ type: "response.output_text.delta", delta: text.slice(0, 20) }, { type: "response.output_text.delta", delta: text.slice(20) },
       { type: "response.completed", response: { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] } }]);
@@ -109,17 +111,30 @@ const dryRunVerifier: IdTokenVerifier = async () => ({ subject: "dry-run-subject
 // The verdict's figure check
 // ---------------------------------------------------------------------------
 
-/** Fields that hold money; a count, a year or a day never does. */
-const MONEY_FIELD = /amount|total|spend|income|balance|value|paid|price|gain|principal/i, NOT_MONEY = /count|year|month|day|days|rows|ms$/i;
+/** The fields that hold money in each read tool a spending question reaches, taken from the result shapes in core's
+ * analytics and categories. A field's name alone cannot tell: transaction_search's `total` counts rows, while a card
+ * statement's `total` is money. query_run is left out, since its columns are whatever the SQL calls them, and so is
+ * every tool that returns no money. */
+const MONEY_FIELDS: Record<string, ReadonlySet<string>> = Object.fromEntries(Object.entries({
+  overview: ["spending", "income", "netCashFlow", "netWorth", "amount", "previousAmount", "balance"],
+  category_summary: ["amount", "spendingAmount", "excludedAmount"],
+  merchant_list: ["amount", "averageAmount", "spendingAmount", "excludedAmount"],
+  transaction_search: ["amount", "rawAmount"],
+  card_spending: ["spending", "avgPurchase", "monthlyAverage", "previousSpending", "statements", "fees", "interest", "total", "amount"],
+  pix_summary: ["sent", "received", "net", "externalSent", "amount"],
+  spending_audit: ["amount"],
+}).map(([tool, fields]) => [tool, new Set(fields)]));
 
-/** Every amount a successful tool result held in a money field, as cents and as whole units. Read field by field
- * from the JSON text, so a result cut short still counts up to the cut. */
-function toolAmounts(results: Array<{ ok: boolean; output: string }>): Set<string> {
+/** Every amount a successful tool result held in one of its tool's money fields, as cents and as whole units. Read
+ * field by field from the JSON text, so a result cut short still counts up to the cut. */
+function toolAmounts(results: Array<{ ok: boolean; output: string; tool: string | null }>): Set<string> {
   const amounts = new Set<string>();
   for (const result of results.filter((entry) => entry.ok)) {
+    const money = MONEY_FIELDS[result.tool ?? ""];
+    if (!money) continue;
     for (const [, field, number] of result.output.matchAll(/"([A-Za-z_]+)":\s*(-?\d+(?:\.\d+)?)/g)) {
       const value = Math.abs(Number(number));
-      if (!MONEY_FIELD.test(field) || NOT_MONEY.test(field) || value < 1 || value >= 1e9) continue;
+      if (!money.has(field) || value < 1 || value >= 1e9) continue;
       amounts.add(value.toFixed(2));
       if (Number.isInteger(value)) amounts.add(String(value));
     }
@@ -177,9 +192,9 @@ async function check(options: { dryRun: boolean; scenario: string; model?: strin
     const model = await session.model();
     say(`Using ${model}.`);
 
-    const outputs: Array<{ ok: boolean; output: string }> = [];
+    const outputs: Array<{ ok: boolean; output: string; tool: string | null }> = [];
     const tools = createToolBridge([...coreCapabilities, ...engineCapabilities], context);
-    const bridge: ToolBridge = { ...tools, run: async (call, signal) => { const result = await tools.run(call, signal); outputs.push(result); return result; } };
+    const bridge: ToolBridge = { ...tools, run: async (call, signal) => { const result = await tools.run(call, signal); outputs.push({ ...result, tool: tools.resolve(call) }); return result; } };
     const instructions = buildInstructions({ now: new Date(), currency: await ledgerCurrency(context) });
     const provider = createResponsesClient({ session, fetchImpl });
     say(`Question: ${options.question}`);

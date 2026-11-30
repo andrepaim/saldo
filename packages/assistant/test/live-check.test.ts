@@ -54,6 +54,17 @@ describe("live check, dry run", () => {
     assert.match(output, /RESULT: FAIL: the answer quotes no amount that a successful tool result contained/);
   });
 
+  it("does not take a row count for an amount, even in a field named total", () => {
+    const { status, output } = run("--scenario", "count-only");
+    assert.equal(status, 1, output);
+    assert.match(output, /tool rounds: 1 \(transaction_search\)/);
+    const answer = [...output.matchAll(/event (\{"type":"text".*\})$/gm)].map((match) => JSON.parse(match[1]).delta).join("");
+    const count = answer.match(/you made (\d+) transactions/)?.[1];
+    assert.ok(count && Number(count) > 0, "the answer quotes the search's row count");
+    assert.match(output, /answer quotes an amount from a tool: no/);
+    assert.match(output, /RESULT: FAIL: the answer quotes no amount that a successful tool result contained/);
+  });
+
   it("exits non-zero with a readable reason when every variant is refused", () => {
     const { status, output } = run("--scenario", "reject-replay");
     assert.equal(status, 1, output);
