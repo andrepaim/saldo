@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#0B7D7B">
+  <title>Saldo icon proposal</title>
+  <link rel="icon" href="assets/saldo-running-line.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="icons.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the proposal</a>
+
+  <header class="masthead wrap">
+    <a class="masthead-brand" href="#recommendation"><span class="ic" data-ic="running" style="--s:24px" data-hint></span><span>Saldo</span><span class="masthead-sep" aria-hidden="true"></span><span class="masthead-kind">Icon proposal</span></a>
+    <nav aria-label="Sections">
+      <a href="#concepts">Concepts</a>
+      <a href="#sizes">Sizes</a>
+      <a href="#windows">Windows</a>
+      <a href="#elsewhere">Elsewhere</a>
+      <a href="#construction">Construction</a>
+      <a href="#next">If approved</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- 1. The recommendation -->
+    <section class="hero wrap" id="recommendation" aria-labelledby="rec-title">
+      <div class="hero-stage">
+        <span class="ic hero-mark" data-ic="running" data-title="The Running line mark: a white S drawn as one stroke on a teal tile with one tight corner"></span>
+        <div class="hero-small" aria-label="The same mark at 48, 32, 24 and 16 pixels">
+          <span class="ic" data-ic="running" style="--s:48px"></span>
+          <span class="ic" data-ic="running" style="--s:32px"></span>
+          <span class="ic" data-ic="running" style="--s:24px" data-hint></span>
+          <span class="ic" data-ic="running" style="--s:16px"></span>
+          <span class="hero-small-sep" aria-hidden="true"></span>
+          <span class="ic" data-ic="running" data-att style="--s:32px"></span>
+          <span class="ic" data-ic="running" data-att style="--s:16px"></span>
+        </div>
+      </div>
+      <div class="hero-copy">
+        <p class="eyebrow">Recommendation · 30 November 2026</p>
+        <h1 id="rec-title">Running line</h1>
+        <p class="lead">An S drawn as one stroke that runs along three ledger rows, turning at the end of each the way a running balance is carried down a statement, and finishing on the full bottom row: what is left.</p>
+        <p>It puts the name and the product in one shape, with no chart, currency or arrow, so it says <em>balance</em> rather than growth or payment. It lives in the dashboard's own tile, the one with a single tight corner, so the mark people already see in the sidebar becomes the icon. It is drawn on a 2-pixel rhythm at 16 px, which keeps it open in the tray, and its top row stops short to give the attention dot a corner of its own. One teal, the dashboard's, replaces the three greens in use today; it sits more than 30 degrees of hue away from the greens of Excel, WhatsApp and Spotify.</p>
+
+        <h2 class="mini-heading" id="colours-title">Colours</h2>
+        <ul class="swatches" aria-labelledby="colours-title">
+          <li><span class="chip" style="--c:#0B7D7B"></span><div><strong>Teal</strong><code>#0B7D7B</code><span>Primary: the plate, links, the dashboard's light-theme accent. White on it: <b>4.96:1</b>.</span></div></li>
+          <li><span class="chip" style="--c:#2BC4C0"></span><div><strong>Teal, dark theme</strong><code>#2BC4C0</code><span>Its partner on dark grounds, with the glyph in <code>#05231F</code>: <b>7.71:1</b>.</span></div></li>
+          <li><span class="chip" style="--c:#E8A317"></span><div><strong>Attention amber</strong><code>#E8A317</code><span>The app's existing dot. <b>7.51:1</b> on a dark taskbar, <b>1.95:1</b> on a light one, where its hue and 1 px gap carry it.</span></div></li>
+          <li><span class="chip" style="--c:#10192B"></span><div><strong>Ink</strong><code>#10192B</code><span>Text and the single-colour mark on light. <b>17.56:1</b> on paper.</span></div></li>
+          <li><span class="chip chip-paper" style="--c:#FFFFFF"></span><div><strong>Paper</strong><code>#FFFFFF</code><span>The glyph, and light grounds.</span></div></li>
+        </ul>
+        <p class="note">The plate against the taskbar: <b>3.28:1</b> on dark (<code>#202020</code>), <b>4.47:1</b> on light (<code>#F3F3F3</code>). Retired: <code>#1F7A4D</code> (the desktop icon) and <code>#154734</code> (the dashboard's <code>theme-color</code>).</p>
+      </div>
+    </section>
+
+    <div class="workbench" id="workbench">
+      <form class="controls" id="controls" aria-label="Preview controls">
+        <div class="controls-inner wrap">
+          <fieldset class="seg-group">
+            <legend>Preview</legend>
+            <div class="seg">
+              <input type="radio" name="concept" id="c-running" value="running" checked><label for="c-running"><span class="ic" data-ic="running" style="--s:16px"></span>Running line</label>
+              <input type="radio" name="concept" id="c-level" value="level"><label for="c-level"><span class="ic" data-ic="level" style="--s:16px"></span>Level</label>
+              <input type="radio" name="concept" id="c-bottom" value="bottom"><label for="c-bottom"><span class="ic" data-ic="bottom" style="--s:16px"></span>Bottom line</label>
+              <input type="radio" name="concept" id="c-bars" value="bars"><label for="c-bars"><span class="ic" data-ic="bars" style="--s:16px"></span>Three bars</label>
+            </div>
+          </fieldset>
+          <fieldset class="seg-group">
+            <legend>Previews in</legend>
+            <div class="seg">
+              <input type="radio" name="theme" id="t-light" value="light" checked><label for="t-light">Light</label>
+              <input type="radio" name="theme" id="t-dark" value="dark"><label for="t-dark">Dark</label>
+            </div>
+          </fieldset>
+          <p class="sr-only" id="status" role="status" aria-live="polite"></p>
+        </div>
+      </form>
+
+      <!-- 2. The concepts -->
+      <section class="section wrap" id="concepts" aria-labelledby="concepts-title">
+        <div class="section-head">
+          <p class="eyebrow">The concepts</p>
+          <h2 id="concepts-title">Three new marks and the current one</h2>
+          <p>Each starts from what the word means, the amount left after money in and money out, and is drawn on the same 48-unit grid. Choose one with the control above, or with its card, and every preview below switches to it.</p>
+        </div>
+        <div class="cards">
+          <article class="card" data-card="running">
+            <div class="card-art">
+              <span class="ic" data-ic="running" style="--s:128px"></span>
+              <div class="card-small">
+                <span class="pair pair-light"><span class="ic" data-ic="running" style="--s:32px"></span><span class="ic" data-ic="running" style="--s:16px"></span></span>
+                <span class="pair pair-dark"><span class="ic" data-ic="running" style="--s:32px"></span><span class="ic" data-ic="running" style="--s:16px"></span></span>
+              </div>
+            </div>
+            <div class="card-body">
+              <p class="card-kicker">A · <span class="tag tag-rec">Recommended</span></p>
+              <h3>Running line</h3>
+              <p class="card-idea">An S drawn as one stroke along three ledger rows, carried from line to line, ending on the full bottom row.</p>
+              <dl>
+                <dt>Strengths</dt><dd>The name and the product in one shape, inside the dashboard's existing tile. A 2 px stroke with 2 px counters at 16 px keeps it open in the tray, and the dot has a corner to itself.</dd>
+                <dt>Weaknesses</dt><dd>An S is a common idea, and a squared S is close to a seven-segment 5. It relies on its tile and teal to stand apart, and its 24 px frame needs hinting.</dd>
+                <dt>Neighbours</dt><dd>Skype and Shazam put an S in a round blue shape; this is a square teal tile with a geometric S. The one tight corner hints at a chat bubble, apt for an agent that asks, but a square with three round corners does not read as WhatsApp's round green bubble.</dd>
+              </dl>
+              <button type="button" class="card-button" data-pick="running" aria-pressed="true">Previewing</button>
+            </div>
+          </article>
+
+          <article class="card" data-card="level">
+            <div class="card-art">
+              <span class="ic" data-ic="level" style="--s:128px"></span>
+              <div class="card-small">
+                <span class="pair pair-light"><span class="ic" data-ic="level" style="--s:32px"></span><span class="ic" data-ic="level" style="--s:16px"></span></span>
+                <span class="pair pair-dark"><span class="ic" data-ic="level" style="--s:32px"></span><span class="ic" data-ic="level" style="--s:16px"></span></span>
+              </div>
+            </div>
+            <div class="card-body">
+              <p class="card-kicker">B</p>
+              <h3>Level</h3>
+              <p class="card-idea">The tile as a container, filled to a level: the saldo as what is left inside it.</p>
+              <dl>
+                <dt>Strengths</dt><dd>The most literal picture of the word in Portuguese, an amount remaining. No letter, nothing that suggests growth, calm and symmetric.</dd>
+                <dt>Weaknesses</dt><dd>In the tray it sits next to the battery and reads as a battery or storage gauge. Its 2 px wall and 1 px gap are the finest details of the four, the first to fill in when Windows scales it, and a fixed level implies a fixed amount.</dd>
+                <dt>Neighbours</dt><dd>No app icon comes close; the clash is with Windows' own battery and storage meters.</dd>
+              </dl>
+              <button type="button" class="card-button" data-pick="level" aria-pressed="false">Preview this one</button>
+            </div>
+          </article>
+
+          <article class="card" data-card="bottom">
+            <div class="card-art">
+              <span class="ic" data-ic="bottom" style="--s:128px"></span>
+              <div class="card-small">
+                <span class="pair pair-light"><span class="ic" data-ic="bottom" style="--s:32px"></span><span class="ic" data-ic="bottom" style="--s:16px"></span></span>
+                <span class="pair pair-dark"><span class="ic" data-ic="bottom" style="--s:32px"></span><span class="ic" data-ic="bottom" style="--s:16px"></span></span>
+              </div>
+            </div>
+            <div class="card-body">
+              <p class="card-kicker">C</p>
+              <h3>Bottom line</h3>
+              <p class="card-idea">The foot of a bank statement: two entries, then the balance on a heavy rule with the accountant's second rule beneath it.</p>
+              <dl>
+                <dt>Strengths</dt><dd>Every Brazilian bank statement ends this way, so it is the most specific to the domain, and it is tidy at 32 px and above.</dd>
+                <dt>Weaknesses</dt><dd>At 16 px it is four horizontal lines: a document, a list or a menu button, not Saldo. Its 1 px rules break up when scaled, and the idea needs explaining.</dd>
+                <dt>Neighbours</dt><dd>Close to notes and text-editor icons; on a teal plate it passes for a generic document tile.</dd>
+              </dl>
+              <button type="button" class="card-button" data-pick="bottom" aria-pressed="false">Preview this one</button>
+            </div>
+          </article>
+
+          <article class="card" data-card="bars">
+            <div class="card-art">
+              <span class="ic" data-ic="bars" style="--s:128px"></span>
+              <div class="card-small">
+                <span class="pair pair-light"><span class="ic" data-ic="bars" style="--s:32px"></span><span class="ic" data-ic="bars" style="--s:16px"></span></span>
+                <span class="pair pair-dark"><span class="ic" data-ic="bars" style="--s:32px"></span><span class="ic" data-ic="bars" style="--s:16px"></span></span>
+              </div>
+            </div>
+            <div class="card-body">
+              <p class="card-kicker">D · <span class="tag">Current, the baseline</span></p>
+              <h3>Three bars</h3>
+              <p class="card-idea">The desktop app's mark today: three rising white bars on a green rounded square, from <code>packages/desktop/scripts/mark.mjs</code>.</p>
+              <dl>
+                <dt>Strengths</dt><dd>Already drawn into the tray images, the installer and the ICO. Simple shapes with a clear silhouette.</dd>
+                <dt>Weaknesses</dt><dd>It says growth while the name means balance. Its green <code>#1F7A4D</code> is a third green unrelated to the dashboard, and its bars fall between pixels at 16 px, so they blur.</dd>
+                <dt>Neighbours</dt><dd>A white chart on a green plate is a spreadsheet's look on the taskbar, and three rising bars are the signal-strength glyph that sits beside it in the tray.</dd>
+              </dl>
+              <button type="button" class="card-button" data-pick="bars" aria-pressed="false">Preview this one</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 3. Actual sizes -->
+      <section class="section wrap" id="sizes" aria-labelledby="sizes-title">
+        <div class="section-head">
+          <p class="eyebrow">Actual sizes · <span data-name>Running line</span></p>
+          <h2 id="sizes-title">From the tray to the installer</h2>
+          <p>The sizes the Windows icon file carries, in CSS pixels. View at 100% browser zoom; on this display one CSS pixel is <span id="dpr">1 device pixel</span>, and where that is more than one the smallest sizes look sharper here than on a screen at 100% scale.</p>
+        </div>
+        <div class="pv size-row">
+          <figure><span class="ic" data-ic="sel" style="--s:16px"></span><figcaption>16</figcaption></figure>
+          <figure><span class="ic" data-ic="sel" style="--s:20px"></span><figcaption>20</figcaption></figure>
+          <figure><span class="ic" data-ic="sel" style="--s:24px" data-hint></span><figcaption>24</figcaption></figure>
+          <figure><span class="ic" data-ic="sel" style="--s:32px"></span><figcaption>32</figcaption></figure>
+          <figure><span class="ic" data-ic="sel" style="--s:40px"></span><figcaption>40</figcaption></figure>
+          <figure><span class="ic" data-ic="sel" style="--s:48px"></span><figcaption>48</figcaption></figure>
+          <figure><span class="ic" data-ic="sel" style="--s:64px"></span><figcaption>64</figcaption></figure>
+          <figure><span class="ic" data-ic="sel" style="--s:128px"></span><figcaption>128</figcaption></figure>
+          <figure class="size-256"><span class="ic" data-ic="sel" style="--s:256px"></span><figcaption>256</figcaption></figure>
+        </div>
+
+        <div class="mag">
+          <div class="mag-head">
+            <h3>The tray, pixel by pixel</h3>
+            <p>Each concept drawn into a 16 px and a 24 px canvas, as Windows would rasterise it, then enlarged eight times with hard pixels on the taskbar colour. The tray uses 16 px at 100% display scale and 24 px at 150%.</p>
+          </div>
+          <div class="mag-grid">
+            <figure><canvas data-raster data-ic="sel" data-size="16" width="128" height="128" aria-label="16 px raster, enlarged"></canvas><figcaption>16 px</figcaption></figure>
+            <figure><canvas data-raster data-ic="sel" data-size="16" data-att width="128" height="128" aria-label="16 px raster with the attention dot, enlarged"></canvas><figcaption>16 px · attention</figcaption></figure>
+            <figure><canvas data-raster data-ic="sel" data-size="24" data-hint width="192" height="192" aria-label="24 px raster, enlarged"></canvas><figcaption>24 px</figcaption></figure>
+            <figure><canvas data-raster data-ic="sel" data-size="24" data-hint data-att width="192" height="192" aria-label="24 px raster with the attention dot, enlarged"></canvas><figcaption>24 px · attention</figcaption></figure>
+            <figure><canvas data-raster data-ic="sel" data-size="16" data-mode="mono" width="128" height="128" aria-label="16 px single-colour raster, enlarged"></canvas><figcaption>16 px · single colour</figcaption></figure>
+            <figure><canvas data-raster data-ic="sel" data-size="16" data-mode="mono" data-att width="128" height="128" aria-label="16 px single-colour raster with the attention dot, enlarged"></canvas><figcaption>16 px · single colour, attention</figcaption></figure>
+            <figure><canvas data-raster data-ic="sel" data-size="24" data-hint data-mode="mono" width="192" height="192" aria-label="24 px single-colour raster, enlarged"></canvas><figcaption>24 px · single colour</figcaption></figure>
+            <figure><canvas data-raster data-ic="sel" data-size="24" data-hint data-mode="mono" data-att width="192" height="192" aria-label="24 px single-colour raster with the attention dot, enlarged"></canvas><figcaption>24 px · single colour, attention</figcaption></figure>
+          </div>
+          <p class="note" data-hint-note>Running line's 24 px frames come from its hinted drawing (see Construction); the other concepts are drawn from their masters.</p>
+        </div>
+      </section>
+
+      <!-- 4. On Windows -->
+      <section class="section wrap" id="windows" aria-labelledby="windows-title">
+        <div class="section-head">
+          <p class="eyebrow">On Windows · illustrative · <span data-name>Running line</span></p>
+          <h2 id="windows-title">Where the desktop app shows it</h2>
+          <p>Mock-ups of Windows 11 at real size, drawn for this page. The neighbours are plain shapes standing in for other apps; the green plate stands where a spreadsheet's icon often sits.</p>
+        </div>
+
+        <h3 class="sub">Taskbar</h3>
+        <div class="taskbars">
+          <div class="taskbar" data-os="dark" role="img" aria-label="Illustrative dark Windows 11 taskbar with Saldo open">
+            <div class="tb-apps">
+              <span class="tb-btn"><span class="ph ph-start"></span></span>
+              <span class="tb-search"><span class="ph-lens"></span>Search</span>
+              <span class="tb-btn"><span class="ph ph-a"></span></span>
+              <span class="tb-btn tb-run"><span class="ph ph-b"></span></span>
+              <span class="tb-btn"><span class="ph ph-green"></span></span>
+              <span class="tb-btn tb-hide-sm"><span class="ph ph-c"></span></span>
+              <span class="tb-btn tb-active"><span class="ic" data-ic="sel" data-hint style="--s:24px"></span></span>
+              <span class="tb-btn tb-hide-sm"><span class="ph ph-d"></span></span>
+            </div>
+            <div class="tb-tray">
+              <span class="tray-chev"></span>
+              <span class="ic tray-ic" data-ic="sel" style="--s:16px"></span>
+              <span class="tray-ph tray-ph-a"></span><span class="tray-ph tray-ph-b"></span>
+              <span class="tb-clock"><span>14:32</span><span>30/11/2026</span></span>
+            </div>
+          </div>
+          <div class="taskbar" data-os="light" role="img" aria-label="Illustrative light Windows 11 taskbar with Saldo open">
+            <div class="tb-apps">
+              <span class="tb-btn"><span class="ph ph-start"></span></span>
+              <span class="tb-search"><span class="ph-lens"></span>Search</span>
+              <span class="tb-btn"><span class="ph ph-a"></span></span>
+              <span class="tb-btn tb-run"><span class="ph ph-b"></span></span>
+              <span class="tb-btn"><span class="ph ph-green"></span></span>
+              <span class="tb-btn tb-hide-sm"><span class="ph ph-c"></span></span>
+              <span class="tb-btn tb-active"><span class="ic" data-ic="sel" data-hint style="--s:24px"></span></span>
+              <span class="tb-btn tb-hide-sm"><span class="ph ph-d"></span></span>
+            </div>
+            <div class="tb-tray">
+              <span class="tray-chev"></span>
+              <span class="ic tray-ic" data-ic="sel" style="--s:16px"></span>
+              <span class="tray-ph tray-ph-a"></span><span class="tray-ph tray-ph-b"></span>
+              <span class="tb-clock"><span>14:32</span><span>30/11/2026</span></span>
+            </div>
+          </div>
+        </div>
+
+        <h3 class="sub">System tray, at tray size</h3>
+        <p class="sub-note">The app draws two tray images (<code>tray.ts</code>): normal, and attention when the last sync failed or the background service stopped. Starting, syncing, not set up and not syncing change only the tooltip and the menu. Windows 11 puts a new app's icon in the overflow flyout until it is dragged out, so it is shown there too.</p>
+        <div class="trays">
+          <div class="tray-set" data-os="dark">
+            <p class="tray-label">Dark taskbar</p>
+            <div class="tray-row">
+              <div class="tray-strip"><span class="tray-chev"></span><span class="ic tray-ic" data-ic="sel" style="--s:16px"></span><span class="tray-ph tray-ph-a"></span><span class="tray-ph tray-ph-b"></span><span class="tb-clock"><span>14:32</span><span>30/11/2026</span></span></div>
+              <span class="tray-caption">Normal · “Saldo: Updated 3 hours ago”</span>
+            </div>
+            <div class="tray-row tray-row-tip">
+              <div class="tray-strip"><span class="tray-chev"></span><span class="tip-anchor"><span class="ic tray-ic" data-ic="sel" data-att style="--s:16px"></span><span class="tip">Saldo: Sync failed</span></span><span class="tray-ph tray-ph-a"></span><span class="tray-ph tray-ph-b"></span><span class="tb-clock"><span>14:32</span><span>30/11/2026</span></span></div>
+              <span class="tray-caption">Attention · sync failed or service stopped</span>
+            </div>
+            <div class="tray-row">
+              <div class="tray-strip tray-strip-mono"><span class="tray-chev"></span><span class="ic tray-ic" data-ic="sel" data-mode="mono" style="--s:16px"></span><span class="ic tray-ic" data-ic="sel" data-mode="mono" data-att style="--s:16px"></span><span class="tray-ph tray-ph-a"></span><span class="tray-ph tray-ph-b"></span></div>
+              <span class="tray-caption">Single colour, normal and attention</span>
+            </div>
+            <div class="tray-flyout-row"><div class="flyout"><span class="ph-mini ph-mini-a"></span><span class="ph-mini ph-mini-b"></span><span class="ic" data-ic="sel" style="--s:16px"></span><span class="ph-mini ph-mini-c"></span><span class="ph-mini ph-mini-a"></span></div><span class="tray-caption">Overflow flyout, where it starts</span></div>
+          </div>
+          <div class="tray-set" data-os="light">
+            <p class="tray-label">Light taskbar</p>
+            <div class="tray-row">
+              <div class="tray-strip"><span class="tray-chev"></span><span class="ic tray-ic" data-ic="sel" style="--s:16px"></span><span class="tray-ph tray-ph-a"></span><span class="tray-ph tray-ph-b"></span><span class="tb-clock"><span>14:32</span><span>30/11/2026</span></span></div>
+              <span class="tray-caption">Normal</span>
+            </div>
+            <div class="tray-row tray-row-tip">
+              <div class="tray-strip"><span class="tray-chev"></span><span class="tip-anchor"><span class="ic tray-ic" data-ic="sel" data-att style="--s:16px"></span><span class="tip">Saldo: Sync failed</span></span><span class="tray-ph tray-ph-a"></span><span class="tray-ph tray-ph-b"></span><span class="tb-clock"><span>14:32</span><span>30/11/2026</span></span></div>
+              <span class="tray-caption">Attention</span>
+            </div>
+            <div class="tray-row">
+              <div class="tray-strip tray-strip-mono"><span class="tray-chev"></span><span class="ic tray-ic" data-ic="sel" data-mode="mono" style="--s:16px"></span><span class="ic tray-ic" data-ic="sel" data-mode="mono" data-att style="--s:16px"></span><span class="tray-ph tray-ph-a"></span><span class="tray-ph tray-ph-b"></span></div>
+              <span class="tray-caption">Single colour, normal and attention</span>
+            </div>
+            <div class="tray-flyout-row"><div class="flyout"><span class="ph-mini ph-mini-a"></span><span class="ph-mini ph-mini-b"></span><span class="ic" data-ic="sel" style="--s:16px"></span><span class="ph-mini ph-mini-c"></span><span class="ph-mini ph-mini-a"></span></div><span class="tray-caption">Overflow flyout</span></div>
+          </div>
+        </div>
+        <p class="note">Recommended for the tray: the colour image, which works on both taskbars as one file, as the app ships today. The single-colour pair is there if the app later follows the taskbar's theme.</p>
+
+        <div class="win-grid">
+          <figure class="win-fig">
+            <div class="pv start" role="img" aria-label="Illustrative Windows 11 Start menu with Saldo pinned">
+              <div class="start-search"><span class="ph-lens"></span>Search for apps, settings and documents</div>
+              <div class="start-head"><span>Pinned</span><span class="start-all">All</span></div>
+              <div class="start-grid">
+                <span class="start-tile"><span class="ph ph-a ph-32"></span><span>Mail</span></span>
+                <span class="start-tile"><span class="ph ph-b ph-32"></span><span>Calendar</span></span>
+                <span class="start-tile"><span class="ph ph-green ph-32"></span><span>Sheets</span></span>
+                <span class="start-tile start-tile-on"><span class="ic" data-ic="sel" style="--s:32px"></span><span>Saldo</span></span>
+                <span class="start-tile"><span class="ph ph-c ph-32"></span><span>Photos</span></span>
+                <span class="start-tile"><span class="ph ph-d ph-32"></span><span>Notes</span></span>
+              </div>
+            </div>
+            <figcaption>Start menu, pinned · 32 px</figcaption>
+          </figure>
+
+          <figure class="win-fig">
+            <div class="pv window" role="img" aria-label="Illustrative Saldo window with its title bar">
+              <div class="titlebar">
+                <span class="ic" data-ic="sel" style="--s:16px"></span><span class="titlebar-title">Saldo</span>
+                <span class="caption-btns" aria-hidden="true"><span class="cb cb-min"></span><span class="cb cb-max"></span><span class="cb cb-close"></span></span>
+              </div>
+              <div class="window-body">
+                <div class="mini-side"><span class="ic" data-ic="sel" data-pal="auto" style="--s:22px"></span><span class="mini-line"></span><span class="mini-line mini-line-on"></span><span class="mini-line"></span><span class="mini-line"></span></div>
+                <div class="mini-main"><span class="mini-title">Plan vs actual</span><span class="mini-bar"></span><span class="mini-bar mini-bar-2"></span><span class="mini-cards"><span></span><span></span><span></span></span></div>
+              </div>
+            </div>
+            <figcaption>Window title bar · 16 px</figcaption>
+          </figure>
+
+          <figure class="win-fig">
+            <div class="pv explorer" role="img" aria-label="Illustrative Downloads folder with the Saldo installer">
+              <div class="explorer-bar"><span>Downloads</span></div>
+              <div class="explorer-items">
+                <span class="file"><span class="ph ph-doc"></span><span>statement-nov.pdf</span></span>
+                <span class="file file-on"><span class="ic" data-ic="sel" style="--s:48px"></span><span>Saldo-Setup-0.1.0-x64.exe</span></span>
+                <span class="file"><span class="ph ph-zip"></span><span>photos.zip</span></span>
+              </div>
+              <div class="nsis">
+                <div class="nsis-title"><span class="ic" data-ic="sel" style="--s:16px"></span>Saldo Setup</div>
+                <div class="nsis-body"><span>Installing, please wait…</span><span class="nsis-bar"><span></span></span></div>
+              </div>
+            </div>
+            <figcaption>Installer file · 48 px, and its progress window · 16 px. The installer adds a Start menu shortcut and none on the desktop.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- 5. Elsewhere -->
+      <section class="section wrap" id="elsewhere" aria-labelledby="elsewhere-title">
+        <div class="section-head">
+          <p class="eyebrow">Elsewhere · <span data-name>Running line</span></p>
+          <h2 id="elsewhere-title">README, dashboard and browser tab</h2>
+          <p>The same mark, at 96 px on GitHub, in the dashboard's sidebar in its real colours, and as the favicon.</p>
+        </div>
+
+        <figure class="readme-fig">
+          <div class="pv readme">
+            <div class="readme-bar"><span class="readme-tab">README</span><span class="readme-tab-muted">License</span><span class="readme-tab-muted">Security</span></div>
+            <div class="readme-body">
+              <span class="ic readme-mark" data-ic="sel" style="--s:96px"></span>
+              <p class="readme-h1">Saldo</p>
+              <p class="readme-tagline"><strong>Give your AI agent read-only access to your money.</strong></p>
+              <p class="readme-badges" aria-label="Three badge placeholders"><span class="badge"><span>ci</span><span class="badge-v">passing</span></span><span class="badge"><span>license</span><span class="badge-v badge-v2">MIT</span></span><span class="badge"><span>node</span><span class="badge-v badge-v3">22+</span></span></p>
+              <p class="readme-links"><a tabindex="-1">Quick start</a><span aria-hidden="true">·</span><a tabindex="-1">Desktop app</a><span aria-hidden="true">·</span><a tabindex="-1">Agents</a><span aria-hidden="true">·</span><a tabindex="-1">Privacy and security</a></p>
+              <p class="readme-text">Saldo is a command-line tool you hand to your AI agent. It keeps your Brazilian bank, card and investment data in one SQLite file on your machine, pulled read-only…</p>
+            </div>
+          </div>
+          <figcaption>README header on GitHub (illustrative) · mark at 96 px, centred</figcaption>
+        </figure>
+
+        <div class="dash-pair">
+          <figure>
+            <div class="dash" data-dash="light" role="img" aria-label="The dashboard sidebar in its light theme">
+              <aside class="dash-side">
+                <div class="dash-brand"><span class="ic dash-mark" data-ic="sel" data-pal="light" style="--s:39px"></span><div><strong>Saldo</strong><span>Personal finance</span></div></div>
+                <span class="dash-nav dash-nav-on"><i></i>Plan</span>
+                <span class="dash-nav"><i></i>Flexible spending</span>
+                <span class="dash-nav"><i></i>Cards</span>
+                <span class="dash-nav"><i></i>Activity</span>
+              </aside>
+              <div class="dash-main"><p class="dash-eyebrow">MY FINANCES</p><p class="dash-h1">Plan vs actual</p></div>
+            </div>
+            <figcaption>Dashboard, light theme · <code>--accent #0b7d7b</code></figcaption>
+          </figure>
+          <figure>
+            <div class="dash" data-dash="dark" role="img" aria-label="The dashboard sidebar in its dark theme">
+              <aside class="dash-side">
+                <div class="dash-brand"><span class="ic dash-mark" data-ic="sel" data-pal="dark" style="--s:39px"></span><div><strong>Saldo</strong><span>Personal finance</span></div></div>
+                <span class="dash-nav dash-nav-on"><i></i>Plan</span>
+                <span class="dash-nav"><i></i>Flexible spending</span>
+                <span class="dash-nav"><i></i>Cards</span>
+                <span class="dash-nav"><i></i>Activity</span>
+              </aside>
+              <div class="dash-main"><p class="dash-eyebrow">MY FINANCES</p><p class="dash-h1">Plan vs actual</p></div>
+            </div>
+            <figcaption>Dashboard, dark theme · <code>--accent #2bc4c0</code>, glyph <code>--on-accent #05231f</code></figcaption>
+          </figure>
+        </div>
+
+        <figure class="browser-fig">
+          <div class="pv browser" role="img" aria-label="Illustrative browser tab strip with the Saldo favicon">
+            <div class="tabs">
+              <span class="tab"><span class="ph-fav ph-fav-a"></span><span class="tab-title">Inbox</span></span>
+              <span class="tab tab-on"><span class="ic" data-ic="sel" style="--s:16px"></span><span class="tab-title">Saldo — Personal finance</span><span class="tab-x" aria-hidden="true"></span></span>
+              <span class="tab tab-hide-sm"><span class="ph-fav ph-fav-b"></span><span class="tab-title">Docs</span></span>
+            </div>
+            <div class="omnibox"><span class="omni">127.0.0.1:4310</span></div>
+          </div>
+          <figcaption>Browser tab · favicon at 16 px</figcaption>
+        </figure>
+      </section>
+
+      <!-- 6. Single colour -->
+      <section class="section wrap" id="mono" aria-labelledby="mono-title">
+        <div class="section-head">
+          <p class="eyebrow">Single colour · <span data-name>Running line</span></p>
+          <h2 id="mono-title">One colour, no plate colour to lean on</h2>
+          <p>The plate in one colour with the glyph cut out of it, as a tray that follows the taskbar, a print or a high-contrast theme would show it.</p>
+        </div>
+        <div class="mono-grid">
+          <figure class="mono-panel mono-light"><div class="mono-row"><span class="ic" data-ic="sel" data-mode="mono" style="--s:96px"></span><span class="ic" data-ic="sel" data-mode="mono" style="--s:32px"></span><span class="ic" data-ic="sel" data-mode="mono" data-hint style="--s:24px"></span><span class="ic" data-ic="sel" data-mode="mono" style="--s:16px"></span><span class="ic" data-ic="sel" data-mode="mono" data-att style="--s:16px"></span></div><figcaption>On light · ink <code>#10192B</code></figcaption></figure>
+          <figure class="mono-panel mono-dark"><div class="mono-row"><span class="ic" data-ic="sel" data-mode="mono" style="--s:96px"></span><span class="ic" data-ic="sel" data-mode="mono" style="--s:32px"></span><span class="ic" data-ic="sel" data-mode="mono" data-hint style="--s:24px"></span><span class="ic" data-ic="sel" data-mode="mono" style="--s:16px"></span><span class="ic" data-ic="sel" data-mode="mono" data-att style="--s:16px"></span></div><figcaption>On dark · paper <code>#FFFFFF</code></figcaption></figure>
+          <figure class="mono-panel mono-hc"><div class="hc-list"><span class="hc-item"><span class="ic" data-ic="sel" data-mode="mono" style="--s:32px"></span>Saldo</span><span class="hc-item hc-item-on"><span class="ic" data-ic="sel" data-mode="mono" data-att style="--s:32px"></span>Saldo, needs attention</span></div><div class="mono-row"><span class="ic" data-ic="sel" data-mode="mono" style="--s:16px"></span><span class="ic" data-ic="sel" data-mode="mono" data-att style="--s:16px"></span></div><figcaption>High contrast (illustrative) · white on black, yellow selection</figcaption></figure>
+        </div>
+      </section>
+
+      <!-- 7. Construction -->
+      <section class="section wrap" id="construction" aria-labelledby="construction-title">
+        <div class="section-head">
+          <p class="eyebrow">Construction · Running line</p>
+          <h2 id="construction-title">Grid, geometry and clear space</h2>
+          <p>The recommended mark only. Every edge sits on a 48-unit grid where 3 units make a pixel at 16 px.</p>
+        </div>
+        <div class="construct">
+          <figure class="construct-fig">
+            <div id="construct-svg" class="construct-svg"></div>
+            <figcaption>The dashed outer square is the clear space: 12 units, a quarter of the mark, on every side.</figcaption>
+          </figure>
+          <div class="construct-spec">
+            <dl class="spec">
+              <dt>Grid</dt><dd>48 × 48 units. 3 units are 1 px at 16 px, so edges on multiples of 3 fall on whole pixels at 16, 32, 48, 64, 128 and 256 px.</dd>
+              <dt>Plate</dt><dd>The dashboard tile: corner radius 15, with one tight corner of 5 at the bottom left. At the dashboard's 39 px these are its existing 12 px and 4 px.</dd>
+              <dt>Stroke</dt><dd>6 units (2 px at 16), on rows centred at 12, 24 and 36, with 6-unit counters between them.</dd>
+              <dt>Turns</dt><dd>Half circles of radius 3 inside and 9 outside, centred on (18, 18) and (30, 30).</dd>
+              <dt>Glyph box</dt><dd>30 × 30 from (9, 9), centred on the plate. The top row ends at 27; the bottom row runs the full width, 9 to 39.</dd>
+              <dt>Attention</dt><dd>A dot of radius 7.5 at (40.5, 7.5), cut 3 units wider into the plate: a 5 px dot with a 1 px gap at 16 px, clear of the glyph by 3 units.</dd>
+              <dt>Clear space</dt><dd>12 units on every side. Smallest use: 16 px.</dd>
+              <dt>24 px frame</dt><dd>At 24 px a unit is half a pixel, so the master's edges fall mid-pixel. The 24 px frame moves the glyph up and left by one unit and the dot to (40, 8), radius 8, onto whole pixels.</dd>
+            </dl>
+            <div class="hint-pair">
+              <figure><canvas data-raster data-ic="running" data-size="24" data-scale="6" width="144" height="144" aria-label="24 px raster from the master, enlarged"></canvas><figcaption>24 px from the master</figcaption></figure>
+              <figure><canvas data-raster data-ic="running" data-size="24" data-scale="6" data-hint width="144" height="144" aria-label="24 px raster from the hinted drawing, enlarged"></canvas><figcaption>24 px, hinted</figcaption></figure>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. If approved -->
+      <section class="section wrap" id="next" aria-labelledby="next-title">
+        <div class="section-head">
+          <p class="eyebrow">If approved</p>
+          <h2 id="next-title">What would change</h2>
+          <p>A list only. None of these changes is made by this proposal.</p>
+        </div>
+        <ol class="files">
+          <li><code>branding/icon.svg</code><span>New. The full-colour master, from <code>assets/saldo-running-line.svg</code>.</span></li>
+          <li><code>branding/mark.svg</code><span>New. The single-colour mark in <code>currentColor</code>, from <code>assets/saldo-running-line-mono.svg</code>, with the attention and hinted 24 px drawings beside it.</span></li>
+          <li><code>packages/desktop/scripts/mark.mjs</code><span>On <code>desktop-app</code>. The rounded square and bars become the tile and the S outline, the dot moves to the top right, the colours become <code>#0B7D7B</code> and <code>#E8A317</code>, and 24 px uses the hinted drawing. Then rerun <code>tray-icons.mjs</code> and <code>app-icons.mjs</code> to redraw <code>assets/tray*.png</code>, <code>build/icon.ico</code> and <code>build/icons/*.png</code>.</span></li>
+          <li><code>packages/web/frontend/src/App.tsx</code><span>The <code>.brand-mark</code> letter “S” becomes the glyph as inline SVG.</span></li>
+          <li><code>packages/web/frontend/src/styles.css</code><span><code>.brand-mark</code> keeps its 39 px, its radii and <code>var(--accent)</code>; the glyph takes <code>fill: var(--on-accent)</code>, and the letter's font rules go.</span></li>
+          <li><code>packages/web/frontend/public/favicon.svg</code><span>New, with a 16/32/48 px <code>favicon.ico</code> fallback.</span></li>
+          <li><code>packages/web/frontend/index.html</code><span>Links the favicon; <code>theme-color</code> <code>#154734</code> becomes <code>#0B7D7B</code>.</span></li>
+          <li><code>README.md</code><span>A centred header: the icon at 96 px, the name, the tagline, the badges and the links.</span></li>
+        </ol>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot wrap">
+    <span class="ic" data-ic="running" style="--s:16px"></span>
+    <span>Saldo icon proposal · design/icon-proposal</span>
+    <span>Every drawing on this page is original and drawn from <code>icons.js</code>; nothing is loaded from another site.</span>
+  </footer>
+</body>
+</html>
