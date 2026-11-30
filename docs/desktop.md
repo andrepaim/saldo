@@ -208,6 +208,12 @@ asks OpenAI to end its access; if OpenAI cannot be reached, Saldo says it
 disconnected only on this computer, and you can remove Saldo's access in
 ChatGPT's own settings.
 
+Saldo keeps its registration with ChatGPT after a sign-in that did not allow
+plan use or that has ended, and refuses a sign-in with a different account
+while it does. That is why **Disconnect ChatGPT** stays in Settings even when
+Chat is not connected: to switch accounts, click it, then **Continue with
+ChatGPT** with the other account.
+
 ### Before your first question
 
 Chat shows a notice and waits for you to click **I understand, start

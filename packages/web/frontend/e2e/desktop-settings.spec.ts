@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { connectedAccount, mockDesktopHost } from "./desktop-host";
+import { connectedAccount, mockDesktopHost, signedOut } from "./desktop-host";
 
 test.describe("desktop settings", () => {
   test("Settings sits at the bottom of the sidebar and changes the schedule and start at login", async ({ page }) => {
@@ -186,5 +186,28 @@ test.describe("desktop settings", () => {
     await expect(page.getByRole("button", { name: "Continue with ChatGPT" })).toBeVisible();
     await expect(page.getByText("Disconnected from ChatGPT.")).toBeVisible();
     expect(mock.sent("POST", "/api/assistant/disconnect")).toHaveLength(1);
+  });
+
+  test("a sign-in that cannot be used can still be disconnected, to switch to another account", async ({ page }) => {
+    const notes = [
+      "You are signed in, but ChatGPT plan use was not allowed. Continue with ChatGPT again and allow it to ask questions.",
+      "Your ChatGPT sign-in has ended. Continue with ChatGPT to reconnect.",
+      "That is a different ChatGPT account. Disconnect first to switch accounts.",
+      null,
+    ];
+    for (const note of notes) {
+      const mock = await mockDesktopHost(page, { account: signedOut({ message: note }) });
+      await page.goto("/#settings");
+      await page.reload();
+      const section = page.locator(".assistant-state");
+      await expect(section.getByRole("button", { name: "Continue with ChatGPT" })).toBeVisible();
+      await expect(section).toContainText("Signed in with another ChatGPT account before? Disconnect it first, then continue with the other account.");
+      await section.getByRole("button", { name: "Disconnect ChatGPT" }).click();
+      await expect(page.getByText("Disconnected from ChatGPT.")).toBeVisible();
+      expect(mock.sent("POST", "/api/assistant/disconnect")).toHaveLength(1);
+      await page.getByRole("button", { name: "Continue with ChatGPT" }).click();
+      await expect(page.getByText("Finish signing in in your browser.")).toBeVisible();
+      await page.unrouteAll({ behavior: "wait" });
+    }
   });
 });
