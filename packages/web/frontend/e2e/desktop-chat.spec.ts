@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { connectedAccount, MODELS, mockDesktopHost, signedOut, sse, streamingTurns, type Account } from "./desktop-host";
 
-const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "2"));
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "3"));
 const ask = async (page: Page, question: string) => {
   await page.getByLabel("Your question").fill(question);
   await page.getByLabel("Your question").press("Enter");
@@ -27,7 +27,8 @@ test.describe("desktop chat", () => {
     await expect(notice).toContainText("What you type is sent to OpenAI exactly as you type it, under your own ChatGPT account, with the recent messages of this chat. Nothing you type is masked.");
     await expect(notice).toContainText("The assistant chooses which of Saldo's read-only lookups to use.");
     await expect(notice).toContainText("names and identifiers, such as people, account numbers and document numbers, masked by an automatic filter. The filter can miss some.");
-    await expect(notice).toContainText("If you ask about a name, OpenAI can learn whether any of your transactions match it, even though the name is masked in what Saldo sends back.");
+    await expect(notice).toContainText("The assistant can search your transactions for a name you never typed. OpenAI can learn whether any of your transactions match that name, even though the name is masked in what Saldo sends back. Even a search that finds nothing returns the names of your accounts and categories.");
+    await expect(notice).not.toContainText("If you ask about a name");
     await expect(notice).not.toContainText("before anything leaves this computer");
     await expect(page.getByText("The assistant can only read.")).toBeVisible();
     await expect(page.getByLabel("Your question")).toHaveCount(0);
@@ -41,8 +42,12 @@ test.describe("desktop chat", () => {
   test("shows the notice again to someone who accepted an earlier version of it", async ({ page }) => {
     await mockDesktopHost(page, { account: connectedAccount() });
     await page.goto("/#settings");
-    await page.evaluate(() => localStorage.setItem("saldo-chat-notice", "accepted"));
-    await page.goto("/#chat");
+    // "accepted" is the first version; "2" the one that said only a name the user asked about is searched.
+    for (const version of ["accepted", "2"]) {
+      await page.evaluate((value) => localStorage.setItem("saldo-chat-notice", value), version);
+      await page.goto("/#chat"); await page.reload();
+      await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();
+    }
     await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();
     await expect(page.getByLabel("Your question")).toHaveCount(0);
     await page.getByRole("button", { name: "I understand, start chatting" }).click();

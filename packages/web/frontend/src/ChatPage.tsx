@@ -6,7 +6,7 @@ import type { AssistantAccount, ChatMessage, TurnErrorCode, TurnEvent } from "./
 
 const NOTICE_KEY = "saldo-chat-notice";
 // The version of the notice that was accepted. A change to what the notice means gets a new one, so it is shown again.
-const NOTICE_VERSION = "2";
+const NOTICE_VERSION = "3";
 // The server resends history to the model on every turn, so only the most recent exchanges travel with a question.
 const HISTORY_MESSAGES = 12;
 const HISTORY_CHARS = 24_000;
@@ -235,7 +235,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     <ul>
       <li>What you type is sent to OpenAI exactly as you type it, under your own ChatGPT account, with the recent messages of this chat. Nothing you type is masked.</li>
       <li>The assistant chooses which of Saldo's read-only lookups to use. The figures and transaction details they find are sent to OpenAI with names and identifiers, such as people, account numbers and document numbers, masked by an automatic filter. The filter can miss some.</li>
-      <li>If you ask about a name, OpenAI can learn whether any of your transactions match it, even though the name is masked in what Saldo sends back.</li>
+      <li>The assistant can search your transactions for a name you never typed. OpenAI can learn whether any of your transactions match that name, even though the name is masked in what Saldo sends back. Even a search that finds nothing returns the names of your accounts and categories.</li>
       <li>The assistant can only read. It cannot change anything in Saldo or at your bank.</li>
       <li>Chats are not saved. Quitting Saldo or starting a new chat clears them.</li>
       <li>Answers can be wrong. Check important figures in the other pages.</li>
