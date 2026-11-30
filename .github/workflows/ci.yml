@@ -352,11 +352,13 @@ jobs:
       # The self-test keeps its own data in a temporary folder, so what can be
       # asserted about data is that the real folders (%APPDATA%\Saldo and
       # %USERPROFILE%\.saldo) are untouched by the installed app's self-test
-      # and survive the uninstall; markers put there first show both.
+      # and survive the uninstall; stand-ins for the ledger, the vault and the
+      # preferences, put there first under their real names, show both. The
+      # runner is thrown away after the job, hence -DisposableMachine.
       - name: Install, run and uninstall
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         timeout-minutes: 15
-        run: pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packages/desktop/scripts/installer-check.ps1
+        run: pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packages/desktop/scripts/installer-check.ps1 -DisposableMachine
 
       # The built CLI and server with plain Node, as on the Linux smoke leg.
       - name: Smoke test of the built artifacts

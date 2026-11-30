@@ -702,24 +702,38 @@ as a step of its own; a failing suite fails the job, except core's and the
 root's, which still have a test that fails on Windows and are reported in the
 job's summary and annotations instead.
 
-The same job then runs `packages/desktop/scripts/installer-check.ps1`, which
-uses the installer as a user would, on the runner's real profile:
+The same job then runs `packages/desktop/scripts/installer-check.ps1
+-DisposableMachine`, which uses the installer as a user would, on the runner's
+real profile:
 
-1. it installs silently (`/S`) and checks the single uninstall entry named
+1. it writes stand-ins for a user's data, with known random contents, under
+   the names and in the folders the app uses: `finance.db` and
+   `finance.db-wal` in `%USERPROFILE%\.saldo`, `secrets.bin` and
+   `preferences.json` in `%APPDATA%\Saldo`, and a marker named for the run in
+   each, and records the SHA-256 of each file;
+2. it installs silently (`/S`) and checks the single uninstall entry named
    Saldo, the folder `%LOCALAPPDATA%\Programs\Saldo` (listed with that exact
-   case), `Saldo.exe`, the uninstaller and the Start menu shortcut, and that
-   the silent install did not start Saldo;
-2. it writes a marker file into `%APPDATA%\Saldo` and `%USERPROFILE%\.saldo`,
-   runs the installed app's self-test (`node packages/desktop/scripts/smoke.mjs
-   --app <Saldo.exe>`), and checks that nothing in those two folders changed;
-3. it writes the start-at-login value Electron would write, uninstalls
+   case), `Saldo.exe`, the uninstaller and the Start menu shortcut, that the
+   silent install did not start Saldo, and that the data folders did not
+   change;
+3. it runs the installed app's self-test (`node
+   packages/desktop/scripts/smoke.mjs --app <Saldo.exe>`), and checks that
+   nothing in the data folders changed;
+4. it writes the start-at-login value Electron would write, uninstalls
    silently (`/currentuser /S`), waits for the uninstaller to finish, and
    checks that the program folder, the uninstall entry, the shortcut and the
-   start-at-login value are gone and that both markers are still there,
-   unchanged.
+   start-at-login value are gone and that every data file is still there,
+   byte for byte, and nothing else in the data folders changed.
 
-It refuses to run on a machine where Saldo is installed or running. It cannot
-run outside Windows.
+At the end, pass or fail, it removes what it created: a data folder that was
+not there before, the login value it wrote, and the program if the check
+stopped before the uninstall. It refuses to run where Saldo is running, and
+also, unless given `-DisposableMachine`, where the program folder, an
+uninstall entry named Saldo, the start-at-login value or either data folder
+already exists, since the uninstall deletes the program folder and the check
+writes into the data folders. With `-DisposableMachine` it never replaces a
+data file that is already there; it checks it like a stand-in. It cannot run
+outside Windows.
 
 ## The live check
 
