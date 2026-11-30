@@ -23,11 +23,28 @@ describe("sync schedule policy", () => {
 
   it("is due at once when the last success lies implausibly in the future, as after a clock correction", () => {
     assert.deepEqual(policy({ lastSuccessAt: at("27T09:00:00") }), { due: true, nextRunAt: "2026-08-20T12:00:00.000Z" });
-    // A failure since then still backs off, from now rather than from a future time.
+    // A failure since then still backs off.
     assert.deepEqual(policy({ lastSuccessAt: at("27T09:00:00"), lastFailure: { at: at("20T11:30:00"), auth: false, count: 1 } }), { due: false, nextRunAt: "2026-08-20T12:30:00.000Z" });
-    assert.deepEqual(policy({ lastFailure: { at: at("29T00:00:00"), auth: false, count: 1 } }), { due: false, nextRunAt: "2026-08-20T13:00:00.000Z" });
     // A few minutes ahead is ordinary clock drift between two writers.
     assert.deepEqual(policy({ lastSuccessAt: at("20T12:03:00") }), { due: false, nextRunAt: "2026-08-21T12:03:00.000Z" });
+  });
+
+  it("lets a failure stamped in the future delay nothing, however often it is polled", () => {
+    const future = { at: at("29T00:00:00"), auth: false, count: 1 };
+    // Polled hourly across three days: due every time, never a deadline that moves with the clock.
+    for (let hour = 0; hour < 72; hour += 1) {
+      const now = new Date(at("20T12:00:00").valueOf() + hour * 3_600_000);
+      assert.deepEqual(policy({ lastFailure: future, now }), { due: true, nextRunAt: now.toISOString() }, `hour ${hour}`);
+    }
+    // With a success, the normal interval from it, as if the failure were not there.
+    assert.deepEqual(policy({ lastSuccessAt: at("19T11:00:00"), lastFailure: future }), { due: true, nextRunAt: "2026-08-20T11:00:00.000Z" });
+    assert.deepEqual(policy({ lastSuccessAt: at("20T10:00:00"), lastFailure: { ...future, count: 3 } }), { due: false, nextRunAt: "2026-08-21T10:00:00.000Z" });
+    // A failure a few minutes ahead is drift: its deadline stays where it is on every poll.
+    const drift = { at: at("20T12:05:00"), auth: false, count: 1 };
+    for (const now of [at("20T12:00:00"), at("20T12:30:00"), at("20T13:00:00")]) assert.deepEqual(policy({ lastFailure: drift, now }), { due: false, nextRunAt: "2026-08-20T13:05:00.000Z" });
+    assert.deepEqual(policy({ lastFailure: drift, now: at("20T13:05:00") }), { due: true, nextRunAt: "2026-08-20T13:05:00.000Z" });
+    // Refused credentials stay refused, whatever the clock said when they were.
+    assert.deepEqual(policy({ lastFailure: { ...future, auth: true } }), { due: false, nextRunAt: null });
   });
 
   it("never runs on its own when the schedule is off", () => {

@@ -20,18 +20,21 @@ export interface SchedulePolicyInput { lastSuccessAt: Date | null; lastFailure: 
 
 /** How far ahead of this clock another writer's timestamp may be and still count as drift. */
 const CLOCK_DRIFT_MS = 10 * 60 * 1000;
-/** A time recorded under a clock that has since been corrected backwards cannot schedule anything: it is taken as null
- * (a success) or now (a failure), never as a date to wait for. */
+/** A time recorded under a clock that has since been corrected backwards cannot schedule anything: it is taken as null,
+ * never as a date to wait for. */
 export const credible = (date: Date | null, now: Date): Date | null => date && date.valueOf() > now.valueOf() + CLOCK_DRIFT_MS ? null : date;
 
 /** Due when the last success is older than the interval, or there has never been one (or it lies in the future). After a failure the first retry
  * waits an hour and later ones the normal interval, never earlier than the success-based time; an authentication
- * failure stops automatic runs (the caller drops it once the access changes); `off` never runs on its own. */
+ * failure stops automatic runs (the caller drops it once the access changes); `off` never runs on its own.
+ * A failure stamped implausibly far ahead says nothing about when it happened, so it delays nothing: taking it as now
+ * would move the retry an hour ahead on every poll, forever. If the run it lets through fails too, that failure,
+ * stamped by this clock, sets the backoff. */
 export function syncSchedulePolicy(input: SchedulePolicyInput): { due: boolean; nextRunAt: Date | null } {
   const { schedule, now } = input, lastSuccessAt = credible(input.lastSuccessAt, now);
   if (schedule.kind === "off") return { due: false, nextRunAt: null };
   const interval = schedule.hours * HOUR_MS;
-  const lastFailure = input.lastFailure && { ...input.lastFailure, at: credible(input.lastFailure.at, now) ?? now };
+  const lastFailure = input.lastFailure && (input.lastFailure.auth || credible(input.lastFailure.at, now)) ? input.lastFailure : null;
   // A failure older than the last success no longer says anything about the next run.
   const failure = lastFailure && (!lastSuccessAt || lastFailure.at > lastSuccessAt) ? lastFailure : null;
   if (failure?.auth) return { due: false, nextRunAt: null };

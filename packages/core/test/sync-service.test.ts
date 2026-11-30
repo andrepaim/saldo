@@ -241,6 +241,30 @@ describe("sync service", () => {
     assert.equal((await run.service.status()).lastRun?.ok, true);
   });
 
+  it("retries after a failure stamped in the future, and backs off from the failures that follow, across days of polls", async () => {
+    const run = harness();
+    let attempts = 0;
+    const down = run.pluggy.fetchImpl;
+    const service = createSyncService({ secrets: run.secrets, openDatabase: () => openDatabase(run.file), settings: { read: async () => null, write: async () => undefined }, now: () => run.clock.now,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => { if (String(input).endsWith("/auth")) attempts++; return down(input, init); }) as typeof fetch });
+    const db = openDatabase(run.file);
+    // Another writer's failure under a clock nine days ahead.
+    db.prepare("INSERT INTO sync_runs (started_at, completed_at, status, item_ids_json, error) VALUES (?, ?, 'failed', '[\"item\"]', 'PLUGGY_UNREACHABLE')").run("2026-08-26T00:00:00+00:00", "2026-08-26T00:00:01+00:00");
+    db.close();
+    run.pluggy.state.down = true;
+    const deadlines: Array<string | null> = [];
+    for (let hour = 0; hour < 72; hour += 1) {
+      await service.runIfDue();
+      deadlines.push((await service.status()).nextRunAt);
+      run.advance(HOUR);
+    }
+    // At once, then a day after each failure that followed: never a deadline that moves with the clock.
+    assert.equal(attempts, 3);
+    assert.deepEqual([...new Set(deadlines)], ["2026-08-18T12:00:00.000Z", "2026-08-19T12:00:00.000Z", "2026-08-20T12:00:00.000Z"]);
+    const status = await service.status();
+    assert.deepEqual([status.lastRun?.at, status.lastRun?.kind], ["2026-08-19T12:00:00.000Z", "network"], "the latest failure shown is this clock's");
+  });
+
   it("waits an hour after an HTTP failure, then the normal interval", async () => {
     const run = harness();
     await run.service.runNow();

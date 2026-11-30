@@ -192,7 +192,9 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
     const local = localFailures.filter((failure) => !lastSuccess || failure.at > lastSuccess);
     localFailures.splice(0, localFailures.length, ...local.slice(-20));
     const latestLedgerFailure = ledger.failures.at(-1) ?? null, latestLocal = local.at(-1) ?? null;
-    const localIsLatest = latestLocal !== null && (!latestLedgerFailure || latestLocal.at >= latestLedgerFailure);
+    // Another writer's time from implausibly far ahead ranks below this clock's, or it would hide every failure since.
+    const rank = (date: Date) => credible(date, now()) ? date.valueOf() : Number.NEGATIVE_INFINITY;
+    const localIsLatest = latestLocal !== null && (!latestLedgerFailure || rank(latestLocal.at) >= rank(latestLedgerFailure));
     let lastFailure: SyncFailure | null = null;
     if (localIsLatest) {
       // A refused access stops the schedule only while it is still the stored one.
@@ -202,7 +204,7 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
     const policy = access ? syncSchedulePolicy({ lastSuccessAt: lastSuccess, lastFailure, schedule, now: now() }) : { due: false, nextRunAt: null };
 
     let lastRun: SyncStatus["lastRun"] = null;
-    if (latestLocal && (!ledger.lastRun?.date || latestLocal.at >= ledger.lastRun.date)) lastRun = { at: latestLocal.at.toISOString(), ok: false, ...latestLocal.view };
+    if (latestLocal && (!ledger.lastRun?.date || rank(latestLocal.at) >= rank(ledger.lastRun.date))) lastRun = { at: latestLocal.at.toISOString(), ok: false, ...latestLocal.view };
     else if (ledger.lastRun) {
       const { at, ok, error, id } = ledger.lastRun;
       const failure = ok ? null : ownFailure?.runId === id ? ownFailure.view : viewStoredFailure(error ?? "");
