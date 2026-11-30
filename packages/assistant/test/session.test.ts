@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import net from "node:net";
 import { describe, it } from "node:test";
 import { memorySecretStore, type SecretStore } from "@saldo/core/secrets";
 import { createChatGptSession, type IdTokenVerifier } from "../src/chatgpt/session.js";
@@ -13,6 +14,7 @@ const tokens = (scope = PLAN) => ({ access_token: "secret-access", refresh_token
 async function settle(session: { account(): Promise<{ busy: boolean }> }) {
   for (let index = 0; index < 200 && (await session.account()).busy; index++) await new Promise((resolve) => setTimeout(resolve, 5));
 }
+const CALLBACK = "/auth/callback";
 const stored = async (secrets: SecretStore) => JSON.parse((await secrets.get("chatgpt")) ?? "null");
 
 function signIn(options: { scope?: string; verify?: IdTokenVerifier; secrets?: SecretStore; timeoutMs?: number; tokenStatus?: number } = {}) {
@@ -75,6 +77,29 @@ describe("ChatGPT session: sign-in", () => {
     assert.equal((await callback({ state: "forged", code: "x", client_id: "oaiapp_issued" })).status, 400);
     assert.equal((await session.account()).busy, true);
     await callback({ code: "one-time-code", client_id: "oaiapp_issued" });
+    await settle(session);
+    assert.equal((await session.account()).connected, true);
+  });
+
+  it("answers a malformed, misdirected or foreign request with a fixed error and keeps the sign-in waiting", async () => {
+    const { session, callback, opened } = signIn();
+    await session.connect();
+    const redirect = new URL(opened()?.searchParams.get("redirect_uri") as string), state = opened()?.searchParams.get("state") as string;
+    // Over a bare socket: an HTTP client would normalise these targets before sending them.
+    const raw = (head: string) => new Promise<string>((resolve, reject) => {
+      const socket = net.connect(Number(redirect.port), "127.0.0.1", () => socket.end(`${head}\r\nConnection: close\r\n\r\n`));
+      let data = "";
+      socket.on("data", (chunk) => { data += chunk; }).on("error", reject).on("close", () => resolve(data.split("\r\n")[0] ?? ""));
+    });
+    const host = `Host: ${redirect.host}`, query = `?state=${state}&code=forged&client_id=oaiapp_issued`;
+    for (const head of [`GET //[ HTTP/1.1\r\n${host}`, `GET http://[ HTTP/1.1\r\n${host}`, `GET //:99999 HTTP/1.1\r\n${host}`, `GET /\\[ HTTP/1.1\r\n${host}`,
+      `GET ${CALLBACK}${query} HTTP/1.1\r\nHost: rebound.example:${redirect.port}`, `GET http://rebound.example${CALLBACK}${query} HTTP/1.1\r\n${host}`, `GET ${CALLBACK}${query} HTTP/1.1`]) {
+      assert.equal(await raw(head), "HTTP/1.1 400 Bad Request", head);
+    }
+    assert.equal(await raw(`POST ${CALLBACK}${query} HTTP/1.1\r\n${host}\r\nContent-Length: 0`), "HTTP/1.1 405 Method Not Allowed");
+    assert.equal(await raw(`GET /elsewhere HTTP/1.1\r\n${host}`), "HTTP/1.1 404 Not Found");
+    assert.equal((await session.account()).busy, true, "the sign-in is still waiting");
+    assert.equal((await callback({ code: "one-time-code", client_id: "oaiapp_issued" })).status, 200);
     await settle(session);
     assert.equal((await session.account()).connected, true);
   });

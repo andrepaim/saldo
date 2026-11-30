@@ -177,10 +177,23 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
     }
   }
 
+  /** Any local program can reach the listener, so nothing it sends may throw out of here: that would end the host. */
   function onRequest(target: Pending, request: IncomingMessage, response: ServerResponse) {
     const reply = (status: number, body: string) => response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(page(body));
+    try { handle(target, request, reply); } catch {
+      if (!response.headersSent) reply(400, "Not available.");
+      else response.destroy();
+    }
+  }
+
+  function handle(target: Pending, request: IncomingMessage, reply: (status: number, body: string) => void) {
     if (request.method !== "GET" || !request.url || request.url.length > 16_000) return reply(405, "Not available.");
-    const url = new URL(request.url, target.attempt.redirectUri);
+    const expected = new URL(target.attempt.redirectUri);
+    // Only the path form a browser sends to this address; another Host is a page that rebound its name to it.
+    if (!request.url.startsWith("/") || request.url.startsWith("//") || request.headers.host !== expected.host) return reply(400, "Not available.");
+    let url: URL;
+    try { url = new URL(request.url, expected.origin); } catch { return reply(400, "Not available."); }
+    if (url.origin !== expected.origin) return reply(400, "Not available.");
     if (url.pathname !== CALLBACK_PATH) return reply(404, "Not found.");
     const result = parseCallback(target.attempt, url.href);
     if (result.kind === "invalid") return reply(400, "This sign-in link does not belong to the current sign-in. Return to Saldo and try again.");
