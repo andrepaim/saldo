@@ -48,7 +48,7 @@ const send = async (method, url, payload, headers = auth) => {
   responses.push({ method, url, statusCode: response.statusCode, headers: response.headers, body: response.body });
   return response;
 };
-const question = (text) => ({ question: ${JSON.stringify(QUESTION)} + " " + text, history: [{ role: "user", text: ${JSON.stringify(HISTORY)} }] });
+const question = (text) => ({ question: ${JSON.stringify(QUESTION)} + " " + text, history: [{ role: "user", text: ${JSON.stringify(HISTORY)} }], connectionId: "invented-connection-1" });
 
 await send("PUT", "/api/settings/pluggy", { clientId: INVENTED_CLIENT_ID, clientSecret: secret, itemIds: "item-a\\nitem-b" });
 await send("GET", "/api/settings/pluggy");

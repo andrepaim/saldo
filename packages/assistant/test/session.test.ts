@@ -246,8 +246,24 @@ describe("ChatGPT session: sign-in", () => {
     const loaded = createChatGptSession({ secrets: older, secretName: "chatgpt", fetchImpl: recordingFetch(() => Response.json({})).fetchImpl, now: () => at, openExternal: async () => undefined });
     const given = (await loaded.account()).connectionId;
     assert.match(given as string, /^[0-9a-f-]{36}$/);
+    assert.equal((await stored(older)).connectionId, given, "saved at once, before any other change");
+    const restarted = createChatGptSession({ secrets: older, secretName: "chatgpt", fetchImpl: recordingFetch(() => Response.json({})).fetchImpl, now: () => at, openExternal: async () => undefined });
+    assert.equal((await restarted.account()).connectionId, given, "and kept across a restart");
     await loaded.selectModel("model-b");
     assert.equal((await stored(older)).connectionId, given);
+    // Whatever holds a token gets one too, a registration missing or not: a connected account always has an ID. An
+    // empty one is no ID.
+    for (const overrides of [{ clientId: undefined, subject: undefined }, { connectionId: "" }]) {
+      const odd = createChatGptSession({ secrets: connectedStore(at, overrides), secretName: "chatgpt", fetchImpl: recordingFetch(() => Response.json({})).fetchImpl, now: () => at, openExternal: async () => undefined });
+      const account = await odd.account();
+      assert.equal(account.connected, true, JSON.stringify(overrides));
+      assert.match(account.connectionId as string, /^[0-9a-f-]{36}$/);
+      assert.equal(await odd.connectionId(), account.connectionId);
+    }
+    // A store holding no account has none, and no connection to pin a turn to.
+    const empty = createChatGptSession({ secrets: memorySecretStore(), secretName: "chatgpt", fetchImpl: recordingFetch(() => Response.json({})).fetchImpl, now: () => at, openExternal: async () => undefined });
+    assert.equal((await empty.account()).connectionId, null);
+    await assert.rejects(empty.connectionId(), (error: unknown) => error instanceof AssistantError && error.code === "not_connected");
   });
 
   it("refuses a different account on a saved registration", async () => {

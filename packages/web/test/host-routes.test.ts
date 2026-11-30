@@ -263,7 +263,7 @@ describe("host routes: chat turns", () => {
       yield { type: "done" };
       yield { type: "text", delta: "never sent" };
     };
-    const response = await turn({ history: [{ role: "user", text: "Earlier?" }, { role: "assistant", text: "Earlier answer." }], question: "  How much on groceries?  " });
+    const response = await turn({ history: [{ role: "user", text: "Earlier?" }, { role: "assistant", text: "Earlier answer." }], question: "  How much on groceries?  ", connectionId: "invented-connection-1" });
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers["content-type"], "text/event-stream; charset=utf-8");
     assert.equal(response.headers["cache-control"], "no-store");
@@ -287,6 +287,19 @@ describe("host routes: chat turns", () => {
     const before = fakes.assistant.turns.length;
     for (const connectionId of [7, null, "", "x".repeat(201), ["invented-connection-1"]]) assert.equal((await turn({ history: [], question: "Invented?", connectionId })).statusCode, 400, JSON.stringify(connectionId)?.slice(0, 20));
     assert.equal(fakes.assistant.turns.length, before);
+    // A conversation's later question must say which account it began under: only a first question may leave it out.
+    const unbound = "This conversation cannot continue. Start a new chat.";
+    for (const body of [{ history: [{ role: "user", text: "Earlier?" }], question: "Invented?" }, { history: [{ role: "assistant", text: "Earlier answer." }], question: "Invented?" },
+      { history: [{ role: "user", text: "" }], question: "Invented?" }, { history: [{ role: "user", text: "Earlier?" }], question: "Invented?", connectionId: undefined }]) {
+      const response = await turn(body);
+      assert.equal(response.statusCode, 400, JSON.stringify(body));
+      assert.deepEqual(response.json(), { error: unbound, code: "VALIDATION_ERROR" });
+    }
+    assert.equal(fakes.assistant.turns.length, before);
+    assert.equal((await turn({ question: "Invented?" })).statusCode, 200, "a first question without history needs none");
+    assert.equal(fakes.assistant.turns.at(-1)?.connectionId, undefined);
+    assert.equal((await turn({ history: [{ role: "user", text: "Earlier?" }], question: "Invented?", connectionId: "invented-connection-1" })).statusCode, 200);
+    assert.equal(fakes.assistant.turns.at(-1)?.connectionId, "invented-connection-1");
     // The assistant's refusal for another account reaches the page as it is.
     const changed = { type: "error", code: "not_connected", message: "The ChatGPT account changed. Start a new chat." } as const;
     fakes.assistant.state.script = async function* () { yield changed; };
@@ -322,14 +335,14 @@ describe("host routes: chat turns", () => {
       [{ question: "x".repeat(4_001) }, "Invalid request"], [{ question: "Invented?", history: "earlier" }, "Invalid request"],
       [{ question: "Invented?", history: [{ role: "system", text: "Invented" }] }, "Invalid request"],
       [{ question: "Invented?", history: Array.from({ length: 51 }, () => ({ role: "user", text: "Invented" })) }, "This conversation is too long to continue. Start a new one."],
-      [{ question: "Invented?", history: Array.from({ length: 5 }, () => ({ role: "assistant", text: long })) }, "This conversation is too long to continue. Start a new one."],
+      [{ question: "Invented?", history: Array.from({ length: 5 }, () => ({ role: "assistant", text: long })), connectionId: "invented-connection-1" }, "This conversation is too long to continue. Start a new one."],
     ] as const) {
       const response = await turn(body);
       assert.equal(response.statusCode, 400, JSON.stringify(body).slice(0, 80));
       assert.match(String(response.headers["content-type"]), /^application\/json/);
       assert.equal(response.json().error, error);
     }
-    assert.equal((await turn({ question: "x".repeat(4_000), history: Array.from({ length: 4 }, () => ({ role: "assistant", text: long })) })).statusCode, 200);
+    assert.equal((await turn({ question: "x".repeat(4_000), history: Array.from({ length: 4 }, () => ({ role: "assistant", text: long })), connectionId: "invented-connection-1" })).statusCode, 200);
     assert.equal(fakes.assistant.turns.length, before + 1);
     const tooLarge = await app.inject({ method: "POST", url: "/api/assistant/turns", headers: { ...auth, "content-type": "application/json" }, payload: JSON.stringify({ question: "Invented?", history: [], padding: "x".repeat(3 * 1024 * 1024) }) });
     assert.equal(tooLarge.statusCode, 413);
@@ -375,5 +388,48 @@ describe("host routes: chat turns", () => {
     assert.equal(first, 'data: {"type":"text","delta":"First"}\n\n');
     await cancelled;
     assert.equal(fakes.assistant.turns.at(-1)?.signal.aborted, true);
+  });
+});
+
+describe("host routes: chat turns through the assistant service", () => {
+  // A ChatGPT account saved before connections had IDs: it has a registration and tokens, and no connectionId.
+  const saved = { version: 1, hostId: "urn:uuid:00000000-0000-4000-8000-00000000000a", clientId: "oaiapp_invented", subject: "subject-invented", label: "someone@example.test",
+    accessToken: "invented-access", refreshToken: "invented-refresh", expiresAt: Date.now() + 3_600_000, scopes: ["openid", "chatgpt.tokens.use.direct"],
+    models: [{ id: "invented-model-a", label: "Model A" }], model: "invented-model-a" };
+  const message = { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Invented answer.", annotations: [] }] };
+  const stream = [{ type: "response.output_text.delta", item_id: "msg_1", output_index: 0, content_index: 0, delta: "Invented answer." },
+    { type: "response.completed", response: { id: "resp_1", status: "completed", output: [message] } }].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+
+  it("gives an account saved without a connection ID one, and needs it for any question with history", async () => {
+    const { createAssistantService, CHATGPT_SECRET } = await import("@saldo/assistant/service");
+    const { memorySecretStore } = await import("@saldo/core/secrets");
+    const secrets = memorySecretStore({ [CHATGPT_SECRET]: JSON.stringify(saved) });
+    let sent = 0;
+    const fetchImpl = (async (url: string | URL | Request) => {
+      if (!String(url).endsWith("/v1/responses")) throw new Error(`unexpected request to ${String(url)}`);
+      sent++;
+      return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+    const assistant = createAssistantService({ secrets, capabilities: [], context: () => { throw new Error("no ledger here"); }, openExternal: async () => undefined, fetchImpl });
+    const db = openEngineDatabase(":memory:");
+    const app = await createApp({ db, frontend: false, host: fakeHost({ assistant }).host });
+    try {
+      const account = (await request(app, "GET", "/api/assistant")).json();
+      assert.equal(account.connected, true);
+      assert.match(account.connectionId, /^[0-9a-f-]{36}$/);
+      assert.equal(JSON.parse((await secrets.get(CHATGPT_SECRET)) ?? "{}").connectionId, account.connectionId, "kept, so it survives a restart");
+      const history = [{ role: "user", text: "Earlier?" }, { role: "assistant", text: "Earlier answer." }];
+      const refused = await request(app, "POST", "/api/assistant/turns", { history, question: "And now?" });
+      assert.deepEqual([refused.statusCode, refused.json()], [400, { error: "This conversation cannot continue. Start a new chat.", code: "VALIDATION_ERROR" }]);
+      assert.equal(sent, 0);
+      for (const body of [{ history: [], question: "First?" }, { history, question: "And now?", connectionId: account.connectionId }]) {
+        const response = await request(app, "POST", "/api/assistant/turns", body);
+        assert.deepEqual(readEvents(response.body).events, [{ type: "text", delta: "Invented answer." }, { type: "done" }], JSON.stringify(body));
+      }
+      assert.equal(sent, 2);
+      const other = await request(app, "POST", "/api/assistant/turns", { history, question: "And now?", connectionId: "invented-other-connection" });
+      assert.deepEqual(readEvents(other.body).events, [{ type: "error", code: "not_connected", message: "The ChatGPT account changed. Start a new chat." }]);
+      assert.equal(sent, 2);
+    } finally { await app.close(); db.close(); }
   });
 });

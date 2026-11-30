@@ -62,6 +62,8 @@ export interface ChatGptSession {
   accessToken(options?: { rejected?: string; connectionId?: string }): Promise<string>;
   /** The selected model's ID; loads the list once when none is selected yet. */
   model(): Promise<string>;
+  /** The signed-in account's AssistantAccount.connectionId; `not_connected` when none can answer questions. */
+  connectionId(): Promise<string>;
 }
 
 const SIGN_IN_TIMEOUT = 5 * 60_000;
@@ -124,10 +126,16 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed && typeof parsed.hostId === "string") stored = parsed;
     } catch { stored = null; }
-    // A registration saved without one gets it here; it is saved with the next change.
-    if (stored?.clientId && typeof stored.connectionId !== "string") stored.connectionId = randomUUID();
+    // An account saved before connections had IDs, or saved without one for any reason, gets one here and keeps it:
+    // whatever holds a registration or a token has an ID, so a connected account can always be told from another.
+    const named = !!stored && (!!stored.clientId || !!stored.accessToken || !!stored.refreshToken) && !(typeof stored.connectionId === "string" && stored.connectionId);
+    if (named && stored) stored.connectionId = randomUUID();
     if (message === MESSAGES.unreadable) message = null;
-    return data ??= stored ?? { version: 1, hostId: `urn:uuid:${randomUUID()}` };
+    if (data) return data;
+    data = stored ?? { version: 1, hostId: `urn:uuid:${randomUUID()}` };
+    // Saved now, so the ID survives a restart; a failed write only means a new ID, and a conversation open across it ends.
+    if (named) save().catch(() => undefined);
+    return data;
   }
   /** An action that answers with the account: when the store cannot be read it says so, and does nothing. */
   const readable = <A extends unknown[]>(action: (...args: A) => Promise<AssistantAccount>) => async (...args: A): Promise<AssistantAccount> => {
@@ -139,7 +147,8 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
   };
   const save = () => { const value = JSON.stringify(data); return writes = writes.catch(() => undefined).then(() => options.secrets.set(options.secretName, value)); };
 
-  const hasPlan = (account: StoredAccount) => !!account.accessToken && !!account.scopes?.includes(PLAN_SCOPE);
+  // A connection without its ID could not be told from another, so it never counts as one (load gives every account one).
+  const hasPlan = (account: StoredAccount) => !!account.accessToken && !!account.scopes?.includes(PLAN_SCOPE) && !!account.connectionId;
   const snapshot = (): AssistantAccount => {
     const account = data, connected = !!account && hasPlan(account);
     // A registration stays bound to its ChatGPT account after plan use was refused or the sign-in ended; Disconnect
@@ -376,6 +385,11 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
       if (!account.model && !modelsLoaded) await loadModels();
       if (!account.model) throw new AssistantError("rejected", "No ChatGPT model is available for this account.");
       return account.model;
+    },
+    async connectionId() {
+      const account = await load();
+      if (!hasPlan(account)) throw new AssistantError("not_connected");
+      return account.connectionId as string;
     },
   };
 }

@@ -27,8 +27,10 @@ export interface AssistantService {
   cancelConnect(): Promise<AssistantAccount>;
   disconnect(): Promise<AssistantAccount>;
   selectModel(id: string): Promise<AssistantAccount>;
-  /** One user turn. History is resent by the caller; nothing is stored upstream. With `connectionId` (the account's
-   * AssistantAccount.connectionId when the conversation began) the turn runs only under that account: if another one
-   * is signed in, at the start or whenever a token is fetched, it ends with `not_connected` before sending anything more. */
+  /** One user turn. History is resent by the caller; nothing is stored upstream. `connectionId` is the account's
+   * AssistantAccount.connectionId when the conversation began, and is required with any history (a turn with history
+   * and none is refused). The turn runs only under that account, or, for a first question sent without one, under the
+   * account signed in when it starts: if another one is signed in, at the start or whenever a token is fetched, it ends
+   * with `not_connected` before sending anything more. */
   turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string }): AsyncIterable<TurnEvent>;
 }

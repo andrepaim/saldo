@@ -12,7 +12,8 @@ const MAX_CONNECTION_ID = 200;
 const turnInput = z.object({
   question: z.string().trim().min(1).max(MAX_QUESTION),
   history: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(MAX_HISTORY_TEXT) })).default([]),
-  // The account the conversation began under, so a turn is never answered under another.
+  // The account the conversation began under, so a turn is never answered under another. Only a first question may
+  // leave it out; the assistant then pins the turn to the account signed in when it starts.
   connectionId: z.string().min(1).max(MAX_CONNECTION_ID).optional(),
 });
 const ENDED_EARLY: TurnEvent = { type: "error", code: "internal", message: "The answer stopped before it was finished. Try again." };
@@ -24,6 +25,7 @@ function parseTurn(body: unknown) {
   if (input.history.length > MAX_HISTORY_MESSAGES || input.history.reduce((total, message) => total + message.text.length, 0) > MAX_HISTORY_TEXT) {
     throw validationError("This conversation is too long to continue. Start a new one.");
   }
+  if (input.history.length && input.connectionId === undefined) throw validationError("This conversation cannot continue. Start a new chat.");
   return input;
 }
 

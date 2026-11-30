@@ -42,7 +42,9 @@ describe("turn loop", () => {
     const assistant = createAssistantService({ secrets: options.secrets ?? connectedStore(at), capabilities, context: ledger.context(false), openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at });
     return { assistant, network };
   }
-  const ask = (assistant: ReturnType<typeof service>["assistant"], question: string, history: ChatMessage[] = [], signal = new AbortController().signal) => collect(assistant.turn({ history, question, signal }));
+  // A question with history continues a conversation, so it names the account the conversation began under.
+  const ask = async (assistant: ReturnType<typeof service>["assistant"], question: string, history: ChatMessage[] = [], signal = new AbortController().signal) =>
+    collect(assistant.turn({ history, question, signal, ...(history.length ? { connectionId: (await assistant.account()).connectionId as string } : {}) }));
 
   it("streams a text-only answer and sends one request with the instructions, tools and history", async () => {
     const { assistant, network } = service([answer("Hello", ", there.")]);
@@ -247,24 +249,74 @@ describe("turn loop", () => {
 
   it("runs a turn given a connection only under that account, and checks it before sending anything", async () => {
     const changed = { type: "error", code: "not_connected", message: "The ChatGPT account changed. Start a new chat." };
-    const bound = (connectionId: string | undefined, secrets: SecretStore) => {
+    const bound = (connectionId: string | undefined, secrets: SecretStore, history: ChatMessage[] = [{ role: "user", text: "Earlier" }]) => {
       const run = service([toolRequest(callItem("overview", august)), answer("Done.")], { secrets });
-      return { ...run, events: collect(run.assistant.turn({ history: [{ role: "user", text: "Earlier" }], question: "How was August?", signal: new AbortController().signal, ...(connectionId === undefined ? {} : { connectionId }) })) };
+      return { ...run, events: collect(run.assistant.turn({ history, question: "How was August?", signal: new AbortController().signal, ...(connectionId === undefined ? {} : { connectionId }) })) };
     };
     // Another account is signed in: nothing is sent, not even the question.
     let run = bound("connection-a", connectedStore(at, { connectionId: "connection-b" }));
     assert.deepEqual(await run.events, [changed]);
     assert.equal(run.network.requests.length, 0);
-    // No account at all says so the usual way.
-    run = bound("connection-a", connectedStore(at, { connectionId: "connection-a", accessToken: undefined, refreshToken: undefined }));
-    assert.deepEqual(await run.events, [{ type: "error", code: "not_connected", message: "Connect your ChatGPT account to ask questions." }]);
-    assert.equal(run.network.requests.length, 0);
-    // The same account runs every round; without a connection the turn runs as it always has.
+    // No account at all says so the usual way, with a connection or without one.
     for (const connectionId of ["connection-a", undefined]) {
-      run = bound(connectionId, connectedStore(at, { connectionId: "connection-a" }));
+      run = bound(connectionId, connectedStore(at, { connectionId: "connection-a", accessToken: undefined, refreshToken: undefined }), []);
+      assert.deepEqual(await run.events, [{ type: "error", code: "not_connected", message: "Connect your ChatGPT account to ask questions." }], String(connectionId));
+      assert.equal(run.network.requests.length, 0);
+    }
+    // The same account runs every round; so does a first question, which names no connection.
+    for (const [connectionId, history] of [["connection-a", [{ role: "user", text: "Earlier" }]], [undefined, []]] as const) {
+      run = bound(connectionId, connectedStore(at, { connectionId: "connection-a" }), [...history]);
       assert.deepEqual(terminal(await run.events), [{ type: "done" }], String(connectionId));
       assert.equal(run.network.responses().length, 2);
     }
+  });
+
+  it("refuses a question with history that names no connection, sending nothing", async () => {
+    for (const history of [[{ role: "user", text: "Earlier" }], [{ role: "assistant", text: "Earlier answer" }, { role: "user", text: "Earlier" }]] as ChatMessage[][]) {
+      const run = service([answer("Never sent.")], { secrets: connectedStore(at, { connectionId: "connection-a" }) });
+      assert.deepEqual(await collect(run.assistant.turn({ history, question: "And September?", signal: new AbortController().signal })),
+        [{ type: "error", code: "rejected", message: "This conversation cannot continue. Start a new chat." }]);
+      assert.equal(run.network.requests.length, 0);
+    }
+  });
+
+  it("pins a first question to the account signed in when it starts, one saved without a connection ID included", async () => {
+    // The stored account has no connectionId, as one saved before they existed; its token is nearly due for a refresh.
+    let clock = at.valueOf(), responses = 0, refreshes = 0, dropped = false;
+    const secrets = connectedStore(at, { expiresAt: at.valueOf() + 10 * 60_000 });
+    assert.equal(JSON.parse((await secrets.get("chatgpt")) ?? "{}").connectionId, undefined);
+    const script = [toolRequest(callItem("later", {})), answer("Done.")];
+    const network = recordingFetch((request) => {
+      if (request.url === RESPONSES) return sseResponse(script[responses++] as unknown[]);
+      if (request.url === TOKEN) { refreshes++; return dropped ? Response.json({ error: "invalid_client" }, { status: 401 }) : Response.json({ access_token: "access-two", refresh_token: "refresh-two", token_type: "Bearer", expires_in: 3600 }); }
+      throw new Error(`unexpected request to ${request.url}`);
+    });
+    // A tool during which time passes, so the next request needs a fresh token.
+    const later = defineCapability({ name: "later", title: "Later", description: "Takes a while.", access: "read", input: z.object({}), handler: () => { clock += 2 * 3_600_000; return { ok: true }; } });
+    const assistant = createAssistantService({ secrets, capabilities: [later], context: ledger.context(false), openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => new Date(clock) });
+    const first = (await assistant.account()).connectionId as string;
+    assert.match(first, /^[0-9a-f-]{36}$/);
+    assert.equal(JSON.parse((await secrets.get("chatgpt")) ?? "{}").connectionId, first, "the ID is saved, so a restart keeps it");
+    // The same account all through: both rounds go out, the second with the refreshed token.
+    const turnOf = (history: ChatMessage[], connectionId?: string) => collect(assistant.turn({ history, question: "How was August?", signal: new AbortController().signal, ...(connectionId ? { connectionId } : {}) }));
+    assert.deepEqual(terminal(await turnOf([])), [{ type: "done" }]);
+    assert.deepEqual(network.requests.filter((request) => request.url === RESPONSES).map((request) => request.headers.get("authorization")), ["Bearer access-one", "Bearer access-two"]);
+    assert.equal((await assistant.account()).connectionId, first, "a refresh keeps the connection");
+    // A follow-up names it and runs.
+    responses = 0;
+    script.splice(0, 2, answer("Again."));
+    assert.deepEqual(terminal(await turnOf([{ role: "user", text: "How was August?" }, { role: "assistant", text: "Done." }], first)), [{ type: "done" }]);
+    // While a first question's tool runs, the registration stops being accepted: the connection the turn was pinned to
+    // is gone, so it ends as an account change and nothing more is sent, the tool's result included.
+    responses = 0;
+    script.splice(0, script.length, toolRequest(callItem("later", {})), answer("Never sent."));
+    dropped = true;
+    const before = refreshes;
+    const events = await turnOf([]);
+    assert.deepEqual(terminal(events), [{ type: "error", code: "not_connected", message: "The ChatGPT account changed. Start a new chat." }]);
+    assert.equal(responses, 1);
+    assert.equal(refreshes, before + 1);
+    assert.equal((await assistant.account()).connectionId, null);
   });
 
   it("caps the history it resends and refuses an empty question", async () => {

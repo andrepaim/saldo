@@ -2,7 +2,7 @@ import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
 import type { SecretStore } from "@saldo/core/secrets";
 import { createResponsesClient } from "./chatgpt/client.js";
 import { createChatGptSession } from "./chatgpt/session.js";
-import { ACCOUNT_CHANGED, AssistantError, errorEvent } from "./errors.js";
+import { ACCOUNT_CHANGED, AssistantError, CONVERSATION_UNBOUND, errorEvent } from "./errors.js";
 import { buildInstructions } from "./instructions.js";
 import { createToolBridge, ledgerCurrency } from "./tools.js";
 import { runTurn } from "./turn.js";
@@ -39,19 +39,19 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
     if (active) { yield { type: "error", code: "rejected", message: "Another answer is still in progress. Wait for it to finish or stop it first." }; return; }
     const controller = active = new AbortController(), signal = AbortSignal.any([input.signal, controller.signal]);
     try {
-      let model: string, instructions: string;
-      const { connectionId } = input;
+      let model: string, instructions: string, connectionId: string;
+      const history = Array.isArray(input.history) ? input.history : [];
       try {
-        if (connectionId !== undefined) {
-          const account = await session.account();
-          // The conversation belongs to the account it was started with; nothing of it may go out under another.
-          if (!account.connected) throw new AssistantError("not_connected");
-          if (account.connectionId !== connectionId) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
-        }
+        // A conversation belongs to the account it began under, which its later questions name. A first question names
+        // none and is pinned here to the account signed in now. Either way every token of the turn is that account's:
+        // another account signed in at the start, or by any later token fetch, ends the turn before anything more is sent.
+        if (input.connectionId === undefined && history.length) throw new AssistantError("rejected", CONVERSATION_UNBOUND);
+        connectionId = await session.connectionId();
+        if (input.connectionId !== undefined && connectionId !== input.connectionId) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
         model = await session.model();
         instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context) });
       } catch (error) { yield errorEvent(error, signal); return; }
-      yield* runTurn({ provider, tools, model, instructions, history: Array.isArray(input.history) ? input.history : [], question: String(input.question ?? ""), signal, ...(connectionId === undefined ? {} : { connectionId }) });
+      yield* runTurn({ provider, tools, model, instructions, history, question: String(input.question ?? ""), signal, connectionId });
     } finally {
       if (active === controller) active = null;
     }
