@@ -188,7 +188,7 @@ Read-only mode limits writes, not reads; use redaction for that
 ## Try it with invented data
 
 The demo ledger is an invented household with three institutions and six
-months of activity, May to mid-November 2026. It needs Node.js 22.12 or newer on
+months of activity, May to mid-November 2026. It needs Node.js 22.14 or newer on
 Linux, macOS or WSL, and no bank or Pluggy account.
 
 ```bash
@@ -352,7 +352,7 @@ npm run dev:pii-scan      # generic personal-data patterns in tracked files
 
 The tests and the personal-data scan also need Python 3. The test suite and
 `npm run dev` run on the current Node 22 and 24 releases; CI also builds Saldo
-on Node 22.12.0 and smoke-tests the built CLI and server there
+on Node 22.14.0 and smoke-tests the built CLI and server there
 (`npm run smoke:built`). Point `SALDO_HOME` at a scratch directory while
 developing, so nothing reads your real ledger.
 
