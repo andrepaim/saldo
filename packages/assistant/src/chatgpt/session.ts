@@ -81,6 +81,7 @@ const MESSAGES = {
   noModel: "That model is not available for this account.",
   disconnected: "Disconnected from ChatGPT.",
   disconnectedLocally: "Disconnected on this computer. To remove Saldo's access completely, open ChatGPT settings.",
+  unreadable: "Saldo could not read its ChatGPT sign-in on this computer. Try again in a moment.",
 } as const;
 
 const page = (body: string) => `<!doctype html><meta charset="utf-8"><title>Saldo</title><p style="font:16px system-ui;margin:3rem">${body}</p>`;
@@ -107,16 +108,28 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
   let generation = 0;
   let writes: Promise<void> = Promise.resolve();
 
+  /** The stored account, or a new one only when the store answered that it holds none (or nothing usable). A store
+   * that fails to answer is a failure: a new account would later be saved over the registration and refresh token. */
   async function load(): Promise<StoredAccount> {
     if (data) return data;
+    let raw: string | null;
+    try { raw = await options.secrets.get(options.secretName); } catch { throw new AssistantError("unavailable", MESSAGES.unreadable); }
     let stored: StoredAccount | null = null;
     try {
-      const raw = await options.secrets.get(options.secretName);
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed && typeof parsed.hostId === "string") stored = parsed;
     } catch { stored = null; }
+    if (message === MESSAGES.unreadable) message = null;
     return data ??= stored ?? { version: 1, hostId: `urn:uuid:${randomUUID()}` };
   }
+  /** An action that answers with the account: when the store cannot be read it says so, and does nothing. */
+  const readable = <A extends unknown[]>(action: (...args: A) => Promise<AssistantAccount>) => async (...args: A): Promise<AssistantAccount> => {
+    try { return await action(...args); } catch (error) {
+      if (!(error instanceof AssistantError) || error.message !== MESSAGES.unreadable) throw error;
+      message = MESSAGES.unreadable;
+      return snapshot();
+    }
+  };
   const save = () => { const value = JSON.stringify(data); return writes = writes.catch(() => undefined).then(() => options.secrets.set(options.secretName, value)); };
 
   const hasPlan = (account: StoredAccount) => !!account.accessToken && !!account.scopes?.includes(PLAN_SCOPE);
@@ -307,18 +320,18 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
   }
 
   return {
-    account: async () => { await load(); return snapshot(); },
-    connect,
+    account: readable(async () => { await load(); return snapshot(); }),
+    connect: readable(connect),
     cancelConnect: async () => { stop(pending, null); return snapshot(); },
-    disconnect,
-    async selectModel(id) {
+    disconnect: readable(disconnect),
+    selectModel: readable(async (id: string) => {
       const account = await load();
       if (!hasPlan(account) || !account.models?.some((model) => model.id === id)) { message = MESSAGES.noModel; return snapshot(); }
       account.model = id;
       message = null;
       await save();
       return snapshot();
-    },
+    }),
     async refreshModels() { await loadModels(); return snapshot(); },
     accessToken,
     async model() {

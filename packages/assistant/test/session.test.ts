@@ -232,6 +232,33 @@ describe("ChatGPT session: tokens", () => {
   });
 });
 
+describe("ChatGPT session: storage", () => {
+  it("treats a failed read of the store as a failure, never as no account, and leaves the stored record alone", async () => {
+    const inner = connectedStore(at), original = await inner.get("chatgpt");
+    let failing = true, writes = 0, opened = 0;
+    const secrets: SecretStore = { ...inner, get: async (name) => { if (failing) throw new Error("vault busy"); return inner.get(name); },
+      set: async (name, value) => { writes++; await inner.set(name, value); } };
+    const network = recordingFetch(() => { throw new Error("no request expected"); });
+    const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => { opened++; } });
+    const unreadable = "Saldo could not read its ChatGPT sign-in on this computer. Try again in a moment.";
+    assert.deepEqual(await session.account(), { connected: false, busy: false, label: null, models: [], model: null, message: unreadable });
+    assert.equal((await session.connect()).message, unreadable);
+    assert.equal((await session.disconnect()).message, unreadable);
+    assert.equal((await session.selectModel("model-b")).message, unreadable);
+    await assert.rejects(session.accessToken(), (error: unknown) => error instanceof AssistantError && error.code === "unavailable" && error.message === unreadable);
+    assert.deepEqual([writes, opened, network.requests.length, await inner.get("chatgpt")], [0, 0, 0, original]);
+
+    failing = false;
+    const account = await session.account();
+    assert.deepEqual([account.connected, account.label, account.message], [true, "someone@example.test", null]);
+    await session.connect();
+    assert.equal(opened, 1);
+    await session.cancelConnect();
+    const saved = await stored(inner);
+    assert.deepEqual([saved.hostId, saved.clientId, saved.refreshToken], [connectedAccount(at).hostId, "oaiapp_invented", "refresh-one"]);
+  });
+});
+
 describe("ChatGPT session: disconnect", () => {
   it("revokes the refresh token at the discovered endpoint, then forgets everything but the host ID", async () => {
     const secrets = connectedStore(at);
