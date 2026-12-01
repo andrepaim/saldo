@@ -99,6 +99,9 @@ function* internalPins(entry, names) {
   }
 }
 
+/** A file's path from the root with forward slashes, as git and the lockfile write it, on Windows too. */
+const fromRoot = (root, file) => path.relative(root, file).split(path.sep).join("/");
+
 /** The notes file of a version, relative to the repository root. */
 const notesPath = (version) => `docs/releases/${version}.md`;
 
@@ -118,7 +121,7 @@ export function setVersion(root, version) {
     manifest.version = version;
     for (const { field, name } of internalPins(manifest, names)) manifest[field][name] = version;
     writeJson(file, manifest);
-    written.push(path.relative(root, file));
+    written.push(fromRoot(root, file));
   }
   const lockFile = path.join(root, "package-lock.json");
   const lock = readJson(lockFile);
@@ -147,7 +150,7 @@ export function checkRelease(root, { tag } = {}) {
   const problems = [];
   try { parseVersion(version); } catch (error) { problems.push(`package.json: ${error.message}`); }
   for (const { file, manifest } of [top, ...workspaces]) {
-    const where = path.relative(root, file);
+    const where = fromRoot(root, file);
     if (manifest.version !== version) problems.push(`${where}: version ${manifest.version}, expected ${version}`);
     for (const { field, name, range } of internalPins(manifest, names)) if (range !== version) problems.push(`${where}: ${field}.${name} is "${range}", expected "${version}"`);
   }
