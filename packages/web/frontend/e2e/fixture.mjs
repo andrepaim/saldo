@@ -80,6 +80,9 @@ export function seed(db) {
   add({ id: "rent-2", account: "bank", date: daysAgo(50), description: "Monthly Rent", amount: -3200, category: "Accomodation", type: "DEBIT" });
   add({ id: "bakery", account: "bank", date: daysAgo(9), description: "Sunrise Bakery", amount: -45.9, category: "Food and drinks", type: "DEBIT" });
   add({ id: "transit", account: "bank", date: daysAgo(12), description: "Metro Transit", amount: -12.5, category: "Transport", type: "DEBIT" });
+  // Dated today, so the current month has everyday spending of its own even on its first day: the specs that open
+  // Flexible spending need a row there, and the only other one dated today is assigned to a project along the way.
+  add({ id: "lunch-today", account: "bank", date: daysAgo(0), description: "Garden Lunch Counter", amount: -27.3, category: "Food and drinks", type: "DEBIT" });
   for (const [index, day] of [15, 45, 75].entries()) {
     add({ id: `subscription-${index}`, account: "bank", date: daysAgo(day), description: "Cloud Backup", amount: -29.9, category: "Subscriptions", type: "DEBIT" });
   }
