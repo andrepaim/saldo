@@ -23,15 +23,18 @@ your Windows account only, in `%LOCALAPPDATA%\Programs\Saldo`, adds a **Saldo**
 shortcut to the Start menu (none on the desktop) and starts Saldo when it
 finishes. The file is named `Saldo-Setup-<version>-x64.exe`.
 
-Nothing is published as a release. The project's CI builds the installer for
-every pull request and for manual runs, and offers it as a build artifact
-named `saldo-windows-installer`, kept for seven days. The installer is not
-code-signed, so Windows does not know who made it.
+When a version is released, its installer is published on the repository's
+Releases page, with a `SHA256SUMS.txt` to check the download against and
+notes on what is new ([releasing.md](releasing.md)). The project's CI also
+builds the installer for every pull request and for manual runs, and offers it
+as a build artifact named `saldo-windows-installer`, kept for seven days. The
+installer is not code-signed, so Windows does not know who made it.
 
 Windows is likely to show a warning the first time you run it, such as a blue
 window saying that Windows protected your PC. The wording differs between
 Windows versions. To continue, click **More info**, then **Run anyway**. Run
-only an installer you got from the person or the CI run you trust.
+only an installer you got from the Releases page, or from a person or a CI run
+you trust.
 
 After installing, Saldo opens its window. It also puts an icon in the system
 tray, the row of small icons by the clock.
@@ -707,13 +710,13 @@ under the user's `Run` key, except during an update, so an update keeps it). It
 leaves the ledger in `.saldo` and the settings and secrets in `AppData\Roaming\Saldo`
 (`deleteAppDataOnUninstall` is off).
 
-CI builds the installer on a Windows runner for every pull request and for
-manual runs, not for pushes to `main`, runs `smoke:packaged` on it and offers
-the file as the `saldo-windows-installer` artifact (kept for seven days).
-Nothing is published as a release. The same job runs each suite of `npm test`
-as a step of its own; a failing suite fails the job, except core's and the
-root's, which still have a test that fails on Windows and are reported in the
-job's summary and annotations instead.
+CI builds the installer on a Windows runner for every pull request, for
+manual runs and for releases, not for pushes to `main`, runs `smoke:packaged`
+on it and offers the file as the `saldo-windows-installer` artifact (kept for
+seven days). A release run publishes that same file on the Releases page
+([releasing.md](releasing.md)). The same job runs each suite of `npm test` as
+a step of its own, and a failing suite fails the job; the job's summary has the
+counts per suite and the failing tests.
 
 The same job then runs `packages/desktop/scripts/installer-check.ps1
 -DisposableMachine`, which uses the installer as a user would, on the runner's

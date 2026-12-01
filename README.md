@@ -44,10 +44,12 @@ there), the app keeps the ledger current in the background from a tray icon,
 and a chat answers questions about your money on your own ChatGPT plan. The
 chat can only read. The app is in the same repository and uses the same
 ledger. Its per-user installer, which installs into
-`%LOCALAPPDATA%\Programs\Saldo`, is built by CI on pull requests and manual
-runs, installed, self-tested and uninstalled there, offered as a build
-artifact, and is not code-signed. [docs/desktop.md](docs/desktop.md) covers
-installing and using it, and building it.
+`%LOCALAPPDATA%\Programs\Saldo`, is built by CI on pull requests, manual runs
+and releases, installed, self-tested and uninstalled there, and is not
+code-signed. When a version is released, its installer is published on the
+repository's Releases page; each pull request's CI run also offers its build
+as an artifact. [docs/desktop.md](docs/desktop.md) covers installing and
+using it, and building it.
 
 ## What your agent can do
 
@@ -392,6 +394,7 @@ own and exits with an error; merge the two by hand in that case.
 | [scripts/demo/README.md](scripts/demo/README.md) | The demo ledger, its four scenes and the video |
 | [docs/dashboard.md](docs/dashboard.md) | Dashboard pages and the local HTTP API |
 | [docs/desktop.md](docs/desktop.md) | The Windows app: installing, setup, tray, sync, chat, data; and how it is built |
+| [docs/releasing.md](docs/releasing.md) | Publishing a release of the Windows app: version, notes, tag, the release workflow |
 | [docs/architecture.md](docs/architecture.md) | Packages, binaries, import boundaries, data model, migrations |
 | [ai-classification.md](packages/engine/docs/ai-classification.md) | Classification and Review design |
 
