@@ -30,6 +30,8 @@
     "typecheck": "tsc -b && npm run typecheck:frontend --workspace @saldo/web",
     "lint": "biome lint .",
     "check:boundaries": "node scripts/dev/check-boundaries.mjs --database-tables",
+    "release:set": "node scripts/dev/release.mjs set",
+    "release:check": "node scripts/dev/release.mjs check",
     "smoke:built": "node scripts/dev/smoke-built.mjs",
     "desktop:start": "npm run build && npm start --workspace @saldo/desktop",
     "desktop:smoke": "npm run build && npm run smoke --workspace @saldo/desktop",

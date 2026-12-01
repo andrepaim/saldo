@@ -103,7 +103,8 @@ export function createCoreProgram(): SaldoCli {
   const program = new Command()
     .name("saldo")
     .description("Local personal-finance dashboard and agent-friendly CLI")
-    .version("0.1.0")
+    // The package's own version, which scripts/dev/release.mjs sets for every release.
+    .version((JSON.parse(readFileSync(resolve(config.packageDir, "package.json"), "utf8")) as { version: string }).version)
     .exitOverride()
     .configureOutput({ writeErr: () => {} })
     .option("--json", "emit machine-readable JSON")
