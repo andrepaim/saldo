@@ -5,10 +5,21 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # release.yml runs this whole workflow as its validation, on the tagged
+  # commit, and publishes the installer the Windows job uploads.
+  workflow_call:
+    inputs:
+      release:
+        description: Build the Windows installer whatever the event, for a release
+        type: boolean
+        default: false
 
-# A superseded run on the same branch has nothing left to prove.
+# A superseded run on the same branch has nothing left to prove. A copy called
+# by release.yml sees the caller's event and ref, so it takes a group of its
+# own: on a pull request that touches the release files, this workflow's own
+# run and the release dry run's copy would otherwise cancel each other.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ inputs.release && 'ci-release' || 'ci' }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -80,6 +91,13 @@ jobs:
       - name: Unused code (knip)
         if: matrix.leg == 'full'
         run: npm run knip
+
+      # One version in every package.json, internal pin and the lockfile, and
+      # release notes for it (scripts/dev/release.mjs, docs/releasing.md), so
+      # main can be tagged for a release at any commit.
+      - name: Release metadata
+        if: matrix.leg == 'full'
+        run: npm run release:check
 
       # The node:test suites of every package and of the root, then the engine's
       # Python research tests. pretest rebuilds the packages (tsc -b) first.
@@ -167,13 +185,14 @@ jobs:
         run: npm run desktop:smoke
 
   # The Windows app: install, build, the unit tests, the installer, and the
-  # packaged app's self-test. Pull requests and manual runs only: every change
-  # reaches main through a pull request whose head this job already built, and
-  # Windows minutes count double on a private repository, so running it again
-  # on the push to main would double the cost for little new.
+  # packaged app's self-test. Pull requests, manual runs and releases only:
+  # every change reaches main through a pull request whose head this job
+  # already built, and Windows minutes count double on a private repository,
+  # so running it again on the push to main would double the cost for little
+  # new. A release is a push too (of its tag), and needs the installer.
   windows:
     name: windows (Node 22, installer)
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' || inputs.release
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
