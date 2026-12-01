@@ -229,8 +229,9 @@ on Windows, use WSL for the command line, or the [desktop app](docs/desktop.md),
 which needs none of this. The code itself no longer stops at Windows: the
 credential file and `saldo sync --full` skip the POSIX owner and mode checks
 there, and CI builds Saldo on Windows and smoke-tests the built command line
-and server. Its unit tests run there too but do not block the build yet, so
-treat native Windows for the command line as untested.
+and server. Its unit tests run and must pass there too, but nobody uses the
+command line on native Windows day to day, so treat it as less proven there
+than on Linux.
 
 ### 1. Install
 
