@@ -33,9 +33,10 @@ test.describe("desktop settings", () => {
 
     // The box settles on what the system reports, even when that is not what was asked.
     mock.on["PUT /api/settings/start-at-login"] = () => ({ json: { startAtLogin: true } });
-    await startAtLogin.uncheck();
+    // A click, not uncheck(): the box ends up checked again, and uncheck() fails unless it catches it unchecked in between.
+    await startAtLogin.click();
+    await expect.poll(() => mock.sent("PUT", "/api/settings/start-at-login").map((item) => item.body)).toEqual([{ on: true }, { on: false }]);
     await expect(startAtLogin).toBeChecked();
-    expect(mock.sent("PUT", "/api/settings/start-at-login").map((item) => item.body)).toEqual([{ on: true }, { on: false }]);
   });
 
   test("hides start at login when the system cannot do it, and chat when the host has no assistant", async ({ page }) => {
