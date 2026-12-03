@@ -35,7 +35,7 @@ const TOOL_SUBJECTS: Array<[RegExp, string]> = [
   [/transaction/, "your transactions"], [/categor/, "your spending by category"], [/merchant/, "the places you spend"],
   [/card/, "your credit cards"], [/pix/, "your PIX transfers"], [/audit|spending/, "your spending"],
   [/portfolio|invest/, "your investments"], [/plan/, "your monthly plan"], [/query|sql|schema/, "the numbers in your ledger"],
-  [/batch/, "your past corrections"], [/overview/, "an overview of your money"], [/status/, "how current your data is"],
+  [/batch/, "your past corrections"], [/rule/, "what Saldo remembers"], [/overview/, "an overview of your money"], [/status/, "how current your data is"],
 ];
 // Drafting a proposal is the one call that is not a lookup.
 const PROPOSING = "a proposal";
@@ -49,6 +49,19 @@ const OUTCOMES: Record<ProposalStatus, string> = { draft: "waiting for the user'
 const DECIDED = new Set<ProposalStatus>(["applied", "undone", "discarded"]);
 const UNFINISHED = "discarded because the answer did not finish";
 const CROWDED = "discarded because too many proposals were waiting for a decision";
+/** What became of a proposal's rules, for its line: what the model taught the ledger, and what undo took back. */
+function rulesText({ rules }: ProposalState, outcome: string) {
+  if (!rules.length) return "";
+  const one = rules.length === 1, listed = rules.map((rule) => rule.text).join("; ");
+  if (outcome === OUTCOMES.applied) return `. It added ${one ? "a rule that also applies" : `${rules.length} rules that also apply`} to future transactions: ${listed}`;
+  if (outcome === OUTCOMES.undone) {
+    const left = rules.filter((rule) => rule.undo === "changed").map((rule) => rule.text), removed = rules.filter((rule) => rule.undo !== "changed").map((rule) => rule.text);
+    return left.length ? `. Undo left ${left.length === 1 ? "a rule" : `${left.length} rules`} the user had changed: ${left.join("; ")}${removed.length ? `; and removed: ${removed.join("; ")}` : ""}`
+      : `. Undo removed ${one ? "its rule" : `its ${rules.length} rules`}: ${listed}`;
+  }
+  if (outcome === OUTCOMES.draft) return `. Applying it would add ${one ? "a rule" : `${rules.length} rules`} for future transactions: ${listed}`;
+  return `. ${one ? "Its rule was" : `Its ${rules.length} rules were`} not added`;
+}
 
 // What to say when the server sent no words of its own, and the step that fits each kind. Its words, when it sends them,
 // are written for the user and tell apart cases one kind covers, such as a usage check that failed and a plan out of
@@ -100,7 +113,7 @@ function answerText(entry: Assistant, decisions: Decisions, crowded: ReadonlySet
     const known = decisions.get(id);
     const outcome = crowded.has(id) && known?.status !== "applied" && known?.status !== "undone" ? CROWDED
       : entry.state === "done" ? OUTCOMES[known?.status ?? "draft"] : known?.status === "applied" || known?.status === "undone" ? OUTCOMES[known.status] : UNFINISHED;
-    return `[Proposal${known ? ` "${known.title}"` : ""}: ${outcome}]`;
+    return `[Proposal${known ? ` "${known.title}"` : ""}: ${outcome}${known ? rulesText(known, outcome) : ""}]`;
   });
   return [entry.text.trim(), ...lines].filter(Boolean).join("\n\n");
 }

@@ -802,6 +802,18 @@ h1[tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offs
 .chat-proposal-actions:empty { display: none; }
 .chat-proposal-actions button { min-height: 34px; min-width: 84px; font-size: 12px; }
 .chat-proposal .chat-error { margin-top: 0; }
+.chat-proposal-rules { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.chat-proposal-rules h4 { margin: 0; color: var(--ink); font-size: 13px; font-weight: 650; }
+.chat-proposal-rules-note { margin: 0; color: var(--ink-2); font-size: 12px; }
+.chat-proposal.applied .chat-proposal-rules-note { color: var(--good); font-weight: 600; }
+.chat-proposal-rules ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.chat-proposal-rule { display: grid; gap: 4px; }
+.chat-proposal-rule + .chat-proposal-rule { padding-top: 10px; border-top: 1px solid var(--line); }
+.chat-proposal-rule-text { margin: 0; color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
+.chat-proposal-rule-text strong { color: var(--ink); }
+.chat-proposal-rule-count { margin: 0; color: var(--muted); font-size: 12px; }
+.chat-proposal-rule-conflict { margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--crit-wash); color: var(--ink); font-size: 12px; }
+.chat-proposal-matches { max-height: 220px; }
 .chat-composer { display: flex; align-items: flex-end; gap: 9px; padding: 9px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 3px 13px var(--shadow-col); }
 .chat-composer:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .chat-composer textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 13px; line-height: 1.5; padding: 6px 8px; max-height: 180px; }
