@@ -205,10 +205,10 @@ describe("flows read a transaction with no currency of its own in its account's 
   let db: Database.Database;
   before(() => {
     db = openDatabase(":memory:");
-    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-09T00:00:00Z')").run();
-    db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('usd', 'item', 'BANK', 'CHECKING_ACCOUNT', 'Checking', 0, 'USD', '{}', '2026-08-09T00:00:00Z')`).run();
+    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2025-01-15T00:00:00Z')").run();
+    db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('usd', 'item', 'BANK', 'CHECKING_ACCOUNT', 'Checking', 0, 'USD', '{}', '2025-01-15T00:00:00Z')`).run();
     const insert = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, status, raw_json, synced_at)
-      VALUES (?, 'usd', ?, 'Power Utility', -150, ?, 'Utilities', 'DEBIT', 'POSTED', '{}', '2026-08-09T00:00:00Z')`);
+      VALUES (?, 'usd', ?, 'Power Utility', -150, ?, 'Utilities', 'DEBIT', 'POSTED', '{}', '2025-01-15T00:00:00Z')`);
     insert.run("missing", "2026-05-18", null);
     insert.run("blank", "2026-07-06", "");
   });
@@ -284,12 +284,12 @@ describe("flows read a blank account currency as missing", () => {
   let db: Database.Database;
   before(() => {
     db = openDatabase(":memory:");
-    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-09T00:00:00Z')").run();
-    const account = db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES (?, 'item', ?, ?, ?, 0, ?, '{}', '2026-08-09T00:00:00Z')`);
+    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2025-01-15T00:00:00Z')").run();
+    const account = db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES (?, 'item', ?, ?, ?, 0, ?, '{}', '2025-01-15T00:00:00Z')`);
     account.run("blank-bank", "BANK", "CHECKING_ACCOUNT", "Checking", "");
     account.run("blank-card", "CREDIT", "CREDIT_CARD", "Card A", "");
     const insert = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, status, raw_json, synced_at)
-      VALUES (?, ?, '2026-07-06', 'Power Utility', ?, ?, 'Utilities', 'DEBIT', 'POSTED', '{}', '2026-08-09T00:00:00Z')`);
+      VALUES (?, ?, '2026-07-06', 'Power Utility', ?, ?, 'Utilities', 'DEBIT', 'POSTED', '{}', '2025-01-15T00:00:00Z')`);
     insert.run("blank-both", "blank-bank", -150, "");
     insert.run("missing-both", "blank-bank", -25, null);
     insert.run("blank-on-card", "blank-card", 60, "");
