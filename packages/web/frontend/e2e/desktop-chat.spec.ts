@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { connectedAccount, type HostMock, MODELS, mockDesktopHost, signedOut, sse, streamingTurns, type Account } from "./desktop-host";
-import { seeded } from "./fixture.mjs";
+import { controlUrl } from "./control.mjs";
+import { daysAgo, seeded } from "./fixture.mjs";
 
 const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "5"));
 const ask = async (page: Page, question: string) => {
@@ -611,6 +612,99 @@ test.describe("desktop chat", () => {
       await expect(answer.nth(2)).toHaveText("Noted.");
       expect(lastHistory(mock)[1].text)
         .toBe(`I put it under Restaurants for you.\n\n[Proposal "${title}": applied, then undone by the user]`);
+    });
+
+    test("a proposal that remembers a payee shows the rule, Apply adds it so a later transaction takes the category, and Undo removes it", async ({ page }) => {
+      await acceptNotice(page);
+      const description = `PIX to ${seeded.payee}`, rulesTitle = "Invented: remember the cleaner";
+      // Drafted by the chat's own drafting tool, as the model would call it.
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle, createCategories: ["Invented Cleaning"],
+        changes: [{ transactionId: "pix-out-1", category: "Invented Cleaning" }], rules: [{ description, category: "Invented Cleaning" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string;
+      const later = { id: "e2e-rule-later", account: "bank", date: daysAgo(7), description, amount: -250, category: "Transfers", type: "DEBIT", rail: "PIX" };
+      let reply = proposing(id, "Here it is. The rule will also apply to future payments.");
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      try {
+        await page.goto("/#chat");
+        await ask(page, `${seeded.payee} is my cleaner.`);
+        const card = page.getByRole("region", { name: rulesTitle });
+        await expect(card).toContainText("Proposed corrections · 1 transaction · 1 rule for next time");
+        const remembered = card.getByRole("region", { name: "Remember for next time" });
+        await expect(remembered).toContainText(new RegExp(`Always “${description}”.*Invented Cleaning`));
+        await expect(remembered).toContainText("including ones that arrive later");
+        await expect(remembered).toContainText("Matches 2 transactions now; 1 will change. 1 is already changed above.");
+        await expect(remembered.locator("tbody tr")).toHaveCount(2);
+        await expect(remembered.locator("tbody tr").nth(0)).toContainText("Changed above");
+        await expect(remembered.locator("tbody tr").nth(1)).toContainText("Uncategorized → Invented Cleaning");
+        expect(await categoryOf(page.request, "pix-out-2")).toBe("Uncategorized");
+
+        await card.getByRole("button", { name: "Apply" }).click();
+        await expect(card).toContainText("Applied. You can undo it.");
+        await expect(remembered).toContainText("Added. Saldo now does this for every transaction with the same description");
+        await expect(remembered.locator("tbody tr")).toHaveCount(0);
+        expect(await categoryOf(page.request, "pix-out-2")).toBe("Invented Cleaning");
+        // A payment that arrives after Apply takes the category too, as the next sync would bring it.
+        expect((await page.request.post(controlUrl("/transactions"), { data: later })).ok()).toBe(true);
+        expect(await categoryOf(page.request, later.id)).toBe("Invented Cleaning");
+
+        reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+        await ask(page, "What do you remember?");
+        await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
+        expect(lastHistory(mock)[1].text).toBe(`Here it is. The rule will also apply to future payments.\n\n[Proposal "${rulesTitle}": applied by the user. `
+          + `It added a rule that also applies to future transactions: “${description}” → Invented Cleaning]`);
+
+        await card.getByRole("button", { name: "Undo" }).click();
+        await expect(card).toContainText("Undone. These transactions are back as they were.");
+        await expect(remembered).toContainText("Removed. Saldo no longer does this for new transactions.");
+        for (const transaction of ["pix-out-1", "pix-out-2", later.id]) expect(await categoryOf(page.request, transaction)).toBe("Uncategorized");
+        expect((await (await page.request.get("/api/categories")).json()).map((item: { name: string }) => item.name)).not.toContain("Invented Cleaning");
+        await ask(page, "And now?");
+        await expect(page.getByRole("article", { name: "Answer" }).nth(2)).toHaveText("Noted.");
+        expect(lastHistory(mock)[1].text).toMatch(/: applied, then undone by the user\. Undo removed its rule: “PIX to .+” → Invented Cleaning\]$/);
+      } finally {
+        await page.request.fetch(controlUrl("/transactions"), { method: "DELETE", data: { id: later.id } });
+      }
+    });
+
+    test("a draft whose rule Saldo would refuse says so before Apply, and the drafting tool refuses a description no transaction has", async ({ page }) => {
+      await acceptNotice(page);
+      const refused = await page.request.post(controlUrl("/proposals"), { data: { title: "Invented: planted", rules: [{ description: "Invented text never seen", category: "Transport" }] } });
+      expect(refused.status()).toBe(400);
+      expect((await refused.json()).output.error.message).toContain("No transaction has the description “Invented text never seen”");
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: "Invented: two rules", rules: [
+        { description: seeded.cardMerchant, category: "Food and drinks", accountType: "CREDIT" }, { description: "Cloud Backup", category: "Subscriptions" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string;
+      // The server's word that Apply would be refused, as when a rule was added from the command line meanwhile.
+      await page.route(`**/api/change-batches/${id}`, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        body.rules[1].preview.conflict = "Saldo already has this rule (rule 7: “cloud backup” → Subscriptions). Nothing was changed. Discard this proposal.";
+        // And a rule that matches more than the sample holds: the server sends the latest few, and the card folds them.
+        const [first] = body.rules[1].preview.sample;
+        body.rules[1].preview = { ...body.rules[1].preview, count: 12, sample: [1, 2, 3, 4, 5].map((n) => ({ ...first, id: `${first.id}-${n}` })) };
+        await route.fulfill({ response, json: body });
+      });
+      await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "Two rules.") }) } });
+      await page.goto("/#chat");
+      await ask(page, "Remember these?");
+      const card = page.getByRole("region", { name: "Invented: two rules" });
+      await expect(card).toContainText("Proposed corrections · 2 rules for next time");
+      await expect(card.locator(".chat-proposal-items:not(.chat-proposal-matches)")).toHaveCount(0);
+      const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
+      await expect(rules.nth(0)).toContainText(/only in credit cards/);
+      await expect(rules.nth(0)).toContainText("Matches 2 transactions now; none will change.");
+      await expect(rules.nth(0).locator("tbody tr")).toHaveCount(2);
+      await expect(rules.nth(0).locator("tbody tr").first()).toContainText("No change");
+      await expect(rules.nth(1)).toContainText("Matches 12 transactions now; none will change.");
+      await expect(rules.nth(1)).toContainText("Apply will be refused. Saldo already has this rule");
+      await expect(rules.nth(1).locator("tbody tr")).toHaveCount(3);
+      await rules.nth(1).getByRole("button", { name: "Show the latest 5" }).click();
+      await expect(rules.nth(1).locator("tbody tr")).toHaveCount(5);
+      await expect(rules.nth(1).getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
+      await card.getByRole("button", { name: "Discard" }).click();
+      await expect(card).toContainText("Discarded. Nothing was changed.");
+      await expect(card).toContainText("Nothing was remembered.");
     });
 
     test("names as new only the categories the server says applying would create", async ({ page }) => {
