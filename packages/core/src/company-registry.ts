@@ -1,0 +1,316 @@
+/**
+ * What Brazil's public company registry says about a CNPJ: its legal and trade names, its official main activity
+ * (a CNAE code and description, which tells the sector), city, state and registration status.
+ *
+ * The provider is Minha Receita (https://minhareceita.org), a free, keyless and open-source API over the Receita
+ * Federal's open data, which by its own policy logs neither the caller's address nor the CNPJ asked for. BrasilAPI's
+ * CNPJ endpoint only forwards to it, so it would be no fallback. Only a CNPJ, validated here first, is ever sent, to
+ * the one fixed host below, over HTTPS, with no redirect followed, a timeout, a cap on the answer's size and a generic
+ * User-Agent. The answer is parsed strictly into Saldo's own shape: the registry also publishes partners' names,
+ * addresses and phone numbers, which are dropped on parsing and never stored or returned. Everything kept is outside
+ * text, so it is cleaned (no control or format characters) and bounded.
+ *
+ * The network is behind an injected `fetch`, so tests never touch it. The cache is the `company_registry` table
+ * (core migration 0008), which nothing that shows the ledger reads.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import { config } from "./config.js";
+import type { SqliteDatabase } from "./database.js";
+
+/** The provider, as the app names it to people and records it as each entry's source. */
+export const COMPANY_REGISTRY = { name: "Minha Receita", host: "minhareceita.org", origin: "https://minhareceita.org" } as const;
+
+/** How long a found company is served from the cache before it is fetched again, and an answer that no company has
+ * the CNPJ. */
+export const FOUND_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+export const NOT_FOUND_TTL_MS = 24 * 60 * 60 * 1000;
+const TIMEOUT_MS = 8_000;
+/** A large company's answer, its partners included, is some tens of kilobytes. */
+const MAX_RESPONSE_BYTES = 1_048_576;
+/** Requests in flight at once, and the least time between two starting. */
+const MAX_IN_FLIGHT = 2;
+const SPACING_MS = 150;
+const MAX_SECONDARY = 5;
+
+// --- CNPJ ----------------------------------------------------------------------------------------------------------
+
+const CNPJ_SHAPE = /^[0-9A-Z]{12}[0-9]{2}$/;
+const PUNCTUATION = /[\s./-]/g;
+
+/** The two check digits of a CNPJ's first 12 characters. Receita Federal's rule, the same for the numeric CNPJ and
+ * the alphanumeric one introduced in 2026: each character is worth its ASCII code minus 48 (so a digit its own value
+ * and A to Z 17 to 42), weighted 2 to 9 from the right and starting again; a remainder of 0 or 1 modulo 11 gives 0,
+ * any other r gives 11 - r. The second digit is computed the same way over the first 12 and the first check digit. */
+export function cnpjCheckDigits(base: string): string {
+  const digit = (text: string) => {
+    let sum = 0;
+    for (let index = 0; index < text.length; index++) sum += (text.charCodeAt(text.length - 1 - index) - 48) * (2 + (index % 8));
+    const rest = sum % 11;
+    return rest < 2 ? 0 : 11 - rest;
+  };
+  const first = digit(base);
+  return `${first}${digit(`${base}${first}`)}`;
+}
+
+/** The CNPJ in `value` as 14 upper-case characters, or null when it is not one: punctuation (dots, slash, hyphen,
+ * spaces) is dropped, letters may stand in the first 12 places, the last two are digits and must be the check digits.
+ * A CNPJ of one repeated character passes the arithmetic but is never issued, so it is refused too. */
+export function normalizeCnpj(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 40) return null;
+  const cnpj = value.replace(PUNCTUATION, "").toUpperCase();
+  if (!CNPJ_SHAPE.test(cnpj) || /^(.)\1{13}$/.test(cnpj)) return null;
+  return cnpjCheckDigits(cnpj.slice(0, 12)) === cnpj.slice(12) ? cnpj : null;
+}
+
+// --- The record ----------------------------------------------------------------------------------------------------
+
+export interface CompanyActivity { code: string; description: string }
+/** What Saldo keeps of a registry answer. */
+export interface CompanyRecord {
+  cnpj: string; legalName: string; tradeName: string | null; mainActivity: CompanyActivity | null; secondaryActivities: CompanyActivity[];
+  city: string | null; state: string | null; registrationStatus: string | null;
+}
+
+// Control, format (bidirectional marks, zero-width characters), private-use and lone surrogate code points.
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
+/** Registry text as data: normalised, without control or format characters, whitespace collapsed, at most `max` code
+ * points. Empty becomes null. */
+function clean(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = Array.from(value.normalize("NFC").replace(UNSAFE, " ").replace(/\s+/g, " ").trim()).slice(0, max).join("").trim();
+  return text || null;
+}
+/** A CNAE subclass code as seven digits; the registry sends it as a number, which drops a leading zero. */
+function cnaeCode(value: unknown): string | null {
+  const text = typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : typeof value === "string" ? value.replace(/[\s./-]/g, "") : "";
+  const code = text.padStart(7, "0");
+  return /^\d{7}$/.test(code) && code !== "0000000" ? code : null;
+}
+function activity(code: unknown, description: unknown): CompanyActivity | null {
+  const parsedCode = cnaeCode(code), text = clean(description, 200);
+  return parsedCode && text ? { code: parsedCode, description: text } : null;
+}
+
+// The answer's fields Saldo reads; everything else (partners, address, phones, e-mail) is dropped by the parse.
+const text = z.string().max(2_000).nullish();
+const code = z.union([z.number(), z.string().max(20)]).nullish();
+const answerSchema = z.object({
+  cnpj: z.string().max(40),
+  razao_social: z.string().max(2_000),
+  nome_fantasia: text,
+  cnae_fiscal: code,
+  cnae_fiscal_descricao: text,
+  cnaes_secundarios: z.array(z.object({ codigo: code, descricao: text })).max(2_000).nullish(),
+  municipio: text,
+  uf: text,
+  descricao_situacao_cadastral: text,
+});
+
+/** The record in a registry answer for `cnpj`, or null when it is not one. */
+function parseAnswer(body: unknown, cnpj: string): CompanyRecord | null {
+  const parsed = answerSchema.safeParse(body);
+  if (!parsed.success || normalizeCnpj(parsed.data.cnpj) !== cnpj) return null;
+  const answer = parsed.data, legalName = clean(answer.razao_social, 150);
+  if (!legalName) return null;
+  const state = clean(answer.uf, 2);
+  return {
+    cnpj, legalName, tradeName: clean(answer.nome_fantasia, 150), mainActivity: activity(answer.cnae_fiscal, answer.cnae_fiscal_descricao),
+    secondaryActivities: (answer.cnaes_secundarios ?? []).flatMap((item) => activity(item.codigo, item.descricao) ?? []).slice(0, MAX_SECONDARY),
+    city: clean(answer.municipio, 80), state: state && /^[A-Z]{2}$/.test(state) ? state : null, registrationStatus: clean(answer.descricao_situacao_cadastral, 40),
+  };
+}
+
+// --- The client ----------------------------------------------------------------------------------------------------
+
+/** The part of `fetch` the client uses, so a test can pass a fake. */
+export type RegistryFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+export type RegistryFailure = "rate_limited" | "unreachable" | "timeout" | "invalid_response" | "refused";
+const FAILURES: Record<RegistryFailure, string> = {
+  rate_limited: "Not looked up: the company registry asked Saldo to slow down. Try again later.",
+  unreachable: "The company registry could not be reached. Check the internet connection, or try again later.",
+  timeout: "The company registry did not answer in time. Try again later.",
+  invalid_response: "The company registry gave an answer Saldo could not read.",
+  refused: "The company registry answered with a redirect, which Saldo does not follow.",
+};
+export class CompanyRegistryError extends Error {
+  constructor(public readonly reason: RegistryFailure) { super(FAILURES[reason]); this.name = "CompanyRegistryError"; }
+}
+
+export type RegistryAnswer = { status: "found"; record: CompanyRecord } | { status: "not_found" };
+
+let packageVersion: string | undefined;
+function coreVersion(): string {
+  try { packageVersion ??= String((JSON.parse(fs.readFileSync(path.join(config.packageDir, "package.json"), "utf8")) as { version?: unknown }).version ?? "0"); } catch { packageVersion = "0"; }
+  return packageVersion;
+}
+
+async function readCapped(response: Response, max: number): Promise<string | null> {
+  const length = Number(response.headers.get("content-length"));
+  if (Number.isFinite(length) && length > max) { await response.body?.cancel().catch(() => undefined); return null; }
+  if (!response.body) return "";
+  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) { await reader.cancel().catch(() => undefined); return null; }
+    chunks.push(value);
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(Buffer.concat(chunks));
+}
+
+export interface CompanyRegistryClient {
+  /** The registry's answer for a CNPJ `normalizeCnpj` accepted. Throws CompanyRegistryError when there is none to
+   * give, and the signal's reason when it fires. */
+  lookup(cnpj: string, signal?: AbortSignal): Promise<RegistryAnswer>;
+}
+
+export function createCompanyRegistryClient(options: { fetch: RegistryFetch; version?: string; timeoutMs?: number; maxBytes?: number }): CompanyRegistryClient {
+  const timeoutMs = options.timeoutMs ?? TIMEOUT_MS, maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
+  return {
+    async lookup(cnpj, signal) {
+      // The only place a request is built: the fixed origin and a CNPJ checked here again, nothing else.
+      if (normalizeCnpj(cnpj) !== cnpj) throw new TypeError("not a normalised CNPJ");
+      signal?.throwIfAborted();
+      const url = `${COMPANY_REGISTRY.origin}/${cnpj}`;
+      const timer = new AbortController(), timeout = setTimeout(() => timer.abort(), timeoutMs);
+      const combined = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
+      try {
+        let response: Response;
+        try {
+          response = await options.fetch(url, { method: "GET", redirect: "manual", credentials: "omit", signal: combined,
+            headers: { Accept: "application/json", "User-Agent": `Saldo/${options.version ?? coreVersion()}` } });
+        } catch {
+          signal?.throwIfAborted();
+          throw new CompanyRegistryError(timer.signal.aborted ? "timeout" : "unreachable");
+        }
+        // A redirect is never followed, wherever it points; nor is an answer that came from anywhere else.
+        if ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect" || response.redirected
+          || (response.url && new URL(response.url).origin !== COMPANY_REGISTRY.origin)) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new CompanyRegistryError("refused");
+        }
+        if (response.status === 404) { await response.body?.cancel().catch(() => undefined); return { status: "not_found" }; }
+        if (response.status === 429) { await response.body?.cancel().catch(() => undefined); throw new CompanyRegistryError("rate_limited"); }
+        if (response.status >= 500) { await response.body?.cancel().catch(() => undefined); throw new CompanyRegistryError("unreachable"); }
+        if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw new CompanyRegistryError("invalid_response"); }
+        let body: string | null;
+        try { body = await readCapped(response, maxBytes); } catch {
+          signal?.throwIfAborted();
+          throw new CompanyRegistryError(timer.signal.aborted ? "timeout" : "unreachable");
+        }
+        if (body === null) throw new CompanyRegistryError("invalid_response");
+        let json: unknown;
+        try { json = JSON.parse(body); } catch { throw new CompanyRegistryError("invalid_response"); }
+        const record = parseAnswer(json, cnpj);
+        if (!record) throw new CompanyRegistryError("invalid_response");
+        return { status: "found", record };
+      } finally { clearTimeout(timeout); }
+    },
+  };
+}
+
+// --- The cache -----------------------------------------------------------------------------------------------------
+
+export type CompanyCacheEntry =
+  | { cnpj: string; status: "found"; record: CompanyRecord; source: string; fetchedAt: string }
+  | { cnpj: string; status: "not_found"; source: string; fetchedAt: string };
+
+const activitySchema = z.object({ code: z.string().regex(/^\d{7}$/), description: z.string().min(1).max(200) }).strict();
+const recordSchema = z.object({
+  cnpj: z.string(), legalName: z.string().min(1).max(150), tradeName: z.string().max(150).nullable(), mainActivity: activitySchema.nullable(),
+  secondaryActivities: z.array(activitySchema).max(MAX_SECONDARY), city: z.string().max(80).nullable(), state: z.string().regex(/^[A-Z]{2}$/).nullable(),
+  registrationStatus: z.string().max(40).nullable(),
+}).strict();
+
+/** The cached entries for these CNPJs, fresh or not. A row that does not read as an entry counts as absent. */
+export function readCompanyCache(db: SqliteDatabase, cnpjs: string[]): Map<string, CompanyCacheEntry> {
+  const entries = new Map<string, CompanyCacheEntry>();
+  const select = db.prepare("SELECT cnpj, status, record_json, source, fetched_at FROM company_registry WHERE cnpj = ?");
+  for (const cnpj of new Set(cnpjs)) {
+    const row = select.get(cnpj) as { cnpj: string; status: string; record_json: string | null; source: string; fetched_at: string } | undefined;
+    if (!row || Number.isNaN(Date.parse(row.fetched_at))) continue;
+    if (row.status === "not_found") { entries.set(cnpj, { cnpj, status: "not_found", source: row.source, fetchedAt: row.fetched_at }); continue; }
+    let record: unknown;
+    try { record = JSON.parse(row.record_json ?? ""); } catch { continue; }
+    const parsed = recordSchema.safeParse(record);
+    if (parsed.success && parsed.data.cnpj === cnpj) entries.set(cnpj, { cnpj, status: "found", record: parsed.data, source: row.source, fetchedAt: row.fetched_at });
+  }
+  return entries;
+}
+
+/** Saves entries, replacing older ones for the same CNPJ, in one transaction. */
+export function writeCompanyCache(db: SqliteDatabase, entries: CompanyCacheEntry[]): void {
+  const upsert = db.prepare(`INSERT INTO company_registry (cnpj, status, record_json, source, fetched_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(cnpj) DO UPDATE SET status = excluded.status, record_json = excluded.record_json, source = excluded.source, fetched_at = excluded.fetched_at`);
+  db.transaction(() => {
+    for (const entry of entries) upsert.run(entry.cnpj, entry.status, entry.status === "found" ? JSON.stringify(entry.record) : null, entry.source, entry.fetchedAt);
+  })();
+}
+
+const fresh = (entry: CompanyCacheEntry, now: Date) =>
+  now.valueOf() - Date.parse(entry.fetchedAt) < (entry.status === "found" ? FOUND_TTL_MS : NOT_FOUND_TTL_MS);
+
+// --- A batch -------------------------------------------------------------------------------------------------------
+
+export type CompanyLookup =
+  | { status: "found"; record: CompanyRecord; source: string; fetchedAt: string; stale: boolean }
+  | { status: "not_found"; source: string; fetchedAt: string }
+  | { status: "error"; reason: RegistryFailure; message: string };
+
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) { reject(signal.reason); return; }
+  const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, ms);
+  function stop() { clearTimeout(timer); reject(signal!.reason); }
+  signal?.addEventListener("abort", stop, { once: true });
+});
+
+/** Looks up CNPJs that `normalizeCnpj` accepted, each once: a fresh cache entry is served as it is, anything else is
+ * fetched, at most MAX_IN_FLIGHT at a time and SPACING_MS apart. When a refresh fails, an older entry for a company is
+ * served marked stale. The first answer that asks Saldo to slow down (HTTP 429) ends the batch: what was not started
+ * gets a rate-limited error. Returns every CNPJ's outcome and the entries to save, which the caller writes (or, in
+ * read-only mode, does not). Throws the signal's reason when it fires. */
+export async function lookupCompanies(input: {
+  cnpjs: string[]; cached: Map<string, CompanyCacheEntry>; client: CompanyRegistryClient; now?: () => Date; signal?: AbortSignal; spacingMs?: number;
+}): Promise<{ results: Map<string, CompanyLookup>; save: CompanyCacheEntry[] }> {
+  const now = input.now ?? (() => new Date()), spacing = input.spacingMs ?? SPACING_MS;
+  const results = new Map<string, CompanyLookup>(), save: CompanyCacheEntry[] = [], queue: string[] = [];
+  const served = (entry: CompanyCacheEntry, stale: boolean): CompanyLookup => entry.status === "found"
+    ? { status: "found", record: entry.record, source: entry.source, fetchedAt: entry.fetchedAt, stale }
+    : { status: "not_found", source: entry.source, fetchedAt: entry.fetchedAt };
+  for (const cnpj of new Set(input.cnpjs)) {
+    const entry = input.cached.get(cnpj);
+    if (entry && fresh(entry, now())) results.set(cnpj, served(entry, false)); else queue.push(cnpj);
+  }
+  let limited = false, lastStart = 0;
+  const one = async (cnpj: string) => {
+    const wait = lastStart + spacing - Date.now();
+    lastStart = Math.max(Date.now(), lastStart + spacing);
+    if (wait > 0) await sleep(wait, input.signal);
+    if (limited) { results.set(cnpj, { status: "error", reason: "rate_limited", message: FAILURES.rate_limited }); return; }
+    try {
+      const answer = await input.client.lookup(cnpj, input.signal);
+      const fetchedAt = now().toISOString(), source = COMPANY_REGISTRY.host;
+      const entry: CompanyCacheEntry = answer.status === "found" ? { cnpj, status: "found", record: answer.record, source, fetchedAt } : { cnpj, status: "not_found", source, fetchedAt };
+      save.push(entry);
+      results.set(cnpj, served(entry, false));
+    } catch (error) {
+      if (!(error instanceof CompanyRegistryError)) throw error;
+      if (error.reason === "rate_limited") limited = true;
+      const old = input.cached.get(cnpj);
+      results.set(cnpj, old?.status === "found" ? served(old, true) : { status: "error", reason: error.reason, message: error.message });
+    }
+  };
+  const workers = Array.from({ length: Math.min(MAX_IN_FLIGHT, queue.length) }, async () => {
+    for (let cnpj = queue.shift(); cnpj !== undefined; cnpj = queue.shift()) {
+      input.signal?.throwIfAborted();
+      await one(cnpj);
+    }
+  });
+  await Promise.all(workers);
+  return { results, save };
+}
