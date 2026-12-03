@@ -143,6 +143,9 @@ saldo --json spending audit --from 2026-08-01 --to 2026-08-31
 `--classification` and `--rail`, plus `--search`, `--include-forecast`,
 `--sort`, `--dir`, `--limit` (default 100, at most 500) and `--offset`.
 `--search` matches the stored text, not the redacted output.
+`--category Uncategorized`, in any case, also finds transactions with a blank
+or missing category, as the dashboard's Spending and Income and `spending
+audit` count them; any other category matches exactly.
 
 Transfers, credit-card payments and investments have their own
 classifications (`internal_transfer`, `debt_payment`, `investment`), so they do

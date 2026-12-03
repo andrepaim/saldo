@@ -186,7 +186,8 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
         : <button type="button" onClick={() => go(crumb.to!)}>{crumb.label}</button>}</li>)}
     </ol></nav>
     {error ? <ErrorState message={error} /> : !data ? <Loading /> : <>
-      {drill.category === UNCATEGORIZED && categorize && data.total.count > 0 && <div className="flow-callout">
+      {/* Only for the whole category: the question cannot name a merchant, which may be a person, so it could not keep that scope. */}
+      {drill.category === UNCATEGORIZED && !drill.merchant && categorize && data.total.count > 0 && <div className="flow-callout">
         <p>{plural(data.total.count, "transaction")} without a category. Chat can suggest one for each and change them once you approve.</p>
         <button type="button" className="secondary flow-categorize" onClick={categorize}>Categorize in chat</button>
       </div>}

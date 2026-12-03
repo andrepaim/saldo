@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type Database from "better-sqlite3";
-import { getFlows, getFlowTransactions, getOverview } from "../src/analytics.js";
+import { getActivity, getFlows, getFlowTransactions, getOverview, getSpendingAudit } from "../src/analytics.js";
 import { openDatabase } from "../src/database.js";
 
 const period = { from: "2026-05-01", to: "2026-07-31" };
@@ -150,6 +150,17 @@ describe("spending and income flows", () => {
     assert.deepEqual(second.rows.map((row) => row.id), ["builder", "power", "grocer-1"]);
     assert.equal(getFlowTransactions(db, { ...filters, category: "Uncategorized" }).total, 2);
     assert.equal(getFlowTransactions(db, { ...filters, source: ["method:transfer", "method:other"] }).total, 3);
+  });
+
+  it("finds in a search for the category Uncategorized every row the flows count as uncategorized", () => {
+    const flows = getFlowTransactions(db, { ...period, direction: "spending", category: "Uncategorized" }).rows.map((row) => row.id).sort();
+    assert.deepEqual(flows, ["builder", "corner"]);
+    const search = (category: string[]) => (getActivity(db, { ...period, category }).rows as Array<{ id: string }>).map((row) => row.id).sort();
+    assert.deepEqual(search(["Uncategorized"]), flows, "the blank category is found too");
+    assert.deepEqual(search([" uncategorized "]), flows, "in any case");
+    assert.deepEqual(search(["Uncategorized", "Utilities"]), ["builder", "corner", "power", "water"]);
+    assert.deepEqual(search(["Utilities"]), ["power", "water"], "other categories still match exactly");
+    assert.equal(getSpendingAudit(db, period).issues.uncategorized.count, 2, "the spending audit counts the same rows");
   });
 
   it("reads a filter value as data, never as SQL", () => {

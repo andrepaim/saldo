@@ -50,8 +50,13 @@ range in the top bar:
   transactions** lists the current scope. Opening a transaction shows its
   details; nothing on these pages changes the ledger.
 - **Uncategorized** sits apart from the ranked categories with its amount and
-  count. In the desktop app, **Categorize in chat** opens Chat with a request to
-  categorize those transactions; plain `saldo serve` has no Chat, so no button.
+  count. A transaction with no category, a blank one or one named
+  Uncategorized in any case is uncategorized, as a search for the category
+  Uncategorized counts it. In the desktop app, **Categorize in chat** opens Chat
+  with a request to categorize those transactions. It is offered for the whole
+  of Uncategorized, not once one of its merchants is chosen, because the
+  request does not name merchants.
+  Plain `saldo serve` has no Chat, so no button.
   The request holds only the period and the filters that are on, in fixed
   words (PIX, boleto, transfer, other) and, for a card, its account ID rather
   than its name, because Chat sends a question to OpenAI as written

@@ -208,6 +208,12 @@ test.describe("spending in the desktop app", () => {
     // A second request starts over: the earlier exchange is neither shown nor sent as history.
     await page.goto("/#spending?category=Uncategorized");
     await expect(page.locator(".flow-callout")).toContainText("without a category");
+    // Inside one merchant there is no offer: the question could not say which merchant without naming it.
+    await row(page, seeded.uncategorized.description).click();
+    await expect(current(page)).toHaveText(seeded.uncategorized.description);
+    await expect(page.locator(".flow-table tbody tr").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Categorize in chat" })).toHaveCount(0);
+    await page.goBack();
     await page.locator(".flow-callout").getByRole("button", { name: "Categorize in chat" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Chat");
     await expect.poll(() => questions().length).toBe(2);

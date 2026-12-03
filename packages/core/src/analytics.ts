@@ -192,6 +192,13 @@ const ACTIVITY_COLUMNS = `id, transaction_date AS date, effective_description AS
 // Payment rails accepted by the `rail` filter; membership check keeps the value off the SQL string.
 const ACTIVITY_RAILS = new Set(["PIX", "TED", "BOLETO", "DOC"]);
 
+// Uncategorized is one class: no category, a blank one, or any spelling of "uncategorized". Spending and Income,
+// the spending audit and a search for the category "Uncategorized" all use this one test, so they agree on the rows.
+const UNCATEGORIZED = "Uncategorized";
+const BLANKS = "' ' || char(9, 10, 13)";
+const uncategorizedSql = (column: string) => `(${column} IS NULL OR trim(${column}, ${BLANKS}) = '' OR lower(trim(${column}, ${BLANKS})) = 'uncategorized')`;
+const namesUncategorized = (category: string) => category.trim().toLowerCase() === "uncategorized";
+
 export function getActivity(db: SqliteDatabase, filters: ActivityFilters = {}) {
   const period = periodWhere(filters);
   const clauses = [period.sql];
@@ -204,7 +211,13 @@ export function getActivity(db: SqliteDatabase, filters: ActivityFilters = {}) {
     clauses.push(`${column} IN (${keys.join(", ")})`);
   };
   inClause("ct.account_id", asList(filters.accountId), "acct");
-  inClause("ct.effective_category", asList(filters.category), "cat");
+  // The category "Uncategorized", in any case, finds every uncategorized row, blank and missing categories included.
+  const categoryFilter = asList(filters.category);
+  if (categoryFilter.some(namesUncategorized)) {
+    const named = categoryFilter.filter((category) => !namesUncategorized(category));
+    named.forEach((category, i) => { params[`cat${i}`] = category; });
+    clauses.push(`(${uncategorizedSql("ct.effective_category")}${named.length ? ` OR ct.effective_category IN (${named.map((_, i) => `@cat${i}`).join(", ")})` : ""})`);
+  } else inClause("ct.effective_category", categoryFilter, "cat");
   inClause("ct.classification", asList(filters.classification), "cls");
   inClause("ct.operation_type", asList(filters.rail).filter((rail) => ACTIVITY_RAILS.has(rail)), "rail");
   if (filters.search) {
@@ -742,7 +755,7 @@ export function getSpendingAudit(db: SqliteDatabase, filters: Pick<ActivityFilte
   const period = periodWhere(filters);
   const selfReceiver = isOwnerNameSql("json_extract(ct.payment_data_json, '$.receiver.name')");
   const conditions = {
-    uncategorized: "ct.classification='expense' AND ct.excluded_from_spending=0 AND lower(trim(ct.effective_category))='uncategorized'",
+    uncategorized: `ct.classification='expense' AND ct.excluded_from_spending=0 AND ${uncategorizedSql("ct.effective_category")}`,
     excludedExpenses: "ct.classification='expense' AND ct.excluded_from_spending=1",
     externalPixOutsideSpending: `ct.operation_type='PIX' AND ct.transaction_type='DEBIT' AND COALESCE((${selfReceiver}), 0)=0 AND ct.classification<>'expense'`,
     selfPixAsSpending: `ct.operation_type='PIX' AND ct.transaction_type='DEBIT' AND (${selfReceiver}) AND ct.classification='expense' AND ct.excluded_from_spending=0`,
@@ -806,12 +819,11 @@ export type FlowFilters = Pick<Filters, "from" | "to"> & { direction: FlowDirect
 export type FlowTransactionFilters = FlowFilters & { limit?: number; offset?: number; sort?: typeof FLOW_SORT_FIELDS[number]; dir?: "asc" | "desc" };
 
 type FlowRow = {
-  id: string; postedAt: string; date: string; amount: number; currency: string; category: string | null;
+  id: string; postedAt: string; date: string; amount: number; currency: string; category: string | null; uncategorized: 0 | 1;
   accountId: string; accountType: string | null; rail: string; description: string; counterparty: string | null;
 };
 type Tally = { amount: number; count: number };
 
-const UNCATEGORIZED = "Uncategorized";
 const collapseSpaces = (value: string) => value.trim().replace(/\s+/g, " ");
 
 function flowRows(db: SqliteDatabase, direction: FlowDirection, from: string, to: string) {
@@ -820,6 +832,7 @@ function flowRows(db: SqliteDatabase, direction: FlowDirection, from: string, to
   return db.prepare(`
     SELECT ct.id, ct.transaction_date AS postedAt, date(ct.transaction_date) AS date, ABS(ct.amount) AS amount,
       COALESCE(NULLIF(ct.currency_code, ''), a.currency_code, 'BRL') AS currency, ct.effective_category AS category,
+      CASE WHEN ${uncategorizedSql("ct.effective_category")} THEN 1 ELSE 0 END AS uncategorized,
       ct.account_id AS accountId, ct.account_type AS accountType, upper(COALESCE(ct.operation_type, '')) AS rail,
       ct.effective_description AS description, ${counterpartyExpression()} AS counterparty
     FROM classified_transactions ct JOIN accounts a ON a.id = ct.account_id
@@ -833,11 +846,8 @@ const flowSource = (row: FlowRow) => {
   return `method:${method}`;
 };
 
-// Missing, blank and any spelling of "uncategorized" are one class, as the spending audit counts them.
-const flowCategory = (row: FlowRow) => {
-  const name = row.category?.trim();
-  return !name || name.toLowerCase() === "uncategorized" ? UNCATEGORIZED : row.category as string;
-};
+// Uncategorized by the one test a transaction search and the spending audit use too (uncategorizedSql).
+const flowCategory = (row: FlowRow) => row.uncategorized ? UNCATEGORIZED : row.category as string;
 
 // Who was paid, or who paid: the counterparty a PIX or transfer names (or Magie found), else the description without
 // its installment marker, so the instalments of one purchase and the payments to one person group together.
