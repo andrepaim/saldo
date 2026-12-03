@@ -8,6 +8,7 @@ import type { FastifyInstance } from "fastify";
 import { createApp } from "../src/app.js";
 import { createCategory, deleteCategory } from "@saldo/core/categories";
 import { createChangeBatch } from "@saldo/core/changes";
+import { addLocalRule } from "@saldo/core/local-rules";
 import { openEngineDatabase } from "@saldo/engine/database";
 import type { ClassificationProvider } from "@saldo/engine/classification-provider";
 import { createPlanLine, deletePlanLine } from "@saldo/engine/plan";
@@ -128,6 +129,7 @@ describe("canary: no sensitive field reaches any read surface", () => {
       createCategory(db, name, source);
     }
     createPlanLine(db, "2026-08", { name: "Invented rent", direction: "expense", amount: 500, matchRules: [{ description: "Mercado" }] });
+    addLocalRule(db, { description: "Mercado Teste", classification: "expense" });
     seededBatchId = createChangeBatch(db, { title: "Seeded recategorize", source: "cli", changes: [{ transactionId: "txn-card", category: "Groceries" }] }).id;
     db.prepare("INSERT INTO sync_runs (started_at, completed_at, status, item_ids_json) VALUES (datetime('now','-1 minute'), datetime('now'), 'completed', '[\"item-1\"]')").run();
     db.close();
@@ -304,7 +306,7 @@ describe("canary: no sensitive field reaches any read surface", () => {
   const toolFixture: ToolFixture = { transactionId: "txn-card", cardId: "card", month: "2026-08", ...range, change: { category: "Groceries" },
     expected: { transactions: 3, balances: { bank: 1000, card: -60 }, spending: 160, uncategorized: 1, netWorth: 540,
       portfolio: { cash: 1000, investments: 500, loanDebt: 900 }, transaction: { date: "2026-08-05", amount: 60 },
-      card: { creditLimit: 5000, spending: 60, statements: 1 }, pix: { sent: 100, count: 1 }, plan: { plannedExpenses: 500, actualExpenses: 160 } } };
+      card: { creditLimit: 5000, spending: 60, statements: 1 }, pix: { sent: 100, count: 1 }, rules: { count: 1, matched: 1 }, plan: { plannedExpenses: 500, actualExpenses: 160 } } };
   for (const mode of [[], ["--unredacted"]]) {
     it(`MCP${mode.length ? " (owner-disabled redaction)" : ""}: every tool`, async () => {
       const client = await connectMcp(path.resolve("dist/src/cli/index.js"), databasePath, path.join(tempDir, "home"), ...mode);
@@ -332,7 +334,8 @@ describe("canary: no sensitive field reaches any read surface", () => {
     const sent: Array<[string, string]> = [["tools", JSON.stringify(bridge.tools)]];
     for (const { name } of bridge.tools) {
       const args = name === "propose_corrections"
-        ? { title: "Chat canary proposal", changes: ["txn-pix", "txn-card", "txn-income"].map((transactionId) => ({ transactionId, category: "Groceries" })) }
+        ? { title: "Chat canary proposal", changes: ["txn-pix", "txn-card", "txn-income"].map((transactionId) => ({ transactionId, category: "Groceries" })),
+          rules: [{ description: "Monthly income", classification: "income" }] }
         : typeof checks[name]?.[0] === "function" ? (checks[name][0] as () => Record<string, unknown>)() : checks[name]?.[0];
       assert.ok(args, `${name} has no canary arguments`);
       const result = await bridge.run({ callId: `call-${name}`, name, namespace: "saldo", arguments: JSON.stringify(args) });

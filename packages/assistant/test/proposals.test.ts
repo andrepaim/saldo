@@ -83,7 +83,7 @@ describe("proposals", () => {
     const change = ((tool.parameters.properties as Record<string, { items?: Record<string, unknown> }>).changes.items)!;
     assert.equal(change.additionalProperties, false);
     assert.deepEqual(Object.keys(change.properties as object).sort(), ["category", "classification", "excludeFromSpending", "transactionId"]);
-    assert.deepEqual(Object.keys(tool.parameters.properties as object).sort(), ["changes", "createCategories", "title"]);
+    assert.deepEqual(Object.keys(tool.parameters.properties as object).sort(), ["changes", "createCategories", "rules", "title"]);
   });
 
   it("drafts a batch as the advisor that changes no effective data, and reports its ID from the ledger", async () => {
@@ -167,7 +167,7 @@ describe("proposals", () => {
       const result = await bridge.run(call(PROPOSAL_TOOL, { title: "Declares too much", createCategories, changes: [{ transactionId: "t-shop", category: "Invented Pantry" }, { transactionId: "t-mail", classification: "other" }] }));
       assert.deepEqual([result.ok, error(result.output), result.proposal], [false, "VALIDATION_ERROR", undefined], JSON.stringify(createCategories));
     }
-    assert.match(JSON.parse((await bridge.run(call(PROPOSAL_TOOL, { title: "Unused", createCategories: ["Invented Unused"], changes: [{ transactionId: "t-mail", classification: "other" }] }))).output).error.message, /No change uses: Invented Unused/);
+    assert.match(JSON.parse((await bridge.run(call(PROPOSAL_TOOL, { title: "Unused", createCategories: ["Invented Unused"], changes: [{ transactionId: "t-mail", classification: "other" }] }))).output).error.message, /Nothing uses: Invented Unused/);
     assert.equal(batches().length, before);
     assert.equal(effective(), ledgerBefore);
     // One that matches an existing category the way the ledger matches is not new, and the model is not told it is.
