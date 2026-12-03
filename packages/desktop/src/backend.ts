@@ -3,7 +3,7 @@ import type { SecretStore } from "@saldo/core/secrets";
 import { PLUGGY_SECRET, type SyncStatus } from "@saldo/core/sync-service";
 import { remoteOpenExternal, remoteSchedule, remoteSecrets, remoteShell } from "./host-adapters.js";
 import { BACKEND_TIMEOUTS, type BackendEvents, type BackendMethods, type InitParams, type MainEvents, type MainMethods } from "./protocol.js";
-import { readToolContext } from "./read-context.js";
+import { chatLedger } from "./read-context.js";
 import { listenOnRememberedPort } from "./stable-port.js";
 import { createPeer } from "./rpc.js";
 import { createSyncTriggers, type SyncTriggers } from "./sync-triggers.js";
@@ -52,9 +52,9 @@ peer.on("wake", () => triggers?.wake());
 
 async function init(params: InitParams): Promise<{ port: number }> {
   if (server) throw new Error("the backend is already initialised");
-  const [{ config }, { openEngineDatabase, engineMigrations }, { createSyncService }, { createAssistantService }, { coreCapabilities }, { engineCapabilities }, { openForReadTool }, { createApp }] = await Promise.all([
+  const [{ config }, { openEngineDatabase, engineMigrations }, { createSyncService }, { createAssistantService }, { coreCapabilities }, { engineCapabilities }, { openForReadTool, openForWriteTool }, { createApp }, { readOnlyFromEnvironment }] = await Promise.all([
     import("@saldo/core/config"), import("@saldo/engine/database"), import("@saldo/core/sync-service"), import("@saldo/assistant/service"),
-    import("@saldo/core/mcp/registry"), import("@saldo/engine/mcp"), import("@saldo/core/mcp/server"), import("@saldo/web/app"),
+    import("@saldo/core/mcp/registry"), import("@saldo/engine/mcp"), import("@saldo/core/mcp/server"), import("@saldo/web/app"), import("@saldo/core/cli/open-mode"),
   ]);
   const ledger = databasePath = config.databasePath;
   smoke = params.smoke;
@@ -73,9 +73,10 @@ async function init(params: InitParams): Promise<{ port: number }> {
   const sync = createSyncService({ secrets, openDatabase: () => openEngineDatabase(ledger), settings: remoteSchedule(call), onChange });
   runNow = () => sync.runNow();
   const capabilities = [...coreCapabilities, ...engineCapabilities.filter((capability) => !coreCapabilities.includes(capability))];
+  // Chat may draft proposals for the person to apply, unless the ledger is in read-only mode (SALDO_READ_ONLY).
   const assistant = createAssistantService({
     secrets, capabilities, openExternal: remoteOpenExternal(call),
-    context: () => readToolContext(ledger, { openForReadTool, engineMigrations }),
+    ...chatLedger(ledger, { openForReadTool, openForWriteTool, engineMigrations }, readOnlyFromEnvironment()),
   });
   // The status from before this launch is the baseline, taken before anything can start a run: a failure left over
   // from last time is not a new one.

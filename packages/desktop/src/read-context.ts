@@ -13,3 +13,19 @@ export interface ReadToolOpener { openForReadTool(databasePath: string, migratio
 export function readToolContext(databasePath: string, opener: ReadToolOpener): CapabilityContext {
   return { databasePath, redact: true, readOnly: null, db: () => opener.openForReadTool(databasePath, [opener.engineMigrations]) };
 }
+
+/** What opens the ledger for the chat's drafting tool, the one call that writes: it adds a draft change batch. */
+export interface ProposalToolOpener { openForWriteTool(databasePath: string, migrations: MigrationSet[]): SqliteDatabase; engineMigrations: MigrationSet }
+
+/** The CapabilityContext for the drafting tool: redacted like the read context, and every `db()` a fresh connection
+ * opened for writing, as the MCP server opens one for a write tool, which the tool bridge closes after the call. The
+ * read tools never get it. The backend gives it only while the ledger is not in read-only mode. */
+export function proposalToolContext(databasePath: string, opener: ProposalToolOpener): CapabilityContext {
+  return { databasePath, redact: true, readOnly: null, db: () => opener.openForWriteTool(databasePath, [opener.engineMigrations]) };
+}
+
+/** The ledger contexts the chat engine gets: the read context always, the drafting one only when the ledger is not in
+ * read-only mode, so that in read-only mode the model is not offered the drafting tool at all. */
+export function chatLedger(databasePath: string, opener: ReadToolOpener & ProposalToolOpener, readOnly: boolean): { context: () => CapabilityContext; proposals?: () => CapabilityContext } {
+  return { context: () => readToolContext(databasePath, opener), ...(readOnly ? {} : { proposals: () => proposalToolContext(databasePath, opener) }) };
+}

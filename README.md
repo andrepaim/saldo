@@ -42,8 +42,9 @@ Saldo also comes as a Windows desktop app, for someone who does not use a
 terminal. You paste your Pluggy keys into a settings screen (and can remove them
 there), the app keeps the ledger current in the background from a tray icon,
 and a chat answers questions about your money on your own ChatGPT plan. The
-chat can only read. The app is in the same repository and uses the same
-ledger. Its per-user installer, which installs into
+chat cannot change anything by itself: it can propose category corrections,
+which change nothing until you apply them. The app is in the same repository
+and uses the same ledger. Its per-user installer, which installs into
 `%LOCALAPPDATA%\Programs\Saldo`, is built by CI on pull requests, manual runs
 and releases, installed, self-tested and uninstalled there, and is not
 code-signed. When a version is released, its installer is published on the

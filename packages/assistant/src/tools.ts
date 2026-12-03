@@ -1,7 +1,9 @@
 /**
- * Saldo's read capabilities as model tools. The bridge offers only `access === "read"`, validates the model's
- * arguments with the capability's own schema, runs the handler with redaction on whatever the host asked for,
- * sanitizes and redacts the result as `saldo mcp` does, and caps what goes back into the request.
+ * Saldo's read capabilities as model tools, and, when the host allows it, the one tool that drafts a proposal. The
+ * bridge offers only `access === "read"` of the capabilities it is given, never a write one, validates the model's
+ * arguments with the tool's own schema, runs the handler with redaction on whatever the host asked for, sanitizes and
+ * redacts the result as `saldo mcp` does, and caps what goes back into the request. Read tools run in the host's read
+ * context; only the drafting tool runs in the separate writable one the host gives for it.
  */
 import { z } from "zod";
 import type { SqliteDatabase } from "@saldo/core/database";
@@ -10,11 +12,26 @@ import { createOutputRedactor, readRedactionNamesAt } from "@saldo/core/ledger-r
 import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { type FunctionCall, type FunctionToolSpec, TOOL_NAMESPACE } from "./chatgpt/protocol.js";
+import { MAX_PROPOSALS_PER_TURN, draftProposal, proposalTool } from "./proposals.js";
 
 /** Characters of one serialised result; beyond it the text is cut with a marker the model can read. */
 export const MAX_TOOL_RESULT_CHARS = 24_000;
 
-export interface ToolResult { ok: boolean; output: string }
+export interface ToolResult {
+  ok: boolean;
+  output: string;
+  /** The ID of the draft this call created: set by the bridge from what the ledger returned, never from the model's
+   * arguments or output, and only for the drafting tool. */
+  proposal?: string;
+}
+
+export interface ToolBridgeOptions {
+  maxResultChars?: number;
+  /** The ledger for one drafting call, opened for writing: given, the bridge offers the drafting tool; absent (the
+   * ledger is in read-only mode, or the host offers no proposals), it does not. The same rules as the read context
+   * apply: a fresh connection per `db()`, which the bridge closes. */
+  proposals?: () => CapabilityContext;
+}
 
 export interface ToolBridge {
   tools: FunctionToolSpec[];
@@ -68,9 +85,22 @@ function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 }
 const issues = (error: z.ZodError) => error.issues.slice(0, 10).map((issue) => `${issue.path.join(".") || "arguments"}: ${issue.message}`).join("; ");
 
-export function createToolBridge(capabilities: Capability[], context: () => CapabilityContext, options: { maxResultChars?: number } = {}): ToolBridge {
-  const offered = new Map(capabilities.filter((capability) => capability.access === "read").map((capability) => [capability.name, capability]));
-  const tools = [...offered.values()].map((capability) => ({ name: capability.name, description: `${capability.title}. ${capability.description}`, parameters: toolParameters(capability.input) }));
+/** One offered tool: its schema, the context it runs in and what it does. `proposal` marks the drafting tool. */
+interface OfferedTool {
+  title: string; description: string; input: z.ZodObject; context: () => CapabilityContext; proposal: boolean;
+  run(args: unknown, context: CapabilityContext): Promise<{ value: unknown; proposal?: string }>;
+}
+
+/** A bridge for one turn: it counts the proposals it drafted, so a host makes a new one for each question. */
+export function createToolBridge(capabilities: Capability[], context: () => CapabilityContext, options: ToolBridgeOptions = {}): ToolBridge {
+  const offered = new Map<string, OfferedTool>(capabilities.filter((capability) => capability.access === "read").map((capability) => [capability.name, {
+    title: capability.title, description: capability.description, input: capability.input, context, proposal: false,
+    run: async (args, ledger) => ({ value: await capability.handler(args as never, ledger) }),
+  }]));
+  if (options.proposals && !offered.has(proposalTool.name)) offered.set(proposalTool.name, { ...proposalTool, context: options.proposals, proposal: true,
+    run: async (args, ledger) => { const { batchId, result } = draftProposal(ledger.db(), args as never); return { value: result, proposal: batchId }; } });
+  let drafted = 0;
+  const tools = [...offered].map(([name, tool]) => ({ name, description: `${tool.title}. ${tool.description}`, parameters: toolParameters(tool.input) }));
   const resolve = (call: Pick<FunctionCall, "name" | "namespace">) => {
     if (call.namespace && call.namespace !== TOOL_NAMESPACE) return null;
     // The name may come back qualified with the namespace.
@@ -81,26 +111,35 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
   async function run(call: FunctionCall, signal?: AbortSignal): Promise<ToolResult> {
     // A stopped answer starts nothing: no ledger is opened and no handler runs.
     if (signal?.aborted) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
-    const name = resolve(call), capability = name ? offered.get(name) : undefined;
-    const ledgerContext = signal ? () => ({ ...context(), signal }) : context;
+    const name = resolve(call), tool = name ? offered.get(name) : undefined;
+    // An unknown name is answered in the read context: it opens nothing for writing.
+    const base = tool?.context ?? context;
+    const ledgerContext = signal ? () => ({ ...base(), signal }) : base;
     return withLedger(ledgerContext, async (ledger, opened): Promise<ToolResult> => {
       // Names come from the ledger after the call, so whatever the handler read is covered.
-      const finish = (value: unknown, ok: boolean): ToolResult => {
+      const finish = (value: unknown, ok: boolean, proposal?: string): ToolResult => {
         let body: unknown;
         try { body = createOutputRedactor(readRedactionNamesAt(ledger.databasePath, opened())).value(sanitizeToolValue(value)); } catch {
-          return { ok: false, output: JSON.stringify(failure("UNEXPECTED_ERROR", "The tool failed, and its result could not be redacted.")) };
+          return { ok: false, output: JSON.stringify(failure("UNEXPECTED_ERROR", "The tool failed, and its result could not be redacted.")), ...(proposal ? { proposal } : {}) };
         }
-        return { ok, output: truncate(JSON.stringify(body) ?? "null", options.maxResultChars) };
+        return { ok, output: truncate(JSON.stringify(body) ?? "null", options.maxResultChars), ...(proposal ? { proposal } : {}) };
       };
-      if (!capability) return finish(failure("NOT_FOUND", `There is no tool named ${call.name}. Use one of the tools offered.`), false);
+      if (!tool) return finish(failure("NOT_FOUND", `There is no tool named ${call.name}. Use one of the tools offered.`), false);
+      if (tool.proposal && drafted >= MAX_PROPOSALS_PER_TURN) {
+        return finish(failure("TOO_MANY_PROPOSALS", `Not drafted: one question may draft at most ${MAX_PROPOSALS_PER_TURN} proposals. Tell the person what else you would propose.`), false);
+      }
       let args: unknown;
       try { args = call.arguments.trim() ? JSON.parse(call.arguments) : {}; } catch { return finish(failure("VALIDATION_ERROR", "The arguments are not valid JSON."), false); }
-      const parsed = capability.input.safeParse(args);
+      const parsed = tool.input.safeParse(args);
       if (!parsed.success) return finish(failure("VALIDATION_ERROR", `Invalid arguments. ${issues(parsed.error)}`), false);
       // Opening the ledger or parsing may have taken long enough for the answer to be stopped.
       if (signal?.aborted) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
       try {
-        return finish(await untilAborted(Promise.resolve(capability.handler(parsed.data as never, ledger)), signal), true);
+        // A draft is written before its call returns, so its ID is always waited for: the app must hear of every draft.
+        const work = tool.run(parsed.data, ledger);
+        const { value, proposal } = tool.proposal ? await work : await untilAborted(work, signal);
+        if (proposal) drafted++;
+        return finish(value, true, proposal);
       } catch (error) {
         if (error === STOPPED) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
         // A Saldo error is meant for the caller; anything else may carry internals, so it is not echoed.

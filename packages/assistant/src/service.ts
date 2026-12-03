@@ -21,6 +21,10 @@ export interface AssistantServiceOptions {
    * `db()` must return a fresh connection that nothing else holds or closes: the service opens at most one per call
    * and closes it when the call ends, so the host must not close it, cache it or hand it to another call. */
   context: () => CapabilityContext;
+  /** The ledger for one call of the drafting tool, opened for writing, with the same rules as `context`. Give it only
+   * when the ledger may be written: without it (read-only mode) the model is offered no drafting tool and is told it
+   * cannot propose anything. The model can only draft; applying is the person's, in the app. */
+  proposals?: () => CapabilityContext;
   /** Opens the sign-in page in the user's browser. */
   openExternal: (url: string) => Promise<void>;
   fetchImpl?: typeof fetch;
@@ -31,7 +35,6 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
   const now = options.now ?? (() => new Date());
   const session = createChatGptSession({ secrets: options.secrets, secretName: CHATGPT_SECRET, openExternal: options.openExternal, fetchImpl: options.fetchImpl, now });
   const provider = createResponsesClient({ session, fetchImpl: options.fetchImpl });
-  const tools = createToolBridge(options.capabilities, options.context);
   // One turn at a time; disconnecting stops it.
   let active: AbortController | null = null;
 
@@ -49,8 +52,10 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
         connectionId = await session.connectionId();
         if (input.connectionId !== undefined && connectionId !== input.connectionId) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
         model = await session.model();
-        instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context) });
+        instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context), proposals: Boolean(options.proposals) });
       } catch (error) { yield errorEvent(error, signal); return; }
+      // A bridge per turn, since it counts the proposals one question drafts.
+      const tools = createToolBridge(options.capabilities, options.context, options.proposals ? { proposals: options.proposals } : {});
       yield* runTurn({ provider, tools, model, instructions, history, question: String(input.question ?? ""), signal, connectionId });
     } finally {
       if (active === controller) active = null;

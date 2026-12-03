@@ -7,7 +7,11 @@ The agent explains those results; it does not compute balances or totals
 itself.
 
 The [desktop app's chat](desktop.md#chat) is a third way in: it offers the
-model the read tools of this MCP server, always redacted, and none that write.
+model the read tools of this MCP server, always redacted, none of its write
+tools, and one tool of its own, `propose_corrections`, that only drafts a batch
+of category corrections. The person applies or discards the draft in the app;
+the model cannot ([desktop.md](desktop.md#what-the-assistant-can-do)). `saldo
+mcp` does not serve that tool.
 
 ## What an agent works with
 
