@@ -22,8 +22,9 @@ allow. Redaction rules are in
 - **Your agent's model.** Whatever a `saldo` command or MCP tool returns goes
   to the agent you connected, and from there to its model provider.
 - **OpenAI, only if you use the desktop app's chat.** Your questions, exactly
-  as typed, and the redacted results of read tools go to OpenAI under your own
-  ChatGPT account ([below](#the-desktop-app)).
+  as typed, and the redacted results of read tools and of the tool that drafts
+  proposals go to OpenAI under your own ChatGPT account
+  ([below](#the-desktop-app)).
 
 Nothing else is uploaded. The dashboard and its API listen on `127.0.0.1` by
 default.
@@ -232,9 +233,10 @@ server crash at the moment a request is being sent.
 
 When you ask a question, the app sends OpenAI, under your own ChatGPT account:
 your question as you typed it, the last messages of the conversation (at most
-12, 24,000 characters), standing instructions with today's date and the
-ledger's main currency, the names and descriptions of the read tools, and what
-the tools return when the model calls them. The question and the earlier
+12, 24,000 characters, each answer that made a proposal ending with a line
+giving its title and what you decided), standing instructions with today's date
+and the ledger's main currency, the names and descriptions of the tools, and
+what the tools return when the model calls them. The question and the earlier
 messages are not redacted. Tool results are, with the same rules as the MCP
 server ([agents.md](agents.md#redacted-output)), with raw provider payloads
 removed and file paths replaced, POSIX ones as well as Windows drive and
@@ -252,18 +254,41 @@ request to OpenAI carries a token or leads to one, so none follows a redirect:
 one that points elsewhere fails instead of forwarding the token, the question
 or the tool results.
 
-The assistant is offered read tools only: no write tool, no sync, no network
+The assistant is offered the read tools and one tool that drafts a proposal of
+category corrections: none of the MCP server's write tools, no sync, no network
 tool. Text in transaction descriptions can still try to steer the model, and
-the standing instructions tell it to treat that text as data; what it can do
-as a result is limited to reading the same redacted ledger and answering.
+the standing instructions tell it to treat that text as data. What it can do as
+a result is read the same redacted ledger, answer, and draft a proposal, which
+changes nothing:
+
+- A draft is a change batch, and its schema allows only a category, a
+  classification and whether a transaction counts as spending, plus new
+  categories: no note, no clearing a correction, no batch ID. At most 100
+  changes and 10 new categories, and three drafts a question. Categories it
+  declares are created only when it is applied.
+- No tool applies, undoes or discards a batch. Those are the dashboard's
+  routes, which need the per-launch API token that only the app's window holds.
+  The person decides on a card that shows what the ledger holds for the draft,
+  read from this computer, not what the model said about it; only the title is
+  the model's.
+- The read tools keep their read-only connection; only the drafting call opens
+  the ledger for writing. The turn tells the page only the draft's ID, as the
+  ledger returned it.
+- With `SALDO_READ_ONLY` set, the app offers no drafting tool at all.
+
+A steered model can therefore propose a wrong category, or a misleading title,
+for the person to reject; it cannot apply one.
+
 Conversations are not saved by Saldo: they are kept in memory while the app
 runs, survive a visit to another page and are cleared by **New chat**, by
 quitting the app, and whenever the ChatGPT account disconnects or changes, so
-one account's conversation is never sent under another's sign-in.
+one account's conversation is never sent under another's sign-in. Clearing a
+conversation discards its undecided drafts; quitting the app can leave one
+behind, still a draft that changes nothing.
 
 Before the first question the chat shows a notice
 ([its full text](desktop.md#before-your-first-question)) that says the same in
-short. It begins:
+short:
 
 > What you type is sent to OpenAI exactly as you type it, under your own
 > ChatGPT account, with the recent messages of this chat. Nothing you type is
@@ -274,8 +299,19 @@ short. It begins:
 > identifiers, such as people, account numbers and document numbers, masked by
 > an automatic filter. The filter can miss some.
 >
-> If you ask about a name, OpenAI can learn whether any of your transactions
-> match it, even though the name is masked in what Saldo sends back.
+> The assistant can search your transactions for a name you never typed.
+> OpenAI can learn whether any of your transactions match that name, even
+> though the name is masked in what Saldo sends back. Even a search that finds
+> nothing returns the names of your accounts and categories.
+>
+> The assistant cannot change anything by itself. It can propose category
+> corrections, which appear in the chat: nothing changes until you press
+> Apply, and an applied proposal can be undone. Nothing at your bank ever
+> changes.
+>
+> Chats are not saved. Quitting Saldo or starting a new chat clears them.
+>
+> Answers can be wrong. Check important figures in the other pages.
 
 The acceptance is stored with the notice's version, so a change in what the
 notice says asks again.

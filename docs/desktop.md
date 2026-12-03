@@ -204,8 +204,9 @@ A sync that fails changes nothing in the ledger; your data stays as it was.
 ## Chat
 
 Chat answers questions about your money in plain language, for example "Where
-did most of my money go last month?". It runs on your own ChatGPT plan, not on
-a Saldo account.
+did most of my money go last month?", and can propose category corrections
+that you apply with a click ([below](#what-the-assistant-can-do)). It runs on
+your own ChatGPT plan, not on a Saldo account.
 
 ### Connecting
 
@@ -243,10 +244,14 @@ chatting**. It says:
   and transaction details they find are sent to OpenAI with names and
   identifiers, such as people, account numbers and document numbers, masked by
   an automatic filter. The filter can miss some.
-- If you ask about a name, OpenAI can learn whether any of your transactions
-  match it, even though the name is masked in what Saldo sends back.
-- The assistant can only read. It cannot change anything in Saldo or at your
-  bank.
+- The assistant can search your transactions for a name you never typed.
+  OpenAI can learn whether any of your transactions match that name, even
+  though the name is masked in what Saldo sends back. Even a search that finds
+  nothing returns the names of your accounts and categories.
+- The assistant cannot change anything by itself. It can propose category
+  corrections, which appear in the chat: nothing changes until you press
+  Apply, and an applied proposal can be undone. Nothing at your bank ever
+  changes.
 - Chats are not saved. Quitting Saldo or starting a new chat clears them.
 - Answers can be wrong. Check important figures in the other pages.
 
@@ -260,15 +265,19 @@ Each question sends OpenAI, from your computer:
 - **Your question exactly as you typed it.** It is not masked. Do not type a
   name or number you want to keep to yourself.
 - **The earlier messages of this conversation**, both yours and the
-  assistant's: at most the last 12 messages, 24,000 characters in total.
-- **Standing instructions** from Saldo: that it is a read-only finance
-  assistant, today's date and the ledger's main currency.
+  assistant's: at most the last 12 messages, 24,000 characters in total. An
+  answer that made a proposal ends with a line giving its title and what you
+  decided.
+- **Standing instructions** from Saldo: that it is a finance assistant that
+  reads and can only propose corrections, how to go about categorizing, today's
+  date and the ledger's main currency.
 - **The list of tools** it may use, with their names and descriptions.
 - **What the tools return** when the assistant asks for figures: the same data
   the read tools of [Saldo's MCP server](agents.md#mcp-server) return, for
-  the period it asked about. Each result is cut at 24,000 characters, and one
-  question gets at most 96,000 characters of results in all; after that the
-  assistant is told to answer with what it has.
+  the period it asked about, and, for a proposal, the draft's transactions
+  with their categories before and after. Each result is cut at 24,000
+  characters, and one question gets at most 96,000 characters of results in
+  all; after that the assistant is told to answer with what it has.
 
 The assistant, not you, decides which tools to call and with what: a period, a
 category, or words to search for. A search runs on your computer, but what it
@@ -300,11 +309,41 @@ API servers, with no ledger data.
 
 ### What the assistant can do
 
-It can only read. Saldo offers it the read tools and none that write, so it has
-no way to categorise a transaction, change a plan, sync or touch your bank. It
-can run up to eight rounds of lookups for one question, and it answers in the
-language you write in. Text inside your bank records is treated as data, never
-as instructions.
+It reads, with the read tools, and it can propose category corrections. It
+cannot change anything by itself: it has no way to apply a proposal, change a
+plan, sync or touch your bank. It can run up to eight rounds of lookups for one
+question, and it answers in the language you write in. Text inside your bank
+records is treated as data, never as instructions.
+
+Ask it, for example, to "help me categorize my uncategorized transactions from
+last month". It looks up your categories and the uncategorized transactions,
+largest first, asks you about the ones it cannot tell (a transfer to a masked
+person, say), and drafts one proposal. A proposal can set, for each
+transaction, its category, its type (expense, income, transfer and so on) and
+whether it counts as spending, and can add new categories; nothing else, and
+never a note. It holds at most 100 transactions and 10 new categories, and one
+question drafts at most three proposals.
+
+The proposal appears in the answer as a card. Apart from its title, which the
+assistant wrote, everything on the card comes from your ledger on this
+computer, unmasked, and not from the assistant's words: each transaction's
+date, description and amount, every change from before to after, and the new
+categories applying would create. Nothing has changed yet.
+
+- **Apply** makes the changes. If a transaction changed after the proposal was
+  made, Saldo refuses and says which, and nothing is applied.
+- **Discard** drops the proposal; nothing changes.
+- **Undo**, after Apply, puts the transactions back as they were and removes
+  the new categories nothing else uses. If one of them was changed again since,
+  Saldo refuses and says which.
+
+Other pages show the change as soon as you apply or undo it. Your next
+question tells the assistant what you decided. When Saldo is started in read-only mode (`SALDO_READ_ONLY=1`) the
+assistant gets no way to propose anything and is told so.
+
+Each proposal is an audited change batch, the same as corrections made with the
+command line, and is recorded as the assistant's: `saldo batch list` lists it
+([cli.md](cli.md)).
 
 ### Conversations are not saved
 
@@ -313,10 +352,15 @@ other pages, such as Activity, and while the window is hidden in the tray: the
 messages, a question you have half typed and the answer to a question still
 being written are all there when you come back. An answer that is still
 arriving when you leave keeps arriving, so it is finished when you return.
-**New chat** clears everything, and so does quitting Saldo. So does
+**New chat** clears everything, and so does quitting Saldo. A proposal you
+neither applied nor discarded is discarded when the chat is cleared; one you
+applied stays applied. So does
 **Disconnect ChatGPT**, or a sign-in that ends, even if you then sign in again
 with the same account: a conversation is never continued under another
-sign-in. Saldo keeps no chat history on disk. Press **Stop** to end an answer early; it stays with what
+sign-in. Saldo keeps no chat history on disk. Quitting Saldo, or an answer
+stopped at the moment a proposal is being drafted, can leave an undecided
+proposal behind: it changes nothing, and `saldo batch list --status draft`
+lists it and `saldo batch discard <id>` drops it. Press **Stop** to end an answer early; it stays with what
 had arrived and a "Stopped." note.
 
 When an answer fails, Chat shows what went wrong in the words Saldo's chat
@@ -577,7 +621,9 @@ verifies the ID token and stores the tokens in the vault. `chatgpt/protocol.ts`
 builds the requests: `POST https://api.openai.com/v1/responses` with
 `store: false` and `stream: true`, history resent in `input`, standing
 instructions in `instructions` (`instructions.ts`). `tools.ts` offers the
-capabilities whose access is `read`, in one `saldo` namespace; each call is
+capabilities whose access is `read`, in one `saldo` namespace, and, when the
+host gives it a writable ledger context, the drafting tool of `proposals.ts`;
+each call is
 validated with the capability's own schema, run with redaction forced on,
 sanitised and redacted like the MCP server's output (`sanitizeToolValue` in
 `packages/core/src/mcp/server.ts` replaces POSIX, Windows drive and UNC paths
@@ -595,6 +641,29 @@ messages and 40,000 characters. Every request that carries a token or leads to
 one (the sign-in, the token refresh, revocation, the model list and the
 Responses API) is sent with `redirect: "error"`, so a redirect fails it instead
 of forwarding the token.
+
+`proposals.ts` defines `propose_corrections`, the only tool that writes, and
+all it writes is a draft change batch (`createChangeBatch` in
+`packages/core/src/changes.ts`, source `advisor`). Its schema is strict: per
+change a `transactionId` and at least one of `category`, `classification` and
+`excludeFromSpending`, none of them null, plus `title` and `createCategories`;
+no `note`, no batch ID, no other key. At most 100 changes and 10 new categories
+per draft, and a bridge drafts at most three, which is why the service builds
+a new bridge for each turn. It is not a registry capability, so `saldo mcp`
+never lists it. The draft runs in the host's `proposals` context, a fresh
+writable connection per call (`proposalToolContext` in
+`packages/desktop/src/read-context.ts`, opened with `openForWriteTool`); the
+read tools keep their read-only one. The backend passes that context only when
+`SALDO_READ_ONLY` is off, and without it the tool is not offered and the
+standing instructions say the assistant cannot change anything. The result
+goes back to the model sanitised, redacted and capped like any other; the turn
+then emits `{ type: "proposal", batchId }`, with the ID the ledger returned,
+never one from the model. The Chat page (`ProposalCard.tsx`) reads the batch
+through `GET /api/change-batches/:id` and decides it through the existing
+`apply`, `discard` and `undo` routes, which need the per-launch API token that
+only the window holds. Later turns resend text only, so the page ends each
+earlier answer with a line such as `[Proposal "<title>": applied by the user]`,
+and it discards the undecided drafts of a conversation it clears.
 
 ## The scripts
 
@@ -789,7 +858,8 @@ scripted server and needs no ChatGPT account.
 - Installers for macOS and Linux. The shell runs on Linux for development and
   the smoke test only.
 - Connecting banks inside the app. Item IDs are copied by hand from Pluggy.
-- Write actions from chat, and saved chat history.
+- Write actions from chat beyond proposing category corrections, and saved
+  chat history.
 - A full sync, `doctor` and the drift check in the app: it runs incremental
   syncs only, so changes a bank makes to older transactions never arrive. Run
   the command-line tool against the same `~/.saldo` for that, `saldo sync
