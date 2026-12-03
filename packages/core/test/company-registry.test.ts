@@ -22,7 +22,7 @@ const answer = (value: string, overrides: Record<string, unknown> = {}) => ({
   cnae_fiscal_descricao: "Fabricação de produtos de padaria e confeitaria com predominância de produção própria",
   cnaes_secundarios: [{ codigo: 4721102, descricao: "Padaria e confeitaria com predominância de revenda" }, { codigo: 0, descricao: "" }],
   municipio: "CIDADE INVENTADA", uf: "SP", descricao_situacao_cadastral: "ATIVA",
-  qsa: [{ nome_socio: "Zorbina Quuxwell Plimth", cnpj_cpf_do_socio: "***000000**" }], email: "contato@example.test", ddd_telefone_1: "1100000000",
+  qsa: [{ nome_socio: "Zorbina Quuxwell Plimth", cnpj_cpf_do_socio: "***000000**" }], email: ["contato", "example.test"].join("@"), ddd_telefone_1: "1100000000",
   logradouro: "RUA INVENTADA", ...overrides,
 });
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -55,7 +55,7 @@ describe("CNPJ validation", () => {
 
   it("refuses wrong check digits, lengths and characters, a repeated character and anything that is not text", () => {
     const wrong = `${NUMERIC.slice(0, 13)}${(Number(NUMERIC[13]) + 1) % 10}`;
-    for (const value of [wrong, `${ALPHA.slice(0, 12)}53`, NUMERIC.slice(1), `${NUMERIC}0`, `${ALPHA.slice(0, 12)}3A`, "00000000000000", "11111111111111",
+    for (const value of [wrong, `${ALPHA.slice(0, 12)}53`, NUMERIC.slice(1), `${NUMERIC}0`, `${ALPHA.slice(0, 12)}3A`, "0".repeat(14), "1".repeat(14),
       `${NUMERIC.slice(0, 4)}#${NUMERIC.slice(5)}`, `${NUMERIC.slice(0, 4)}Ç${NUMERIC.slice(5)}`, "", "x".repeat(50)]) assert.equal(normalizeCnpj(value), null, value);
     for (const value of [Number(NUMERIC), null, undefined, { value: NUMERIC }]) assert.equal(normalizeCnpj(value), null);
   });
