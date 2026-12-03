@@ -145,10 +145,11 @@ test.describe("spending and income", () => {
     await expect(byMonth(page)).toBeVisible();
     await expect(page.locator(".flow-head").getByRole("heading", { name: "By month" })).toHaveCount(0);
     // A block for every category in the list, and one for Uncategorized, which the list keeps apart.
-    const categories = await page.locator(".flow-list > li:not(.flow-uncategorized) .flow-row-label").allTextContents();
-    expect(categories.length).toBeGreaterThan(3);
-    await expect(map(page).locator(".flow-tile[data-kind=row]")).toHaveCount(categories.length);
-    expect(sorted(await map(page).locator(".flow-tile[data-kind=row]").evaluateAll((tiles) => tiles.map((item) => item.getAttribute("data-key"))))).toEqual(sorted(categories));
+    // Read together and retried: the chart draws its blocks a moment after the list has its rows.
+    const listed = () => page.locator(".flow-list > li:not(.flow-uncategorized) .flow-row-label").allTextContents();
+    const mapped = () => map(page).locator(".flow-tile[data-kind=row]").evaluateAll((tiles) => tiles.map((item) => item.getAttribute("data-key")));
+    await expect.poll(async () => (await listed()).length).toBeGreaterThan(3);
+    await expect.poll(async () => JSON.stringify(sorted(await mapped())) === JSON.stringify(sorted(await listed()))).toBe(true);
     await expect(map(page).locator(".flow-tile[data-kind=uncategorized]")).toHaveAttribute("data-key", "Uncategorized");
     await expect(map(page).locator(".flow-tile[data-kind=pooled]")).toHaveCount(0);
 
