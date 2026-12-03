@@ -52,6 +52,10 @@ range in the top bar:
 - **Uncategorized** sits apart from the ranked categories with its amount and
   count. In the desktop app, **Categorize in chat** opens Chat with a request to
   categorize those transactions; plain `saldo serve` has no Chat, so no button.
+  The request holds only the period and the filters that are on, in fixed
+  words (PIX, boleto, transfer, other) and, for a card, its account ID rather
+  than its name, because Chat sends a question to OpenAI as written
+  ([what the chat sends](privacy-and-security.md#what-the-chat-sends)).
 
 Spending is what the overview counts as spending: expenses not excluded from
 spending; income is what it counts as income. Pending charges dated ahead are

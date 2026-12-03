@@ -237,8 +237,10 @@ your question as you typed it, the last messages of the conversation (at most
 giving its title and what you decided), standing instructions with today's date
 and the ledger's main currency, the names and descriptions of the tools, and
 what the tools return when the model calls them. The question and the earlier
-messages are not redacted. Tool results are, with the same rules as the MCP
-server ([agents.md](agents.md#redacted-output)), with raw provider payloads
+messages are not redacted, so the question that **Categorize in chat** on
+Spending and Income prepares holds only dates, fixed words and, for a card,
+its account ID instead of its name. Tool results are, with the same rules as
+the MCP server ([agents.md](agents.md#redacted-output)), with raw provider payloads
 removed and file paths replaced, POSIX ones as well as Windows drive and
 network (UNC) paths. Each result is cut at 24,000 characters, and one question
 gathers at most 96,000 characters of tool results across all its lookups;
