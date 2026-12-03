@@ -8,7 +8,7 @@ import { ProposalCard, type ProposalState, type ProposalStatus } from "./Proposa
 
 const NOTICE_KEY = "saldo-chat-notice";
 // The version of the notice that was accepted. A change to what the notice means gets a new one, so it is shown again.
-const NOTICE_VERSION = "4";
+const NOTICE_VERSION = "5";
 // The server resends history to the model on every turn, so only the most recent exchanges travel with a question.
 const HISTORY_MESSAGES = 12;
 const HISTORY_CHARS = 24_000;
@@ -304,8 +304,9 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     <h2 id="chat-notice-title">Before your first question</h2>
     <ul>
       <li>What you type is sent to OpenAI exactly as you type it, under your own ChatGPT account, with the recent messages of this chat. Nothing you type is masked.</li>
-      <li>The assistant chooses which of Saldo's read-only lookups to use. The figures and transaction details they find are sent to OpenAI with names and identifiers, such as people, account numbers and document numbers, masked by an automatic filter. The filter can miss some.</li>
-      <li>The assistant can search your transactions for a name you never typed. OpenAI can learn whether any of your transactions match that name, even though the name is masked in what Saldo sends back. Even a search that finds nothing returns the names of your accounts and categories.</li>
+      <li>To answer, Saldo sends the relevant transactions to ChatGPT as they are stored, including the names of people and companies, descriptions and amounts. Nothing is hidden or replaced: whatever your bank wrote in a description, such as a document number or a PIX key, is sent too.</li>
+      <li>The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.</li>
+      <li>Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.</li>
       <li>The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Nothing at your bank ever changes.</li>
       <li>Chats are not saved. Quitting Saldo or starting a new chat clears them.</li>
       <li>Answers can be wrong. Check important figures in the other pages.</li>

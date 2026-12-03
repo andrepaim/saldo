@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 import { connectedAccount, type HostMock, MODELS, mockDesktopHost, signedOut, sse, streamingTurns, type Account } from "./desktop-host";
 import { seeded } from "./fixture.mjs";
 
-const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "4"));
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "5"));
 const ask = async (page: Page, question: string) => {
   await page.getByLabel("Your question").fill(question);
   await page.getByLabel("Your question").press("Enter");
@@ -26,9 +26,10 @@ test.describe("desktop chat", () => {
     await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();
     const notice = page.locator(".chat-notice");
     await expect(notice).toContainText("What you type is sent to OpenAI exactly as you type it, under your own ChatGPT account, with the recent messages of this chat. Nothing you type is masked.");
-    await expect(notice).toContainText("The assistant chooses which of Saldo's read-only lookups to use.");
-    await expect(notice).toContainText("names and identifiers, such as people, account numbers and document numbers, masked by an automatic filter. The filter can miss some.");
-    await expect(notice).toContainText("The assistant can search your transactions for a name you never typed. OpenAI can learn whether any of your transactions match that name, even though the name is masked in what Saldo sends back. Even a search that finds nothing returns the names of your accounts and categories.");
+    await expect(notice).toContainText("To answer, Saldo sends the relevant transactions to ChatGPT as they are stored, including the names of people and companies, descriptions and amounts. Nothing is hidden or replaced: whatever your bank wrote in a description, such as a document number or a PIX key, is sent too.");
+    await expect(notice).toContainText("The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.");
+    await expect(notice).toContainText("Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.");
+    await expect(notice).not.toContainText("masked by an automatic filter");
     await expect(notice).not.toContainText("If you ask about a name");
     await expect(notice).not.toContainText("before anything leaves this computer");
     await expect(notice).toContainText("The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Nothing at your bank ever changes.");
@@ -45,8 +46,8 @@ test.describe("desktop chat", () => {
     await mockDesktopHost(page, { account: connectedAccount() });
     await page.goto("/#settings");
     // "accepted" is the first version; "2" the one that said only a name the user asked about is searched; "3" the one
-    // that said the assistant can only read.
-    for (const version of ["accepted", "2", "3"]) {
+    // that said the assistant can only read; "4" the one that said names were masked.
+    for (const version of ["accepted", "2", "3", "4"]) {
       await page.evaluate((value) => localStorage.setItem("saldo-chat-notice", value), version);
       await page.goto("/#chat"); await page.reload();
       await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();

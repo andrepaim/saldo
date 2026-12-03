@@ -240,14 +240,15 @@ chatting**. It says:
 - What you type is sent to OpenAI exactly as you type it, under your own
   ChatGPT account, with the recent messages of this chat. Nothing you type is
   masked.
-- The assistant chooses which of Saldo's read-only lookups to use. The figures
-  and transaction details they find are sent to OpenAI with names and
-  identifiers, such as people, account numbers and document numbers, masked by
-  an automatic filter. The filter can miss some.
-- The assistant can search your transactions for a name you never typed.
-  OpenAI can learn whether any of your transactions match that name, even
-  though the name is masked in what Saldo sends back. Even a search that finds
-  nothing returns the names of your accounts and categories.
+- To answer, Saldo sends the relevant transactions to ChatGPT as they are
+  stored, including the names of people and companies, descriptions and
+  amounts. Nothing is hidden or replaced: whatever your bank wrote in a
+  description, such as a document number or a PIX key, is sent too.
+- The assistant chooses which of Saldo's read-only lookups to use, so it can
+  read transactions you did not ask about, and the names of your accounts and
+  categories.
+- Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
+  never given to the assistant.
 - The assistant cannot change anything by itself. It can propose category
   corrections, which appear in the chat: nothing changes until you press
   Apply, and an applied proposal can be undone. Nothing at your bank ever
@@ -258,7 +259,7 @@ chatting**. It says:
 Saldo remembers that you accepted it. If the notice later changes in meaning,
 it is shown again, once, before your next question.
 
-### What is sent to OpenAI, and what is masked
+### What is sent to OpenAI
 
 Each question sends OpenAI, from your computer:
 
@@ -280,26 +281,23 @@ Each question sends OpenAI, from your computer:
   all; after that the assistant is told to answer with what it has.
 
 The assistant, not you, decides which tools to call and with what: a period, a
-category, or words to search for. A search runs on your computer, but what it
-finds tells OpenAI whether matching transactions exist, so searching for a
-name shows whether that name is in your records even when it is masked in the
-result.
+category, or words to search for. It can read transactions you did not ask
+about.
 
-Everything a tool returns goes through [redaction](agents.md#redacted-output)
-first. It masks:
+Nothing in what the tools return is anonymized. Transactions reach OpenAI as
+your ledger stores them: descriptions, the names of the people and companies
+you paid or were paid by, your own name where the bank put it in a
+description, amounts, dates, categories and account names. Whatever your bank
+wrote in a description, such as a CPF or CNPJ, a phone number, an e-mail
+address or a PIX key, is sent too. So every question you ask can send names and
+descriptions from your records to OpenAI, under your ChatGPT account.
 
-- your own name and every other person or party the ledger knows;
-- tax numbers (CPF and CNPJ), phone numbers, e-mail addresses, links;
-- PIX keys, long identifiers, card numbers and account numbers;
-- anything that looks like a credential.
-
-It does not mask amounts, dates, categories, account names or statuses, and
-card-merchant descriptions stay unless they contain a known name. Raw bank
-records are never returned, and file paths, Windows ones such as
-`C:\Users\...` and network paths such as `\\server\share` included, are
-replaced by `[PATH]`. The name
-detection is heuristic: it reduces what leaves your computer and cannot
-guarantee that nothing personal does.
+Two things are still kept out of every result: raw bank records (the payloads
+Pluggy delivers, which hold account and document numbers that the tools never
+show), and file paths, Windows ones such as `C:\Users\...` and network paths
+such as `\\server\share` included, which are replaced by `[PATH]`. Your Pluggy keys and your ChatGPT sign-in are kept in the app's
+encrypted vault, which no tool is given, so they never appear in what the
+assistant reads; the sign-in travels only as the authorization of each request.
 
 Saldo asks OpenAI not to store the conversation. What OpenAI does with it is
 governed by your ChatGPT account and OpenAI's terms, not by Saldo.
@@ -317,11 +315,11 @@ records is treated as data, never as instructions.
 
 Ask it, for example, to "help me categorize my uncategorized transactions from
 last month". It looks up your categories and the uncategorized transactions,
-largest first, asks you about the ones it cannot tell (a transfer to a masked
-person, say), and drafts one proposal. A proposal can set, for each
-transaction, its category, its type (expense, income, transfer and so on) and
-whether it counts as spending, and can add new categories; nothing else, and
-never a note. It holds at most 100 transactions and 10 new categories, and one
+largest first, asks you about the ones it cannot tell (a transfer to a person
+whose description does not say what it was for, say), and drafts one proposal.
+A proposal can set, for each transaction, its category, its type (expense,
+income, transfer and so on) and whether it counts as spending, and can add new
+categories; nothing else, and never a note. It holds at most 100 transactions and 10 new categories, and one
 question drafts at most three proposals.
 
 The proposal appears in the answer as a card. Apart from its title, which the
@@ -624,10 +622,12 @@ instructions in `instructions` (`instructions.ts`). `tools.ts` offers the
 capabilities whose access is `read`, in one `saldo` namespace, and, when the
 host gives it a writable ledger context, the drafting tool of `proposals.ts`;
 each call is
-validated with the capability's own schema, run with redaction forced on,
-sanitised and redacted like the MCP server's output (`sanitizeToolValue` in
-`packages/core/src/mcp/server.ts` replaces POSIX, Windows drive and UNC paths
-with `[PATH]`), and cut at 24,000 characters. `turn.ts` runs at most eight tool
+validated with the capability's own schema, run with redaction forced off
+(the context says `redact: false`, so the safe query builds an unredacted
+snapshot), sanitised like the MCP server's output but not redacted
+(`sanitizeToolValue` in `packages/core/src/mcp/server.ts` drops raw provider
+payload keys and replaces POSIX, Windows drive and UNC paths with `[PATH]`),
+and cut at 24,000 characters. `turn.ts` runs at most eight tool
 rounds and at most eight calls per round, one turn at a time, and gives one
 question a budget of 96,000 characters of tool results across its rounds
 (`MAX_TURN_TOOL_CHARS`). Each
@@ -656,7 +656,7 @@ writable connection per call (`proposalToolContext` in
 read tools keep their read-only one. The backend passes that context only when
 `SALDO_READ_ONLY` is off, and without it the tool is not offered and the
 standing instructions say the assistant cannot change anything. The result
-goes back to the model sanitised, redacted and capped like any other; the turn
+goes back to the model sanitised and capped like any other, unredacted; the turn
 then emits `{ type: "proposal", batchId }`, with the ID the ledger returned,
 never one from the model. The Chat page (`ProposalCard.tsx`) reads the batch
 through `GET /api/change-batches/:id` and decides it through the existing
