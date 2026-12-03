@@ -940,6 +940,15 @@ export function getFlows(db: SqliteDatabase, filters: FlowFilters) {
     .sort((a, b) => a.kind !== b.kind ? (a.kind === "card" ? -1 : 1)
       : a.kind === "card" ? b.amount - a.amount || a.label.localeCompare(b.label) : methodOrder.indexOf(a.key) - methodOrder.indexOf(b.key));
 
+  // The chosen category and merchant as the page shows them (label, cut when long) and by their whole stored name, from
+  // any row of the scope whatever the sources; with none, the key the request gave is all there is.
+  const named = all.find((row) => scope.matches(row, true));
+  const selection = (key: string, name: string | undefined, max: number) => ({ key, label: fitLabel(name ?? key, max), name: name ?? key });
+  const selected = {
+    ...(filters.category ? { category: selection(filters.category, named && flowCategory(named), FLOW_CATEGORY_MAX) } : {}),
+    ...(filters.merchant ? { merchant: selection(filters.merchant, named && flowMerchant(named), FLOW_MERCHANT_MAX) } : {}),
+  };
+
   const by = filters.merchant ? null : filters.category ? "merchant" as const : "category" as const;
   const groups = new Map<string, Tally & { key: string; label: string }>();
   const uncategorized = { amount: 0, count: 0 };
@@ -973,6 +982,7 @@ export function getFlows(db: SqliteDatabase, filters: FlowFilters) {
     total: { amount, count: local.length, previousAmount, deltaPct: pctChange(amount, previousAmount) },
     monthly: [...monthMap.entries()].map(([month, value]) => ({ month, amount: money(value.amount), count: value.count })),
     sources,
+    selected,
     ...(breakdown ? { breakdown } : {}),
     uncategorized: { amount: money(uncategorized.amount), count: uncategorized.count },
     otherCurrencies: [...foreign.entries()].map(([currency, value]) => ({ currency, amount: money(value.amount), count: value.count }))

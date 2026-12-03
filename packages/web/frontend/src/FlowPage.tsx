@@ -10,11 +10,14 @@ import type { Period } from "./types";
 export type FlowDirection = "spending" | "income";
 type Tally = { amount: number; count: number };
 type Source = Tally & { key: string; label: string; kind: "card" | "method" };
+type Selection = { key: string; label: string; name: string };
 type Flows = {
   period: Period; direction: FlowDirection; currency: string;
   total: Tally & { previousAmount: number; deltaPct: number | null };
   monthly: Array<Tally & { month: string }>;
   sources: Source[];
+  // The chosen category and merchant: the key the address and the filters carry, the label shown, and the whole name.
+  selected: { category?: Selection; merchant?: Selection };
   breakdown?: { by: "category" | "merchant"; rows: Array<Tally & { key: string; label: string; share: number }> };
   uncategorized: Tally;
   otherCurrencies: Array<Tally & { currency: string }>;
@@ -135,11 +138,16 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
   const data = flows?.scope === scope ? flows.body : null;
   const rows = list?.pageQuery === pageQuery ? list.body : null;
   const labelOf = (key: string) => sources.find((source) => source.key === key)?.label ?? key;
-  const categorize = onCategorize && (() => onCategorize(categorizeRequest(direction, period, drill.sources.map(labelOf), drill.merchant)));
+  // A long name's key ends in a short code; what the page shows is the label, and what Chat is asked about the whole
+  // name. Until the answer for this scope arrives, the key stands in for both.
+  const categoryLabel = data?.selected.category?.label ?? drill.category;
+  const merchantLabel = data?.selected.merchant?.label ?? drill.merchant;
+  const merchantName = data?.selected.merchant?.name ?? drill.merchant;
+  const categorize = onCategorize && (() => onCategorize(categorizeRequest(direction, period, drill.sources.map(labelOf), merchantName)));
 
   const crumbs: Array<{ label: string; to?: Drill }> = [{ label: words.title, to: { sources: drill.sources, list: false } }];
-  if (drill.category) crumbs.push({ label: drill.category, to: { sources: drill.sources, category: drill.category, list: false } });
-  if (drill.merchant) crumbs.push({ label: drill.merchant, to: { ...drill, list: false } });
+  if (drill.category && categoryLabel) crumbs.push({ label: categoryLabel, to: { sources: drill.sources, category: drill.category, list: false } });
+  if (drill.merchant && merchantLabel) crumbs.push({ label: merchantLabel, to: { ...drill, list: false } });
   if (drill.list && !drill.merchant) crumbs.push({ label: "All transactions" });
 
   const money = (value: number) => inCurrency(data?.currency ?? "BRL", value);
@@ -187,12 +195,12 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
         <button type="button" className="secondary flow-categorize" onClick={categorize}>Categorize in chat</button>
       </div>}
       <div className="flow-head">
-        <Metric label={drill.merchant ?? drill.category ?? words.title} value={money(data.total.amount)} note={plural(data.total.count, "transaction")}
+        <Metric label={merchantLabel ?? categoryLabel ?? words.title} value={money(data.total.amount)} note={plural(data.total.count, "transaction")}
           tone={direction === "spending" ? "orange" : "green"} delta={data.total.deltaPct} lowerIsBetter={direction === "spending"} />
         {by ? <Card title={words.map} subtitle={`Bigger blocks are bigger amounts. ${by === "category" ? "Choose a category to look inside." : "Choose a merchant to see its transactions."}`} className="flow-map">
           {empty ? <Empty small message={emptyMessage} />
             : <FlowTreemap rows={ranked} uncategorized={showUncategorized ? data.uncategorized.amount : 0} total={data.total.amount} money={money}
-              label={`${drill.category ?? words.title} by ${by}`} onOpen={open} onPooled={toList} />}
+              label={`${categoryLabel ?? words.title} by ${by}`} onOpen={open} onPooled={toList} />}
         </Card> : byMonth}
       </div>
       {by && !empty && byMonth}
@@ -215,7 +223,7 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
         </ul>
         <button type="button" className="flow-view-all" onClick={() => go({ ...drill, list: true })}>View all {plural(data.total.count, "transaction")}</button>
       </Card>}
-      {listing && !empty && <Card title={drill.merchant ?? "Transactions"} subtitle={rows ? plural(rows.total, "transaction") : "Loading transactions…"}>
+      {listing && !empty && <Card title={merchantLabel ?? "Transactions"} subtitle={rows ? plural(rows.total, "transaction") : "Loading transactions…"}>
         {rows && <div className="table-wrap"><table className="flow-table"><thead><tr>
           <SortHeader label="Date" col="date" sort={sort} onSort={toggleSort} /><th>Description</th><th>Category</th><th>{words.via}</th>
           <SortHeader label="Amount" col="amount" sort={sort} onSort={toggleSort} className="amount" />

@@ -73,7 +73,8 @@ under **No description**. A category or merchant name longer than a
 drill-down takes (80 and 200 characters) is shown cut, marked with an
 ellipsis; its place in the address is the cut start and a short code made
 from the whole name, so it can still be opened, and two long names that start
-alike stay apart.
+alike stay apart. The breadcrumb and headings show the cut name, and
+**Categorize in chat** names a merchant in full.
 
 The other pages have no sidebar button for now. They still open from their
 address: `#plan`, `#flexible`, `#cards`, `#activity` and `#review`.

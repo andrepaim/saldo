@@ -272,4 +272,19 @@ describe("spending drill-down keys", () => {
     const blank = shopping.find((row) => row.label === "No description");
     assert.deepEqual(blank && [blank.key, blank.count], ["No description", 2]);
   });
+
+  it("names the chosen category and merchant in full and as the page shows them", async () => {
+    const scope = "direction=spending&from=2026-08-01&to=2026-08-31";
+    const long = ((await get(`/api/flows?${scope}&category=Shopping`)).json().breakdown.rows as Array<{ key: string; label: string; count: number }>)
+      .find((row) => row.count === 2 && row.label.startsWith("Invented Market"));
+    assert.ok(long && long.key !== long.label, "the long merchant's key is not its label");
+    const opened = (await get(`/api/flows?${scope}&${new URLSearchParams({ category: "Shopping", merchant: long.key })}`)).json();
+    assert.deepEqual(opened.selected.category, { key: "Shopping", label: "Shopping", name: "Shopping" });
+    assert.deepEqual(opened.selected.merchant, { key: long.key, label: long.label, name: longMerchant });
+    assert.ok(opened.selected.merchant.label.endsWith("…") && !opened.selected.merchant.label.includes(long.key.slice(-8)), "the label carries no hash");
+    const category = ((await get(`/api/flows?${scope}`)).json().breakdown.rows as Array<{ key: string }>).find((row) => row.key.startsWith("Invented Category"));
+    assert.ok(category);
+    assert.equal((await get(`/api/flows?${scope}&${new URLSearchParams({ category: category.key })}`)).json().selected.category.name, longCategory);
+    assert.deepEqual((await get(`/api/flows?${scope}`)).json().selected, {});
+  });
 });

@@ -287,6 +287,28 @@ test.describe("spending in the desktop app", () => {
     expect(questions()[2].question).toMatch(new RegExp(`^Help me categorize my uncategorized spending from \\S+ to \\S+\\. Only the ones from: ${seeded.uncategorized.description}\\.$`));
   });
 
+  test("a long merchant shows its label and Chat is asked about its whole name", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "5"));
+    const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "done" }]) }) } });
+    // The fixture has no name past the limit, so the answer stands in for one: a key, a cut label and the whole name.
+    const name = "Invented Long Shop ".repeat(12).trim();
+    const label = `${name.slice(0, 199)}…`;
+    await page.route("**/api/flows?*", async (route) => {
+      const body = await (await route.fetch()).json();
+      if (!new URL(route.request().url()).searchParams.has("merchant")) return route.fulfill({ json: body });
+      await route.fulfill({ json: { ...body, selected: { ...body.selected, merchant: { key: body.selected.merchant.key, label, name } } } });
+    });
+    await page.goto(`/#spending?category=Uncategorized&merchant=${encodeURIComponent(seeded.uncategorized.description)}`);
+    await expect(current(page)).toHaveText(label);
+    await expect(page.locator(".flow-head .metric")).toContainText(label);
+    // The address keeps the key.
+    expect(await page.evaluate(() => new URLSearchParams(location.hash.slice(location.hash.indexOf("?") + 1)).get("merchant"))).toBe(seeded.uncategorized.description);
+    await page.locator(".flow-callout").getByRole("button", { name: "Categorize in chat" }).click();
+    await expect.poll(() => mock.sent("POST", "/api/assistant/turns").length).toBe(1);
+    const question = (mock.sent("POST", "/api/assistant/turns")[0].body as { question: string }).question;
+    expect(question.endsWith(` Only the ones from: ${name}.`)).toBe(true);
+  });
+
   test("a request made before ChatGPT is connected is dropped when the person leaves Chat", async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "5"));
     const mock = await mockDesktopHost(page, { on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "done" }]) }) } });
