@@ -9,13 +9,14 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { createCategory } from "../src/categories.js";
 import { openDatabase } from "../src/database.js";
+import { addLocalRule } from "../src/local-rules.js";
 import { sanitizeToolValue } from "../src/mcp/server.js";
 
 // `saldo mcp` over stdio, end to end: the core binary is spawned as a real
 // MCP server and driven by the SDK's client. All data is invented.
 const cliPath = fileURLToPath(new URL("../dist/src/cli/index.js", import.meta.url));
 const READ = ["status", "overview", "transaction_search", "transaction_show", "category_list", "category_summary", "merchant_list", "card_list",
-  "card_spending", "card_show", "pix_summary", "spending_audit", "portfolio", "query_schema", "query_run", "batch_list", "batch_show"];
+  "card_spending", "card_show", "pix_summary", "spending_audit", "portfolio", "query_schema", "query_run", "rule_list", "batch_list", "batch_show"];
 const WRITE = ["batch_draft", "batch_apply", "batch_undo", "batch_discard"];
 const NAMES = ["zorbina", "quuxwell", "quillon", "vantorp", "123.456.789-01"];
 
@@ -34,6 +35,7 @@ describe("saldo mcp over stdio", () => {
       VALUES ('t-pix', 'bank', '2026-08-03T12:00:00.000Z', 'PIX ENVIADO ZORBINA QUUXWELL 123.456.789-01', -150, 'BRL', 'Transfer - PIX', 'DEBIT', 'PIX', 'POSTED', ?, '{"accountNumber":"RAW_CANARY_TXN"}', '2026-08-20')`)
       .run(JSON.stringify({ payer: { name: "Quillon Vantorp" }, receiver: { name: "Zorbina Quuxwell", documentNumber: { value: "RAW_CANARY_DOC" } } }));
     for (const name of ["Uncategorized", "Transfer - PIX", "Groceries"]) createCategory(db, name, "imported");
+    addLocalRule(db, { description: "PIX ENVIADO ZORBINA QUUXWELL 123.456.789-01", classification: "expense" });
     db.close();
   });
 
@@ -68,7 +70,7 @@ describe("saldo mcp over stdio", () => {
       assert.equal(tool.annotations?.openWorldHint, false, tool.name);
       assert.equal(tool.inputSchema.type, "object");
     }
-    assert.ok(!tools.some((tool) => /sync|doctor|rule|alias|category_(create|delete)|enrichment|transaction_(edit|reset)/.test(tool.name)));
+    assert.ok(!tools.some((tool) => /sync|doctor|rule_(?!list$)|alias|category_(create|delete)|enrichment|transaction_(edit|reset)/.test(tool.name)));
   });
 
   it("calls a read tool, then drafts, applies and undoes a batch", async () => {
@@ -123,6 +125,10 @@ describe("saldo mcp over stdio", () => {
     }
     const rows = await call(client, "query_run", { sql: "SELECT description, counterparty FROM transactions" });
     assert.deepEqual(NAMES.filter((name) => rows.text.toLowerCase().includes(name)), []);
+    // A rule's description is the transaction's, lower-cased.
+    const rules = await call(client, "rule_list");
+    assert.deepEqual(rules.value.map((rule: { matchedTransactions: number }) => rule.matchedTransactions), [1]);
+    assert.deepEqual(NAMES.filter((name) => rules.text.toLowerCase().includes(name)), []);
   });
 
   it("the owner turns redaction off only at start-up", async () => {

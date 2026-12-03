@@ -46,7 +46,7 @@ describe("tool bridge", () => {
       status: {}, overview: { from: "2026-08-01", to: "2026-08-31" }, transaction_search: { from: "2026-08-01", to: "2026-08-31" }, transaction_show: { id: "t-pix" },
       category_list: {}, category_summary: { from: "2026-08-01", to: "2026-08-31" }, merchant_list: { from: "2026-08-01", to: "2026-08-31" }, card_list: {},
       card_spending: { from: "2026-08-01", to: "2026-08-31" }, pix_summary: { from: "2026-08-01", to: "2026-08-31" }, spending_audit: { from: "2026-08-01", to: "2026-08-31" },
-      portfolio: {}, query_schema: {}, query_run: { sql: "SELECT description, counterparty FROM transactions" }, batch_list: {}, plan_summary: { month: "2026-08" },
+      portfolio: {}, query_schema: {}, query_run: { sql: "SELECT description, counterparty FROM transactions" }, rule_list: {}, batch_list: {}, plan_summary: { month: "2026-08" },
       card_show: { id: "bank" }, batch_show: { id: "no-such-batch" }, plan_show: { month: "2026-08" },
     } as Record<string, unknown>;
     // This ledger has no card, batch or plan, so those tools answer NOT_FOUND.

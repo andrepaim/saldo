@@ -28,6 +28,8 @@ export interface ToolFixture {
     /** The cardId card in from..to. */
     card: { creditLimit: number; spending: number; statements: number };
     pix: { sent: number; count: number };
+    /** The local rules, and the transactions they match in all. */
+    rules: { count: number; matched: number };
     /** The month's plan: its one household expense line and the month's spending. */
     plan: { plannedExpenses: number; actualExpenses: number };
   };
@@ -76,6 +78,7 @@ export function toolChecks(fixture: ToolFixture, ids: { draft: () => string; sec
     // The schema is static, the same for every ledger.
     query_schema: [{}, (body) => body.tables.some((table: { name: string }) => table.name === "transactions")],
     query_run: [{ sql: "SELECT * FROM transactions" }, (body) => body.rowCount === seed.transactions && body.rows.some((row: { id: string }) => row.id === fixture.transactionId)],
+    rule_list: [{}, (body) => body.length === seed.rules.count && sum(body, "matchedTransactions") === seed.rules.matched],
     batch_list: [{}, (body) => body.some((row: { id: string }) => row.id === ids.draft()) && body.some((row: { id: string }) => row.id === ids.second())],
     batch_show: [() => ({ id: ids.draft() }), (body) => body.id === ids.draft() && isDraft(body)],
     batch_apply: [() => ({ id: ids.draft() }), batch(ids.draft, "applied")],

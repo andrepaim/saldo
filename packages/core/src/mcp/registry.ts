@@ -16,6 +16,7 @@ import { getCategorySummary, getMerchantSummary, listCategories } from "../categ
 import { applyChangeBatch, CLASSIFICATIONS, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../changes.js";
 import { parseRange } from "../dates.js";
 import { SaldoError } from "../errors.js";
+import { listLocalRules } from "../local-rules.js";
 import { getSafeQuerySchema, runSafeQuery, SAFE_QUERY_DEFAULT_MAX_ROWS, SAFE_QUERY_DEFAULT_TIMEOUT_MS, SAFE_QUERY_MAX_ROWS, SAFE_QUERY_MAX_TIMEOUT_MS } from "../query.js";
 import { getLedgerStatus } from "../status.js";
 
@@ -127,6 +128,9 @@ export const coreCapabilities: Capability[] = [
       maxRows: z.number().int().min(1).max(SAFE_QUERY_MAX_ROWS).optional().describe(`default ${SAFE_QUERY_DEFAULT_MAX_ROWS}`),
       timeoutMs: z.number().int().min(100).max(SAFE_QUERY_MAX_TIMEOUT_MS).optional().describe(`default ${SAFE_QUERY_DEFAULT_TIMEOUT_MS}`) }),
     handler: (args, context) => runSafeQuery({ databasePath: context.databasePath, sql: args.sql, maxRows: args.maxRows, timeoutMs: args.timeoutMs, redact: context.redact, signal: context.signal }) }),
+  defineCapability({ name: "rule_list", title: "Local rules", access: "read", input: z.object({}),
+    description: "The rules Saldo applies to every transaction, past and future, whose description matches one exactly (trimmed, case-insensitive), within the rule's optional account type, direction and rail: each sets a category, a classification, or both, unless the transaction has its own. With how many transactions each matches now (saldo rule list).",
+    handler: (_args, context) => listLocalRules(context.db()) }),
   defineCapability({ name: "batch_list", title: "Change batches", access: "read",
     input: z.object({ status: z.enum(["draft", "applied", "undone", "discarded"]).optional(), limit: z.number().int().min(1).max(200).optional() }),
     description: "Audited change batches, newest first (saldo batch list).",

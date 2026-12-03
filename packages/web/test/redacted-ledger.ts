@@ -3,6 +3,7 @@
 // nothing, so they check that these names reach the model as stored. Not a test file itself. All names and numbers
 // are invented.
 import { createCategory } from "@saldo/core/categories";
+import { addLocalRule } from "@saldo/core/local-rules";
 import { openEngineDatabase } from "@saldo/engine/database";
 import { createPlanLine } from "@saldo/engine/plan";
 import type { ToolFixture } from "./mcp-client.js";
@@ -42,6 +43,8 @@ export function seedRedactedLedger(databasePath: string): void {
   insert.run("t-self", "bank", null, "2026-08-11T12:00:00.000Z", "Pix enviado Quillonia Vantorp", -14, "Transfer - PIX", "DEBIT", "PIX", "{}");
   insert.run("t-magie", "bank", null, "2026-07-22T22:14:27.000Z", "Pix enviado", -150, "Transfer - PIX", "DEBIT", "PIX", "{}");
   for (const name of ["Uncategorized", "Transfer - PIX", "Transfer", "Restaurants", "Bills"]) createCategory(db, name, "imported");
+  // A rule keyed on a name, which the rule tool returns lower-cased. It sets what the transaction already shows.
+  addLocalRule(db, { description: "PIX ENVIADO ZORBINA QUUXWELL PLIMTH", classification: "expense" });
   // An investment and a loan, so the portfolio tool has rows to return.
   db.prepare(`INSERT INTO investments (id, item_id, type, subtype, name, issuer, balance, amount, amount_original, currency_code, raw_json, synced_at)
     VALUES ('inv-1', 'item-1', 'FIXED_INCOME', 'CDB', 'Invented Treasury Fund', 'Invented Bank', 250, 250, 200, 'BRL', '{}', '2026-08-20')`).run();
@@ -65,4 +68,4 @@ export const REDACTED_TOOL_FIXTURE: ToolFixture = { transactionId: "t-pix-out", 
   change: { note: "Zorbina Quuxwell Plimth, CPF 123.456.789-01" },
   expected: { transactions: 10, balances: { bank: 1000, card: -60 }, spending: 500, uncategorized: 6, netWorth: 760,
     portfolio: { cash: 1000, investments: 250, loanDebt: 430 }, transaction: { date: "2026-08-03", amount: 150 },
-    card: { creditLimit: 5000, spending: 60, statements: 1 }, pix: { sent: 347, count: 7 }, plan: { plannedExpenses: 300, actualExpenses: 350 } } };
+    card: { creditLimit: 5000, spending: 60, statements: 1 }, pix: { sent: 347, count: 7 }, rules: { count: 1, matched: 1 }, plan: { plannedExpenses: 300, actualExpenses: 350 } } };
