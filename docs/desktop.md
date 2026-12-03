@@ -630,7 +630,10 @@ validated with the capability's own schema, run with redaction forced on,
 sanitised and redacted like the MCP server's output (`sanitizeToolValue` in
 `packages/core/src/mcp/server.ts` replaces POSIX, Windows drive and UNC paths
 with `[PATH]`), and cut at 24,000 characters. `turn.ts` runs at most eight tool
-rounds and at most eight calls per round, one turn at a time, and gives one
+rounds and at most eight calls per round, one turn at a time (a turn that
+arrives while another is still ending, such as a question handed over from
+Spending right after the page stopped the answer before it, waits up to five
+seconds for it before it is refused as busy), and gives one
 question a budget of 96,000 characters of tool results across its rounds
 (`MAX_TURN_TOOL_CHARS`). Each
 result is cut to fit what is left of the budget; when less than 1,000

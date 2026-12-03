@@ -406,6 +406,40 @@ test.describe("desktop chat", () => {
     } finally { await stream.close(); }
   });
 
+  test("a question handed over while an answer is still arriving stops that answer and is sent once, in a new conversation", async ({ page }) => {
+    await acceptNotice(page);
+    await mockDesktopHost(page, { account: connectedAccount() });
+    const stream = await streamingTurns(page);
+    try {
+      await page.goto("/#chat");
+      await ask(page, "What did I spend this week?");
+      await stream.opened();
+      stream.send({ type: "text", delta: "So far " });
+      await expect(page.getByRole("article", { name: "Answer" })).toContainText("So far");
+      // The person leaves Chat with the answer still arriving and asks for help from Spending.
+      await page.getByRole("button", { name: "Spending", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
+      expect(stream.state.closed).toBe(false);
+      await page.locator(".flow-uncategorized").getByRole("button", { name: "Categorize in chat" }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Chat");
+      await stream.opened();
+      expect(stream.state.bodies).toHaveLength(2);
+      const handed = stream.state.bodies[1] as { history: unknown[]; question: string; connectionId?: string };
+      expect(handed.history).toEqual([]);
+      expect(handed.question).toMatch(/^Help me categorize my uncategorized spending from /);
+      expect(handed.connectionId).toBe("invented-connection-1");
+      stream.send({ type: "text", delta: "Let us look." });
+      stream.send({ type: "done" });
+      stream.end();
+      const answer = page.getByRole("article", { name: "Answer" });
+      await expect(answer).toHaveCount(1);
+      await expect(answer).toHaveText("Let us look.");
+      await expect(page.locator(".chat-message.user")).toHaveText(["You asked: " + handed.question]);
+      await page.waitForTimeout(300);
+      expect(stream.state.bodies).toHaveLength(2);
+    } finally { await stream.close(); }
+  });
+
   // The account check of an earlier visit may still be out when the user returns, perhaps as another account. Only
   // the latest check may enable Send; `warm` is a page that had already shown the chat before.
   for (const warm of [false, true]) {

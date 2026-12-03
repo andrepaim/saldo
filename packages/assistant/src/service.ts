@@ -29,18 +29,43 @@ export interface AssistantServiceOptions {
   openExternal: (url: string) => Promise<void>;
   fetchImpl?: typeof fetch;
   now?: () => Date;
+  /** How long a turn waits for the one before it to end before it is refused as busy. */
+  busyWaitMs?: number;
 }
+
+/** Long enough for a stopped turn to end (its stream to close, its drafts to be discarded), short enough that a
+ * second question sent while an answer is really still arriving is refused promptly. */
+const BUSY_WAIT_MS = 5_000;
 
 export function createAssistantService(options: AssistantServiceOptions): AssistantService {
   const now = options.now ?? (() => new Date());
   const session = createChatGptSession({ secrets: options.secrets, secretName: CHATGPT_SECRET, openExternal: options.openExternal, fetchImpl: options.fetchImpl, now });
   const provider = createResponsesClient({ session, fetchImpl: options.fetchImpl });
-  // One turn at a time; disconnecting stops it.
-  let active: AbortController | null = null;
+  // One turn at a time; disconnecting stops it. `ended` settles once the turn has wound down completely.
+  let active: { controller: AbortController; ended: Promise<void> } | null = null;
+
+  /** Until the active turn has ended, `input` is aborted or `ms` have passed, whichever comes first. */
+  const settled = (ended: Promise<void>, signal: AbortSignal, ms: number) => new Promise<void>((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); }
+    signal.addEventListener("abort", done, { once: true });
+    void ended.then(done);
+  });
 
   async function* turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string }): AsyncGenerator<TurnEvent> {
+    // A turn just stopped may still be ending when the next question arrives (a question handed over from another
+    // page is sent as soon as the page has stopped the answer before it, and the server may not even have seen that
+    // request close yet). Waiting a moment for it means such a question is answered instead of refused as busy.
+    while (active && !input.signal.aborted) {
+      const before = active;
+      await settled(before.ended, input.signal, options.busyWaitMs ?? BUSY_WAIT_MS);
+      if (active === before) break;
+    }
+    if (input.signal.aborted) { yield errorEvent(new AssistantError("cancelled"), input.signal); return; }
     if (active) { yield { type: "error", code: "rejected", message: "Another answer is still in progress. Wait for it to finish or stop it first." }; return; }
-    const controller = active = new AbortController(), signal = AbortSignal.any([input.signal, controller.signal]);
+    let end: () => void = () => undefined;
+    const controller = new AbortController(), signal = AbortSignal.any([input.signal, controller.signal]);
+    const mine = active = { controller, ended: new Promise<void>((resolve) => { end = resolve; }) };
     try {
       let model: string, instructions: string, connectionId: string;
       const history = Array.isArray(input.history) ? input.history : [];
@@ -58,7 +83,8 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
       const tools = createToolBridge(options.capabilities, options.context, options.proposals ? { proposals: options.proposals } : {});
       yield* runTurn({ provider, tools, model, instructions, history, question: String(input.question ?? ""), signal, connectionId });
     } finally {
-      if (active === controller) active = null;
+      if (active === mine) active = null;
+      end();
     }
   }
 
@@ -66,7 +92,7 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
     account: () => session.account(),
     connect: () => session.connect(),
     cancelConnect: () => session.cancelConnect(),
-    disconnect: () => { active?.abort(); return session.disconnect(); },
+    disconnect: () => { active?.controller.abort(); return session.disconnect(); },
     selectModel: (id) => session.selectModel(id),
     turn,
   };
