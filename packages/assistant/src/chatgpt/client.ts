@@ -1,22 +1,26 @@
 import { AssistantError } from "../errors.js";
-import { classifyHttpFailure, errorInfo, failureMessage, readResponseStream, RESPONSES_URL, type StreamEvent } from "./protocol.js";
+import { carriesHostedTool, classifyHttpFailure, errorInfo, failureMessage, isSealedLookup, readResponseStream, RESPONSES_URL, type StreamEvent } from "./protocol.js";
 import type { ChatGptSession } from "./session.js";
 
 /** Sends one Responses request and streams its events. The turn loop talks only to this. */
 export interface ResponsesProvider {
-  /** With `connectionId`, every token it sends is that connection's (see ChatGptSession.accessToken). */
-  stream(body: unknown, signal: AbortSignal, options?: { connectionId?: string }): AsyncGenerator<StreamEvent>;
+  /** With `connectionId`, every token it sends is that connection's (see ChatGptSession.accessToken). With
+   * `retryUnauthorized: false` a 401 is reported as it is, with no forced refresh of the sign-in. */
+  stream(body: unknown, signal: AbortSignal, options?: { connectionId?: string; retryUnauthorized?: boolean }): AsyncGenerator<StreamEvent>;
 }
 
 const REQUEST_TIMEOUT = 5 * 60_000;
 
 /** The plan channel: the account's bearer token, one forced refresh and retry on a 401, and each failure mapped to
- * the contract's codes with a safe diagnostic (status, error code, parameter; never the body). */
+ * the contract's codes with a safe diagnostic (status, error code, parameter; never the body). A body that offers a
+ * hosted tool (web search) is sent only when it is a sealed lookup that webLookupRequest built: a request that carries
+ * the ledger tools or the conversation can never reach the web. */
 export function createResponsesClient(options: { session: Pick<ChatGptSession, "accessToken">; fetchImpl?: typeof fetch; timeoutMs?: number }): ResponsesProvider {
   const fetchImpl = options.fetchImpl ?? fetch;
   const cancelled = () => new AssistantError("cancelled");
   return {
     async *stream(body, signal, bound = {}) {
+      if (carriesHostedTool(body) && !isSealedLookup(body)) throw new AssistantError("internal", undefined, { code: "hosted_tool_refused" });
       const payload = JSON.stringify(body);
       let rejected: string | undefined;
       for (let attempt = 0; ; attempt++) {
@@ -30,7 +34,7 @@ export function createResponsesClient(options: { session: Pick<ChatGptSession, "
           response = await fetchImpl(RESPONSES_URL, { method: "POST", body: payload, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT)]),
             headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "text/event-stream" } });
         } catch { throw signal.aborted ? cancelled() : new AssistantError("unavailable"); }
-        if (response.status === 401 && attempt === 0) {
+        if (response.status === 401 && attempt === 0 && bound.retryUnauthorized !== false) {
           await response.body?.cancel().catch(() => undefined);
           rejected = token;
           continue;
