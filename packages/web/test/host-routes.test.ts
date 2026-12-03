@@ -297,7 +297,7 @@ describe("host routes: chat turns", () => {
     assert.deepEqual(events.slice(2), [{ type: "proposal", batchId: draft.id }, { type: "done" }]);
     const category = () => (db.prepare("SELECT effective_category AS category FROM classified_transactions WHERE id = 't-p'").get() as { category: string }).category;
     const shown = JSON.parse((await request(app, "GET", `/api/change-batches/${draft.id}`)).body);
-    assert.deepEqual([shown.status, shown.source, shown.createdCategories, shown.items[0].preview.description], ["draft", "advisor", ["Invented Groceries"], "MERCADO INVENTADO"]);
+    assert.deepEqual([shown.status, shown.source, shown.createdCategories, shown.pendingCategories, shown.items[0].preview.description], ["draft", "advisor", ["Invented Groceries"], ["Invented Groceries"], "MERCADO INVENTADO"]);
     assert.equal(category(), "Uncategorized");
     assert.equal(JSON.parse((await request(app, "POST", `/api/change-batches/${draft.id}/apply`)).body).status, "applied");
     assert.equal(category(), "Invented Groceries");

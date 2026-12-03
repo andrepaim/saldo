@@ -265,7 +265,8 @@ changes nothing:
   classification and whether a transaction counts as spending, plus new
   categories: no note, no clearing a correction, no batch ID. At most 100
   changes and 10 new categories, and three drafts a question. Categories it
-  declares are created only when it is applied.
+  declares are created only when it is applied, and only ones its changes use;
+  the card lists the ones applying would create as the ledger finds them.
 - No tool applies, undoes or discards a batch. Those are the dashboard's
   routes, which need the per-launch API token that only the app's window holds.
   The person decides on a card that shows what the ledger holds for the draft,

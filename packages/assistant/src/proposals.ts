@@ -4,12 +4,14 @@
  * applying, undoing or discarding one is done by the person in the app, through routes no tool reaches. The model
  * reads text from bank records, which anyone who can send the person money can write, so what a draft may hold is
  * kept to what categorizing needs: per transaction a category, a classification and whether it counts as spending,
- * plus the new categories those use. No note, no clearing an override, no batch ID, and no other key: the schema is
- * strict and the handler passes on only the fields it names.
+ * plus the new categories those use, each declared once and none that no change uses. No note, no clearing an
+ * override, no batch ID, and no other key: the schema is strict and the handler passes on only the fields it names.
  */
 import { z } from "zod";
+import { normalizeCategoryName } from "@saldo/core/categories";
 import { CLASSIFICATIONS, createChangeBatch, type ChangeBatch } from "@saldo/core/changes";
 import type { SqliteDatabase } from "@saldo/core/database";
+import { validationError } from "@saldo/core/errors";
 
 export const PROPOSAL_TOOL = "propose_corrections";
 /** Transactions one proposal may change: enough to sort out a month, few enough for a person to read before applying. */
@@ -44,7 +46,7 @@ const decision = (value: unknown) => {
  * bridge sanitizes, redacts and caps it like any result. */
 function summary(batch: ChangeBatch) {
   return {
-    proposal: { id: batch.id, title: batch.title, status: batch.status, changes: batch.items.length, createCategories: batch.createdCategories },
+    proposal: { id: batch.id, title: batch.title, status: batch.status, changes: batch.items.length, createCategories: batch.pendingCategories },
     note: "This is a draft. Nothing has changed: the person sees the proposal in Saldo and decides whether to apply it.",
     items: batch.items.map((item) => ({ transactionId: item.transactionId, date: item.preview.date, description: item.preview.description, amount: item.preview.amount,
       before: decision(item.preview.before), after: decision(item.preview.after) })),
@@ -61,6 +63,13 @@ export const proposalTool = {
 /** Drafts one proposal on a writable connection, recorded as the advisor's. Returns the new batch's ID, for the app,
  * apart from what goes back to the model. */
 export function draftProposal(db: SqliteDatabase, args: z.infer<typeof input>): { batchId: string; result: ReturnType<typeof summary> } {
+  // A new category is declared only for the changes that use it, once: applying creates every declared category, so
+  // one no change uses would be created for nothing. Names are matched as the ledger matches a change to a declared one.
+  const key = (name: string) => normalizeCategoryName(name).toLocaleLowerCase();
+  const declared = (args.createCategories ?? []).map(key), used = new Set(args.changes.flatMap((item) => item.category === undefined ? [] : [key(item.category)]));
+  if (new Set(declared).size !== declared.length) throw validationError("Declare each new category once.");
+  const unused = (args.createCategories ?? []).filter((name) => !used.has(key(name)));
+  if (unused.length) throw validationError(`Declare only the new categories the changes use. No change uses: ${unused.join(", ")}.`);
   // Rebuilt field by field: a key that is present counts as a change even with no value, so only the set fields pass.
   const changes = args.changes.map((item) => ({ transactionId: item.transactionId,
     ...(item.category === undefined ? {} : { category: item.category }),

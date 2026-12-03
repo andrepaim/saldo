@@ -578,6 +578,25 @@ test.describe("desktop chat", () => {
         .toBe(`I put it under Restaurants for you.\n\n[Proposal "${title}": applied, then undone by the user]`);
     });
 
+    test("names as new only the categories the server says applying would create", async ({ page }) => {
+      await acceptNotice(page);
+      const id = await draft(page.request, { title: "Invented: server decides what is new", createCategories: ["Invented Declared"], changes: [{ transactionId: seeded.uncategorized.id, category: "Invented Declared" }] });
+      expect((await (await page.request.get(`/api/change-batches/${id}`)).json()).pendingCategories).toEqual(["Invented Declared"]);
+      // The server's list, whatever the declared names look like to the page.
+      await page.route(`**/api/change-batches/${id}`, async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...(await response.json()), pendingCategories: ["Invented Declared", "invented declared"] } });
+      });
+      await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "Here it is.") }) } });
+      await page.goto("/#chat");
+      await ask(page, "Categorize the corner market?");
+      const card = page.getByRole("region", { name: "Invented: server decides what is new" });
+      await expect(card).toContainText("New categories, created only if you apply: Invented Declared, invented declared");
+      await card.getByRole("button", { name: "Discard" }).click();
+      await expect(card).toContainText("Discarded. Nothing was changed.");
+      await expect(card.locator(".chat-proposal-new")).toHaveCount(0);
+    });
+
     test("Discard leaves the ledger as it was, and a refused decision shows the server's reason", async ({ page }) => {
       await acceptNotice(page);
       const first = await draft(page.request, { title: "Invented: first proposal", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });

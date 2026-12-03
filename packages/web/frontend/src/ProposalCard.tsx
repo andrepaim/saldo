@@ -11,7 +11,9 @@ export type ProposalState = { title: string; status: ProposalStatus };
 
 type Decision = { category?: unknown; classification?: unknown; excludeFromSpending?: unknown };
 type Item = { transactionId: string; preview: { date?: unknown; description?: unknown; amount?: unknown; before?: Decision; after?: Decision } };
-type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; items: Item[] };
+// `pendingCategories`: the categories applying this draft would create now, as the server finds them with the lookup
+// Apply itself uses. `createdCategories`: once applied, the ones it created.
+type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; pendingCategories: string[]; items: Item[] };
 type Action = "apply" | "undo" | "discard";
 
 // More rows than this fold away behind "Show all"; the list scrolls inside the card either way.
@@ -37,7 +39,6 @@ const changesOf = (item: Item) => FIELDS.filter(({ key }) => item.preview.before
 
 export function ProposalCard({ id, onState }: { id: string; onState: (id: string, state: ProposalState) => void }) {
   const [batch, setBatch] = useState<Batch | null>(null);
-  const [existing, setExisting] = useState<Set<string> | null>(null);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<Action | null>(null);
@@ -51,8 +52,6 @@ export function ProposalCard({ id, onState }: { id: string; onState: (id: string
   const load = () => {
     setLoadError("");
     api<Batch>(`/api/change-batches/${encodeURIComponent(id)}`).then((next) => setBatch(next), (failure: Error) => setLoadError(failure.message));
-    // Which declared categories exist already, so only the ones applying would create are called new.
-    api<Array<{ name: string }>>("/api/categories").then((list) => setExisting(new Set(list.map((item) => item.name.toLocaleLowerCase()))), () => setExisting(null));
   };
   useEffect(load, [id]);
   useEffect(() => { if (batch) onState(id, { title: batch.title, status: batch.status }); }, [batch]);
@@ -83,9 +82,9 @@ export function ProposalCard({ id, onState }: { id: string; onState: (id: string
       : <p className="chat-thinking">Loading the proposal…</p>}
   </section>;
 
-  // A draft lists the categories it declares, some of which may exist already; an applied batch, the ones it created.
-  const created = batch.status === "draft" ? batch.createdCategories.filter((name) => !existing?.has(name.toLocaleLowerCase()))
-    : batch.status === "applied" ? batch.createdCategories : [];
+  // Which categories are new is the server's to say, never this page's: a draft, the ones applying would create; an
+  // applied batch, the ones it created.
+  const created = batch.status === "draft" ? batch.pendingCategories : batch.status === "applied" ? batch.createdCategories : [];
   const rows = expanded ? batch.items : batch.items.slice(0, FOLDED_ROWS);
   const count = batch.items.length;
   return <section className={`chat-proposal ${batch.status}`} aria-labelledby={heading}>

@@ -160,6 +160,23 @@ describe("proposals", () => {
     assert.equal(effective(), ledgerBefore);
   });
 
+  it("declares only the new categories its changes use, each once, and tells the model which applying would create", async () => {
+    const bridge = createToolBridge(capabilities, read, { proposals: write });
+    const before = batches().length, ledgerBefore = effective();
+    for (const createCategories of [["Invented Unused"], ["Invented Pantry", "Invented Unused"], ["Invented Pantry", "invented pantry"]]) {
+      const result = await bridge.run(call(PROPOSAL_TOOL, { title: "Declares too much", createCategories, changes: [{ transactionId: "t-shop", category: "Invented Pantry" }, { transactionId: "t-mail", classification: "other" }] }));
+      assert.deepEqual([result.ok, error(result.output), result.proposal], [false, "VALIDATION_ERROR", undefined], JSON.stringify(createCategories));
+    }
+    assert.match(JSON.parse((await bridge.run(call(PROPOSAL_TOOL, { title: "Unused", createCategories: ["Invented Unused"], changes: [{ transactionId: "t-mail", classification: "other" }] }))).output).error.message, /No change uses: Invented Unused/);
+    assert.equal(batches().length, before);
+    assert.equal(effective(), ledgerBefore);
+    // One that matches an existing category the way the ledger matches is not new, and the model is not told it is.
+    const result = await bridge.run(call(PROPOSAL_TOOL, { title: "Uses both", createCategories: ["Invented Pantry", "groceries"], changes: [{ transactionId: "t-shop", category: "Invented Pantry" }, { transactionId: "t-mail", category: "Groceries" }] }));
+    assert.equal(result.ok, true, result.output);
+    assert.deepEqual(JSON.parse(result.output).proposal.createCategories, ["Invented Pantry"]);
+    assert.deepEqual(getChangeBatchAt(ledger.databasePath, result.proposal!)?.pendingCategories, ["Invented Pantry"]);
+  });
+
   it("caps the changes and new categories of a proposal, and the proposals of one turn", async () => {
     const bridge = createToolBridge(capabilities, read, { proposals: write });
     const many = Array.from({ length: MAX_PROPOSAL_CHANGES + 1 }, (_, index) => ({ transactionId: `t-${index}`, category: "Groceries" }));

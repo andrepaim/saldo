@@ -184,6 +184,20 @@ describe("audited transaction changes", () => {
     assert.ok(names().includes("Transport"));
   });
 
+  it("reports the categories a draft would create exactly as apply finds them", () => {
+    createCategory(db, "Économies");
+    // SQLite's NOCASE folds only A to Z: "économies" is a category of its own, though JavaScript lowercases both alike.
+    const draft = createChangeBatch(db, { title: "Save", source: "cli", createCategories: ["économies", "food", "Invented Fund", "INVENTED FUND"],
+      changes: [{ transactionId: "one", category: "économies" }, { transactionId: "two", category: "Invented Fund" }] });
+    assert.deepEqual(draft.createdCategories, ["économies", "food", "Invented Fund", "INVENTED FUND"]);
+    assert.deepEqual(draft.pendingCategories, ["économies", "Invented Fund"]);
+    const names = () => listCategories(db).map((row) => (row as { name: string }).name);
+    const before = names();
+    const applied = applyChangeBatch(db, draft.id);
+    assert.deepEqual(names().filter((name) => !before.includes(name)).sort(), [...draft.pendingCategories].sort());
+    assert.deepEqual([applied.createdCategories, applied.pendingCategories], [draft.pendingCategories, []]);
+  });
+
   // Older ledgers computed the fallback category inside effective_category and
   // had no inferred_category column. Only the columns previews read are kept.
   const legacyView = (effectiveCategory: string) => db.exec(`DROP VIEW classified_transactions;

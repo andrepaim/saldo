@@ -647,8 +647,8 @@ all it writes is a draft change batch (`createChangeBatch` in
 `packages/core/src/changes.ts`, source `advisor`). Its schema is strict: per
 change a `transactionId` and at least one of `category`, `classification` and
 `excludeFromSpending`, none of them null, plus `title` and `createCategories`;
-no `note`, no batch ID, no other key. At most 100 changes and 10 new categories
-per draft, and a bridge drafts at most three, which is why the service builds
+no `note`, no batch ID, no other key. A new category is declared once and only
+for a change that uses it. At most 100 changes and 10 new categories per draft, and a bridge drafts at most three, which is why the service builds
 a new bridge for each turn. It is not a registry capability, so `saldo mcp`
 never lists it. The draft runs in the host's `proposals` context, a fresh
 writable connection per call (`proposalToolContext` in
@@ -664,7 +664,10 @@ standing instructions say the assistant cannot change anything. The result
 goes back to the model sanitised, redacted and capped like any other; the turn
 then emits `{ type: "proposal", batchId }`, with the ID the ledger returned,
 never one from the model. The Chat page (`ProposalCard.tsx`) reads the batch
-through `GET /api/change-batches/:id` and decides it through the existing
+through `GET /api/change-batches/:id`, whose `pendingCategories` lists the
+categories applying would create now, found by core with the same lookup Apply
+uses (SQLite's `NOCASE`), so the page never decides itself which are new; it
+decides the batch through the existing
 `apply`, `discard` and `undo` routes, which need the per-launch API token that
 only the window holds. Later turns resend text only, so the page ends each
 earlier answer with a line such as `[Proposal "<title>": applied by the user]`,
