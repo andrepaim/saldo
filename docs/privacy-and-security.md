@@ -265,15 +265,18 @@ changes nothing:
   classification and whether a transaction counts as spending, plus new
   categories: no note, no clearing a correction, no batch ID. At most 100
   changes and 10 new categories, and three drafts a question. Categories it
-  declares are created only when it is applied.
+  declares are created only when it is applied, and only ones its changes use;
+  the card lists the ones applying would create as the ledger finds them.
 - No tool applies, undoes or discards a batch. Those are the dashboard's
   routes, which need the per-launch API token that only the app's window holds.
   The person decides on a card that shows what the ledger holds for the draft,
   read from this computer, not what the model said about it; only the title is
   the model's.
 - The read tools keep their read-only connection; only the drafting call opens
-  the ledger for writing. The turn tells the page only the draft's ID, as the
-  ledger returned it.
+  the ledger for writing, and that open never migrates the ledger or re-creates
+  its views: a ledger whose schema is not the app's is refused and nothing is
+  drafted. The turn tells the page only the draft's ID, as the ledger returned
+  it.
 - With `SALDO_READ_ONLY` set, the app offers no drafting tool at all.
 
 A steered model can therefore propose a wrong category, or a misleading title,
@@ -283,8 +286,10 @@ Conversations are not saved by Saldo: they are kept in memory while the app
 runs, survive a visit to another page and are cleared by **New chat**, by
 quitting the app, and whenever the ChatGPT account disconnects or changes, so
 one account's conversation is never sent under another's sign-in. Clearing a
-conversation discards its undecided drafts; quitting the app can leave one
-behind, still a draft that changes nothing.
+conversation discards its undecided drafts, and an answer that is stopped or
+fails discards its own (the app does so on its side too, so a draft the window
+never saw is not left behind); an applied one is never discarded. Quitting the
+app can leave one behind, still a draft that changes nothing.
 
 Before the first question the chat shows a notice
 ([its full text](desktop.md#before-your-first-question)) that says the same in

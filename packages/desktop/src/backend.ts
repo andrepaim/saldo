@@ -52,9 +52,10 @@ peer.on("wake", () => triggers?.wake());
 
 async function init(params: InitParams): Promise<{ port: number }> {
   if (server) throw new Error("the backend is already initialised");
-  const [{ config }, { openEngineDatabase, engineMigrations }, { createSyncService }, { createAssistantService }, { coreCapabilities }, { engineCapabilities }, { openForReadTool, openForWriteTool }, { createApp }, { readOnlyFromEnvironment }] = await Promise.all([
+  const [{ config }, { openEngineDatabase, engineMigrations }, { createSyncService }, { createAssistantService }, { coreCapabilities }, { engineCapabilities }, { openForReadTool }, { createApp }, { readOnlyFromEnvironment }, { openLedgerForWriting }] = await Promise.all([
     import("@saldo/core/config"), import("@saldo/engine/database"), import("@saldo/core/sync-service"), import("@saldo/assistant/service"),
     import("@saldo/core/mcp/registry"), import("@saldo/engine/mcp"), import("@saldo/core/mcp/server"), import("@saldo/web/app"), import("@saldo/core/cli/open-mode"),
+    import("@saldo/core/database"),
   ]);
   const ledger = databasePath = config.databasePath;
   smoke = params.smoke;
@@ -76,7 +77,7 @@ async function init(params: InitParams): Promise<{ port: number }> {
   // Chat may draft proposals for the person to apply, unless the ledger is in read-only mode (SALDO_READ_ONLY).
   const assistant = createAssistantService({
     secrets, capabilities, openExternal: remoteOpenExternal(call),
-    ...chatLedger(ledger, { openForReadTool, openForWriteTool, engineMigrations }, readOnlyFromEnvironment()),
+    ...chatLedger(ledger, { openForReadTool, openLedgerForWriting, engineMigrations }, readOnlyFromEnvironment()),
   });
   // The status from before this launch is the baseline, taken before anything can start a run: a failure left over
   // from last time is not a new one.

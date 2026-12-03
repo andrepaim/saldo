@@ -40,7 +40,11 @@ export type ChangeBatch = {
   summary: string | null;
   source: ChangeSource;
   status: "draft" | "applied" | "undone" | "discarded";
+  /** A draft's declared categories; once applied, the ones applying created. */
   createdCategories: string[];
+  /** For a draft, the declared categories applying it would create now, found the way apply finds them; otherwise
+   * none. What a person approving the draft is shown. */
+  pendingCategories: string[];
   sessionId: string | null;
   assistantMessageId: number | null;
   createdAt: string;
@@ -64,10 +68,13 @@ function currentSnapshot(db: SqliteDatabase, transactionId: string): OverrideSna
 function transactionPreview(db: SqliteDatabase, transactionId: string) {
   const columns = db.prepare("PRAGMA table_info(classified_transactions)").all() as Array<{ name: string }>;
   const modern = columns.some((column) => column.name === "inferred_category");
+  // The amount's currency is the transaction's own, else its account's, as analytics derives it for the flows.
   const preview = db.prepare(`
     SELECT id, substr(transaction_date, 1, 10) AS date,
       effective_description AS description,
-      ROUND(ABS(amount), 2) AS amount, account_name AS account,
+      ROUND(ABS(amount), 2) AS amount,
+      COALESCE(NULLIF(currency_code, ''), (SELECT a.currency_code FROM accounts a WHERE a.id = classified_transactions.account_id), 'BRL') AS currency,
+      account_name AS account,
       category_name AS importedCategory, inferred_classification AS inferredClassification, ${modern ? "inferred_category" : "NULL"} AS inferredCategory,
       effective_category AS category, classification, excluded_from_spending AS excludeFromSpending,
       has_override AS hasOverride
@@ -264,19 +271,34 @@ export function createReattachmentBatch(db: SqliteDatabase, input: { candidateId
   return getChangeBatch(db, id)!;
 }
 
+/** The declared categories that applying creates: each one no category matches as findCategory looks it up (SQLite's
+ * NOCASE, which folds only A to Z, so "Épargne" and "épargne" are two), once each under the same comparison. Apply
+ * creates exactly these, and a draft reports them as pending, so what a person approves is what Apply does. */
+function categoriesToCreate(db: SqliteDatabase, declared: string[]) {
+  const same = db.prepare("SELECT ? = ? COLLATE NOCASE AS same");
+  const created: string[] = [];
+  for (const name of declared) {
+    if (findCategory(db, name) || created.some((other) => (same.get(other, name) as { same: number }).same)) continue;
+    created.push(name);
+  }
+  return created;
+}
+
 export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | null {
   const row = db.prepare(`
     SELECT id, title, summary, source, status, created_categories_json AS createdCategoriesJson,
       session_id AS sessionId, assistant_message_id AS assistantMessageId,
       created_at AS createdAt, applied_at AS appliedAt, undone_at AS undoneAt, discarded_at AS discardedAt
     FROM change_batches WHERE id = ?
-  `).get(id) as Omit<ChangeBatch, "createdCategories" | "items"> & { createdCategoriesJson: string } | undefined;
+  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "items"> & { createdCategoriesJson: string } | undefined;
   if (!row) return null;
   const { createdCategoriesJson, ...batch } = row;
   const items = db.prepare(`SELECT transaction_id AS transactionId, before_json AS beforeJson, after_json AS afterJson, preview_json AS previewJson FROM change_batch_items WHERE batch_id = ? ORDER BY position`).all(id) as Array<Record<string, unknown>>;
+  const createdCategories = parseJson<string[]>(createdCategoriesJson);
   return {
     ...batch,
-    createdCategories: parseJson<string[]>(createdCategoriesJson),
+    createdCategories,
+    pendingCategories: batch.status === "draft" ? categoriesToCreate(db, createdCategories) : [],
     items: items.map((item) => ({ transactionId: String(item.transactionId), before: parseJson<OverrideSnapshot>(item.beforeJson), after: parseJson<OverrideSnapshot>(item.afterJson), preview: parseJson<Record<string, unknown>>(item.previewJson) })),
   };
 }
@@ -321,7 +343,7 @@ export function applyChangeBatch(db: SqliteDatabase, id: string) {
       verifyPreviewFingerprint(db, batch.id, item);
       if (!snapshotEqual(currentSnapshot(db, item.transactionId), item.before)) throw new SaldoError("CONFLICT", `Transaction changed after preview: ${item.transactionId}`, 4, 409, { transactionId: item.transactionId });
     }
-    const created = batch.createdCategories.filter((category) => !findCategory(db, category));
+    const created = categoriesToCreate(db, batch.createdCategories);
     for (const category of created) createCategory(db, category);
     const appliedAt = new Date().toISOString();
     for (const item of batch.items) {
@@ -330,8 +352,9 @@ export function applyChangeBatch(db: SqliteDatabase, id: string) {
       applyReattachment(db, reattach, batch.id, appliedAt);
       requireSnapshot(db, item.transactionId, item.after);
     }
-    db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=? WHERE id=?")
-      .run(appliedAt, JSON.stringify(created), id);
+    // Still a draft as it is marked applied, or nothing is: another connection may have discarded it meanwhile.
+    if (db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=? WHERE id=? AND status='draft'")
+      .run(appliedAt, JSON.stringify(created), id).changes !== 1) throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${requireBatch(db, id).status}.`);
   })();
   return getChangeBatch(db, id)!;
 }
@@ -402,9 +425,11 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
 }
 
 export function discardChangeBatch(db: SqliteDatabase, id: string) {
-  const batch = requireBatch(db, id);
-  if (batch.status !== "draft") throw new SaldoError("CONFLICT", `Only draft batches can be discarded; this batch is ${batch.status}.`);
-  db.prepare("UPDATE change_batches SET status='discarded', discarded_at=? WHERE id=?").run(new Date().toISOString(), id);
+  requireBatch(db, id);
+  // In one statement, so a batch applied meanwhile on another connection is never marked discarded.
+  if (db.prepare("UPDATE change_batches SET status='discarded', discarded_at=? WHERE id=? AND status='draft'").run(new Date().toISOString(), id).changes !== 1) {
+    throw new SaldoError("CONFLICT", `Only draft batches can be discarded; this batch is ${requireBatch(db, id).status}.`);
+  }
   return getChangeBatch(db, id)!;
 }
 

@@ -3,11 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { applyChangeBatch, getChangeBatch } from "@saldo/core/changes";
+import { applyChangeBatch, getChangeBatch, undoChangeBatch } from "@saldo/core/changes";
 import { seedCategories } from "@saldo/core/categories";
-import type { SqliteDatabase } from "@saldo/core/database";
+import { openLedgerForWriting, type SqliteDatabase } from "@saldo/core/database";
 import { type CapabilityContext, coreCapabilities } from "@saldo/core/mcp/registry";
-import { openForReadTool, openForWriteTool } from "@saldo/core/mcp/server";
+import { openForReadTool } from "@saldo/core/mcp/server";
 import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { createAssistantService } from "@saldo/assistant/service";
@@ -41,7 +41,7 @@ describe("proposals", () => {
     try { seedCategories(db); } finally { db.close(); }
     const { databasePath } = ledger;
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => { const db = openForReadTool(databasePath, [engineMigrations]); handed.read.push(db); return db; } });
-    write = () => ({ databasePath, redact: false, readOnly: null, db: () => { const db = openForWriteTool(databasePath, [engineMigrations]); handed.write.push(db); return db; } });
+    write = () => ({ databasePath, redact: false, readOnly: null, db: () => { const db = openLedgerForWriting(databasePath, { migrations: [engineMigrations] }); handed.write.push(db); return db; } });
   });
   after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
@@ -160,6 +160,23 @@ describe("proposals", () => {
     assert.equal(effective(), ledgerBefore);
   });
 
+  it("declares only the new categories its changes use, each once, and tells the model which applying would create", async () => {
+    const bridge = createToolBridge(capabilities, read, { proposals: write });
+    const before = batches().length, ledgerBefore = effective();
+    for (const createCategories of [["Invented Unused"], ["Invented Pantry", "Invented Unused"], ["Invented Pantry", "invented pantry"]]) {
+      const result = await bridge.run(call(PROPOSAL_TOOL, { title: "Declares too much", createCategories, changes: [{ transactionId: "t-shop", category: "Invented Pantry" }, { transactionId: "t-mail", classification: "other" }] }));
+      assert.deepEqual([result.ok, error(result.output), result.proposal], [false, "VALIDATION_ERROR", undefined], JSON.stringify(createCategories));
+    }
+    assert.match(JSON.parse((await bridge.run(call(PROPOSAL_TOOL, { title: "Unused", createCategories: ["Invented Unused"], changes: [{ transactionId: "t-mail", classification: "other" }] }))).output).error.message, /No change uses: Invented Unused/);
+    assert.equal(batches().length, before);
+    assert.equal(effective(), ledgerBefore);
+    // One that matches an existing category the way the ledger matches is not new, and the model is not told it is.
+    const result = await bridge.run(call(PROPOSAL_TOOL, { title: "Uses both", createCategories: ["Invented Pantry", "groceries"], changes: [{ transactionId: "t-shop", category: "Invented Pantry" }, { transactionId: "t-mail", category: "Groceries" }] }));
+    assert.equal(result.ok, true, result.output);
+    assert.deepEqual(JSON.parse(result.output).proposal.createCategories, ["Invented Pantry"]);
+    assert.deepEqual(getChangeBatchAt(ledger.databasePath, result.proposal!)?.pendingCategories, ["Invented Pantry"]);
+  });
+
   it("caps the changes and new categories of a proposal, and the proposals of one turn", async () => {
     const bridge = createToolBridge(capabilities, read, { proposals: write });
     const many = Array.from({ length: MAX_PROPOSAL_CHANGES + 1 }, (_, index) => ({ transactionId: `t-${index}`, category: "Groceries" }));
@@ -215,6 +232,70 @@ describe("proposals", () => {
     assert.deepEqual(Object.keys(proposal).sort(), ["batchId", "type"]);
     assert.deepEqual(events[1], { type: "tool", name: PROPOSAL_TOOL, status: "done" });
     assert.equal(getChangeBatchAt(ledger.databasePath, proposal.batchId)?.status, "draft");
+  });
+
+  describe("a turn that does not finish", () => {
+    const args = { title: "Categorize the shopping", changes: [{ transactionId: "t-shop", classification: "other" }] };
+    /** A model that drafts once, then answers, or fails, in its second response. */
+    const drafting = (second: "answer" | "fail" = "answer"): ResponsesProvider => {
+      let round = 0;
+      return { async *stream() {
+        if (round++ === 0) {
+          const item = { type: "function_call", call_id: "call-p", name: PROPOSAL_TOOL, namespace: "saldo" };
+          yield { type: "call", call: { callId: "call-p", name: PROPOSAL_TOOL, namespace: "saldo", arguments: JSON.stringify(args) }, item };
+          yield { type: "completed", output: [item] };
+        } else if (second === "fail") yield { type: "failed", code: "server_error" };
+        else { yield { type: "text", delta: "Waiting for you." }; yield { type: "completed", output: [] }; }
+      } };
+    };
+    const drafted = (before: number) => batches().slice(before);
+    const turn = (tools: ReturnType<typeof createToolBridge>, signal: AbortSignal, second?: "answer" | "fail") =>
+      runTurn({ provider: drafting(second), tools, model: "m", instructions: "i", history: [], question: "Categorize?", signal });
+
+    it("discards its draft when it is stopped after drafting and before the proposal reaches the page", async () => {
+      const before = batches().length, stop = new AbortController();
+      const bridge = createToolBridge(capabilities, read, { proposals: write });
+      // The stop arrives while the draft is being written: the call still returns its ID, and the turn has stopped.
+      const tools = { ...bridge, run: async (...call: Parameters<typeof bridge.run>) => { const result = await bridge.run(...call); stop.abort(); return result; } };
+      const events: TurnEvent[] = [];
+      for await (const event of turn(tools, stop.signal)) events.push(event);
+      assert.deepEqual(events.map((event) => event.type), ["tool", "error"]);
+      assert.deepEqual(drafted(before).map((batch) => [batch.source, batch.status]), [["advisor", "discarded"]]);
+    });
+
+    it("discards its draft when its stream closes before the proposal event is delivered, or when it fails after drafting", async () => {
+      let before = batches().length;
+      for await (const event of turn(createToolBridge(capabilities, read, { proposals: write }), new AbortController().signal)) {
+        // The host stops reading: the browser went away just as the draft was made.
+        if (event.type === "tool" && event.status === "done") break;
+      }
+      assert.deepEqual(drafted(before).map((batch) => batch.status), ["discarded"]);
+      before = batches().length;
+      const events: TurnEvent[] = [];
+      for await (const event of turn(createToolBridge(capabilities, read, { proposals: write }), new AbortController().signal, "fail")) events.push(event);
+      assert.deepEqual(events.map((event) => event.type), ["tool", "tool", "proposal", "error"]);
+      assert.deepEqual(drafted(before).map((batch) => batch.status), ["discarded"], "discarded before the page hears of the error");
+    });
+
+    it("never discards a draft the person applied, and keeps the drafts of a turn that finished", async () => {
+      let before = batches().length;
+      const stop = new AbortController();
+      for await (const event of turn(createToolBridge(capabilities, read, { proposals: write }), stop.signal)) {
+        if (event.type !== "proposal") continue;
+        // The person presses Apply on the card, then Stop.
+        const db = openEngineDatabase(ledger.databasePath);
+        try { applyChangeBatch(db, event.batchId); } finally { db.close(); }
+        stop.abort();
+      }
+      assert.deepEqual(drafted(before).map((batch) => batch.status), ["applied"]);
+      const undo = openEngineDatabase(ledger.databasePath);
+      try { undoChangeBatch(undo, drafted(before)[0].id); } finally { undo.close(); }
+      before = batches().length;
+      const events: TurnEvent[] = [];
+      for await (const event of turn(createToolBridge(capabilities, read, { proposals: write }), new AbortController().signal)) events.push(event);
+      assert.equal(events.at(-1)?.type, "done");
+      assert.deepEqual(drafted(before).map((batch) => batch.status), ["draft"]);
+    });
   });
 
   it("offers the tool and the proposal rules through the service only when the host gives a drafting context", async () => {

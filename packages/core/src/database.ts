@@ -74,11 +74,28 @@ export function openLedgerForReading(databasePath = config.databasePath, options
     throw Object.assign(new SaldoError("NOT_FOUND", "No Saldo database was found. Run saldo sync to import one, or saldo migrate to create an empty one."), { localPath: databasePath });
   }
   const db = openReadOnlyDatabase(databasePath);
+  return checkedSchema(db, options, "The database schema is behind this version of Saldo. Run saldo migrate, then retry; read commands never migrate.");
+}
+
+/** Open an existing ledger for writing rows only: never creating, migrating
+ * or re-creating its views. A ledger whose schema or views are not the ones
+ * this build expects is refused, so a write that must not change what the
+ * ledger shows (a draft change batch, say) cannot do so by bringing the
+ * schema up to date as a side effect. */
+export function openLedgerForWriting(databasePath = config.databasePath, options: OpenDatabaseOptions = {}): SqliteDatabase {
+  if (databasePath === ":memory:" || !fs.existsSync(databasePath)) {
+    throw Object.assign(new SaldoError("NOT_FOUND", "No Saldo database was found. Run saldo sync to import one, or saldo migrate to create an empty one."), { localPath: databasePath });
+  }
+  const db = new Database(databasePath, { fileMustExist: true });
+  db.pragma("foreign_keys = ON");
+  db.pragma("busy_timeout = 5000");
+  return checkedSchema(db, options, "The database schema is not the one this version of Saldo expects, so nothing was written. Restart Saldo or run saldo migrate, then retry.");
+}
+
+function checkedSchema(db: SqliteDatabase, options: OpenDatabaseOptions, message: string): SqliteDatabase {
   try {
     const lag = schemaLag(db, options.migrations);
-    if (Object.keys(lag.missingMigrations).length || !lag.viewsCurrent) {
-      throw new SaldoError("CONFLICT", "The database schema is behind this version of Saldo. Run saldo migrate, then retry; read commands never migrate.", 4, 409, lag);
-    }
+    if (Object.keys(lag.missingMigrations).length || !lag.viewsCurrent) throw new SaldoError("CONFLICT", message, 4, 409, lag);
   } catch (error) {
     db.close();
     throw error;

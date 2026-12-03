@@ -6,7 +6,8 @@ import { after, before, describe, it } from "node:test";
 import { createToolBridge } from "@saldo/assistant/tools";
 import { getChangeBatch } from "@saldo/core/changes";
 import { type CapabilityContext, coreCapabilities } from "@saldo/core/mcp/registry";
-import { openForReadTool, openForWriteTool } from "@saldo/core/mcp/server";
+import { openLedgerForWriting } from "@saldo/core/database";
+import { openForReadTool } from "@saldo/core/mcp/server";
 import { engineMigrations } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { leaks, seedRedactedLedger } from "./redacted-ledger.js";
@@ -30,7 +31,7 @@ describe("canary: the chat's drafting tool masks planted personal data in everyt
   after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
   it("drafts over every planted transaction and leaks nothing in the result, its errors or the tool list", async () => {
-    const bridge = createToolBridge(capabilities, unredacted(openForReadTool), { proposals: unredacted(openForWriteTool) });
+    const bridge = createToolBridge(capabilities, unredacted(openForReadTool), { proposals: unredacted((file, migrations) => openLedgerForWriting(file, { migrations })) });
     const sent: string[] = [JSON.stringify(bridge.tools)];
     const run = async (args: unknown) => {
       const result = await bridge.run({ callId: `call-${sent.length}`, name: "propose_corrections", namespace: "saldo", arguments: JSON.stringify(args) });

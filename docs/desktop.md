@@ -327,8 +327,8 @@ question drafts at most three proposals.
 The proposal appears in the answer as a card. Apart from its title, which the
 assistant wrote, everything on the card comes from your ledger on this
 computer, unmasked, and not from the assistant's words: each transaction's
-date, description and amount, every change from before to after, and the new
-categories applying would create. Nothing has changed yet.
+date, description and amount (in the transaction's own currency), every change
+from before to after, and the new categories applying would create. Nothing has changed yet.
 
 - **Apply** makes the changes. If a transaction changed after the proposal was
   made, Saldo refuses and says which, and nothing is applied.
@@ -357,11 +357,13 @@ neither applied nor discarded is discarded when the chat is cleared; one you
 applied stays applied. So does
 **Disconnect ChatGPT**, or a sign-in that ends, even if you then sign in again
 with the same account: a conversation is never continued under another
-sign-in. Saldo keeps no chat history on disk. Quitting Saldo, or an answer
-stopped at the moment a proposal is being drafted, can leave an undecided
-proposal behind: it changes nothing, and `saldo batch list --status draft`
-lists it and `saldo batch discard <id>` drops it. Press **Stop** to end an answer early; it stays with what
-had arrived and a "Stopped." note.
+sign-in. Saldo keeps no chat history on disk. Press **Stop** to end an answer
+early; it stays with what had arrived and a "Stopped." note. An answer that is
+stopped, or that fails, discards the proposals it made that you had not
+applied, even one that had not reached the window yet; one you applied stays
+applied. Quitting Saldo can leave an undecided proposal behind: it changes
+nothing, and `saldo batch list --status draft` lists it and
+`saldo batch discard <id>` drops it.
 
 When an answer fails, Chat shows what went wrong in the words Saldo's chat
 engine chose for it, with the step that fits: **Try again** when ChatGPT could
@@ -628,7 +630,10 @@ validated with the capability's own schema, run with redaction forced on,
 sanitised and redacted like the MCP server's output (`sanitizeToolValue` in
 `packages/core/src/mcp/server.ts` replaces POSIX, Windows drive and UNC paths
 with `[PATH]`), and cut at 24,000 characters. `turn.ts` runs at most eight tool
-rounds and at most eight calls per round, one turn at a time, and gives one
+rounds and at most eight calls per round, one turn at a time (a turn that
+arrives while another is still ending, such as a question handed over from
+Spending right after the page stopped the answer before it, waits up to five
+seconds for it before it is refused as busy), and gives one
 question a budget of 96,000 characters of tool results across its rounds
 (`MAX_TURN_TOOL_CHARS`). Each
 result is cut to fit what is left of the budget; when less than 1,000
@@ -647,23 +652,38 @@ all it writes is a draft change batch (`createChangeBatch` in
 `packages/core/src/changes.ts`, source `advisor`). Its schema is strict: per
 change a `transactionId` and at least one of `category`, `classification` and
 `excludeFromSpending`, none of them null, plus `title` and `createCategories`;
-no `note`, no batch ID, no other key. At most 100 changes and 10 new categories
-per draft, and a bridge drafts at most three, which is why the service builds
+no `note`, no batch ID, no other key. A new category is declared once and only
+for a change that uses it. At most 100 changes and 10 new categories per draft, and a bridge drafts at most three, which is why the service builds
 a new bridge for each turn. It is not a registry capability, so `saldo mcp`
 never lists it. The draft runs in the host's `proposals` context, a fresh
 writable connection per call (`proposalToolContext` in
-`packages/desktop/src/read-context.ts`, opened with `openForWriteTool`); the
-read tools keep their read-only one. The backend passes that context only when
+`packages/desktop/src/read-context.ts`, opened with core's
+`openLedgerForWriting`); the read tools keep their read-only one. Unlike the
+MCP server's write tools that open never migrates or re-creates the views,
+since that could change what the ledger shows without Apply (an older command
+line may have put its own views back while the app was open). A ledger whose
+migrations or views are not this build's is refused, so the draft fails with a
+`CONFLICT` tool error and nothing is written. The backend passes that context only when
 `SALDO_READ_ONLY` is off, and without it the tool is not offered and the
 standing instructions say the assistant cannot change anything. The result
 goes back to the model sanitised, redacted and capped like any other; the turn
 then emits `{ type: "proposal", batchId }`, with the ID the ledger returned,
 never one from the model. The Chat page (`ProposalCard.tsx`) reads the batch
-through `GET /api/change-batches/:id` and decides it through the existing
+through `GET /api/change-batches/:id`, whose `pendingCategories` lists the
+categories applying would create now, found by core with the same lookup Apply
+uses (SQLite's `NOCASE`), so the page never decides itself which are new; it
+decides the batch through the existing
 `apply`, `discard` and `undo` routes, which need the per-launch API token that
 only the window holds. Later turns resend text only, so the page ends each
 earlier answer with a line such as `[Proposal "<title>": applied by the user]`,
-and it discards the undecided drafts of a conversation it clears.
+and it discards the undecided drafts of a conversation it clears. The bridge
+remembers the drafts it made, and a turn that ends any way but `done` (the
+signal aborted, an error, or the host no longer reading because the stream
+closed) discards those still in `draft` before it reports the end, so a draft
+the page never heard of is not left behind; an applied or discarded batch is
+never touched (the status changes are conditional updates). The page treats
+the cards of a stopped or failed answer the same way: it discards them too and
+no longer offers Apply.
 
 ## The scripts
 

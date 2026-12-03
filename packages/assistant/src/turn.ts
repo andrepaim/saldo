@@ -2,7 +2,9 @@
  * One user turn: ask the model, stream its text, run the tools it asks for (the read tools, and the one that drafts a
  * proposal when it is offered), send their results back with the whole history, and repeat until it answers. Every
  * request carries the full context, since nothing is stored upstream. A turn ends with exactly one `done` or one
- * `error` event.
+ * `error` event. A turn that ends any other way than with `done` (stopped, failed, or no longer read because its
+ * stream closed) discards the drafts it made that are still drafts: the page may never have heard of one, and none
+ * is left in the ledger for a person who cannot see it. A finished turn keeps its drafts for the person to decide.
  */
 import type { ResponsesProvider } from "./chatgpt/client.js";
 import {
@@ -85,7 +87,7 @@ const cancelled = () => new AssistantError("cancelled");
 export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> {
   // Never more rounds than MAX_REQUEST_TOOL_CHARS allows for.
   const { signal, provider, tools } = options, replay = options.replay ?? REPLAY_MODE, maxRounds = Math.min(options.maxToolRounds ?? MAX_TOOL_ROUNDS, MAX_TOOL_ROUNDS);
-  let round = 0;
+  let round = 0, finished = false;
   try {
     const question = options.question.trim();
     if (!question) throw new AssistantError("rejected", "Type a question to get an answer.");
@@ -128,9 +130,9 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
       options.onRound?.({ round, replay, outputTypes: output.map((item) => cleanCode(item.type) ?? "unknown"), reasoningItems: reasoning.length,
         encryptedReasoning: reasoning.filter((item) => typeof item.encrypted_content === "string" && item.encrypted_content).length,
         calls: calls.map((call) => ({ name: cleanCode(call.name) ?? "unknown", namespace: cleanCode(call.namespace) })) });
-      if (!calls.length) { yield { type: "done" }; return; }
+      if (!calls.length) { finished = true; yield { type: "done" }; return; }
       if (last) {
-        if (wrote) { yield { type: "done" }; return; }
+        if (wrote) { finished = true; yield { type: "done" }; return; }
         throw new AssistantError("rejected", "This question needed more lookups than one answer allows. Try a narrower question.");
       }
       if (calls.length > MAX_CALLS_PER_RESPONSE) throw new AssistantError("rejected", "This question needed more lookups than one answer allows. Try a narrower question.");
@@ -158,6 +160,11 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
     // An unexpected error is reported by its class name only: its message may hold anything.
     const failure = error instanceof AssistantError ? { kind: error.code, ...error.detail } : { kind: "internal", code: cleanCode(error instanceof Error ? error.name : typeof error) };
     if (failure.kind !== "cancelled" && !signal.aborted) options.onRound?.({ round, replay, outputTypes: [], reasoningItems: 0, encryptedReasoning: 0, calls: [], failure });
+    // Before the page hears that the turn ended, so the ledger already says what became of its drafts.
+    await tools.discardDrafts();
     yield errorEvent(error, signal);
+  } finally {
+    // Also when the stream closed while an event was being delivered, a proposal's included.
+    if (!finished) await tools.discardDrafts();
   }
 }

@@ -28,7 +28,7 @@ describe("turn loop", () => {
   after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
   /** The service over a connected account, with `script` answering each Responses request in turn. */
-  function service(script: Array<unknown[] | ((request: Recorded) => Response | Promise<Response>)>, options: { secrets?: SecretStore; other?: (request: Recorded) => Response } = {}) {
+  function service(script: Array<unknown[] | ((request: Recorded) => Response | Promise<Response>)>, options: { secrets?: SecretStore; other?: (request: Recorded) => Response; busyWaitMs?: number } = {}) {
     let index = 0;
     const network = recordingFetch((request) => {
       if (request.url !== RESPONSES) {
@@ -39,7 +39,8 @@ describe("turn loop", () => {
       if (!step) throw new Error("no scripted response left");
       return typeof step === "function" ? step(request) : sseResponse(step, 17);
     });
-    const assistant = createAssistantService({ secrets: options.secrets ?? connectedStore(at), capabilities, context: ledger.context(false), openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at });
+    const assistant = createAssistantService({ secrets: options.secrets ?? connectedStore(at), capabilities, context: ledger.context(false), openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at,
+      ...(options.busyWaitMs === undefined ? {} : { busyWaitMs: options.busyWaitMs }) });
     return { assistant, network };
   }
   // A question with history continues a conversation, so it names the account the conversation began under.
@@ -259,15 +260,50 @@ describe("turn loop", () => {
     assert.equal(await code([answer("x")[0]], memorySecretStore()), "not_connected");
   });
 
-  it("refuses a second turn while one is running", async () => {
+  it("refuses a second turn while one is running, once it has waited a moment for it to end", async () => {
     let release: () => void = () => undefined;
-    const { assistant } = service([() => new Promise<Response>((resolve) => { release = () => resolve(sseResponse(answer("First."))); })]);
+    const { assistant } = service([() => new Promise<Response>((resolve) => { release = () => resolve(sseResponse(answer("First."))); })], { busyWaitMs: 50 });
     const first = collect(assistant.turn({ history: [], question: "One", signal: new AbortController().signal }));
     await new Promise((resolve) => setTimeout(resolve, 20));
+    const asked = Date.now();
     const second = await ask(assistant, "Two");
+    assert.ok(Date.now() - asked >= 45, "it waited for the first turn before refusing");
     assert.deepEqual(second, [{ type: "error", code: "rejected", message: "Another answer is still in progress. Wait for it to finish or stop it first." }]);
+    // A second question whose own request goes away while it waits ends at once, as stopped.
+    const gone = new AbortController();
+    const waiting = collect(assistant.turn({ history: [], question: "Three", signal: gone.signal }));
+    gone.abort();
+    assert.deepEqual(await waiting, [{ type: "error", code: "cancelled", message: "Stopped." }]);
     release();
     assert.deepEqual(await first, [{ type: "text", delta: "First." }, { type: "done" }]);
+  });
+
+  it("waits for a turn that was just stopped to finish ending, so a question sent right after it is answered", async () => {
+    // The first answer stays open, like a model slow to answer, and ends a moment after its request is aborted, as a
+    // real stream does; the second is answered at once.
+    let calls = 0;
+    const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
+      if (String(input) !== RESPONSES) throw new Error(`unexpected request to ${String(input)}`);
+      if (calls++) return sseResponse(answer("Second."));
+      const body = new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(encoder.encode(frames([textDelta("First")])));
+        init.signal?.addEventListener("abort", () => setTimeout(() => controller.error(new DOMException("aborted", "AbortError")), 30), { once: true });
+      } });
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+    const assistant = createAssistantService({ secrets: connectedStore(at), capabilities, context: ledger.context(false), openExternal: async () => undefined, fetchImpl, now: () => at });
+    const stop = new AbortController(), first: TurnEvent[] = [];
+    let streaming: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => { streaming = resolve; });
+    const reading = (async () => { for await (const event of assistant.turn({ history: [], question: "One", signal: stop.signal })) { first.push(event); streaming(); } })();
+    await started;
+    // The page stops the first answer and at once sends a question handed over from another page.
+    stop.abort();
+    const second = await collect(assistant.turn({ history: [], question: "Two", signal: new AbortController().signal }));
+    assert.deepEqual(second, [{ type: "text", delta: "Second." }, { type: "done" }]);
+    await reading;
+    assert.deepEqual(terminal(first), [{ type: "error", code: "cancelled", message: "Stopped." }]);
+    assert.equal(calls, 2);
   });
 
   it("runs a turn given a connection only under that account, and checks it before sending anything", async () => {

@@ -47,6 +47,7 @@ const activityText = (item: Activity) => item.subject === PROPOSING
 // What the model is told, in a later turn, became of each proposal: later turns resend text only.
 const OUTCOMES: Record<ProposalStatus, string> = { draft: "waiting for the user's decision", applied: "applied by the user", undone: "applied, then undone by the user", discarded: "discarded by the user" };
 const DECIDED = new Set<ProposalStatus>(["applied", "undone", "discarded"]);
+const UNFINISHED = "discarded because the answer did not finish";
 
 // What to say when the server sent no words of its own, and the step that fits each kind. Its words, when it sends them,
 // are written for the user and tell apart cases one kind covers, such as a usage check that failed and a plan out of
@@ -91,17 +92,19 @@ async function* turnEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Tur
   } finally { reader.releaseLock(); }
 }
 
-/** An answer's text as it is resent: what it said, then a line for each of its proposals saying what became of it. */
+/** An answer's text as it is resent: what it said, then a line for each of its proposals saying what became of it. An
+ * answer that was stopped or failed discards its undecided proposals, which the person did not choose. */
 function answerText(entry: Assistant, decisions: Decisions) {
   const lines = entry.proposals.map((id) => {
     const known = decisions.get(id);
-    return `[Proposal${known ? ` "${known.title}"` : ""}: ${OUTCOMES[known?.status ?? "draft"]}]`;
+    const outcome = entry.state === "done" ? OUTCOMES[known?.status ?? "draft"] : known?.status === "applied" || known?.status === "undone" ? OUTCOMES[known.status] : UNFINISHED;
+    return `[Proposal${known ? ` "${known.title}"` : ""}: ${outcome}]`;
   });
   return [entry.text.trim(), ...lines].filter(Boolean).join("\n\n");
 }
 
 /** The completed exchanges before this question, newest kept, within a message and size budget. An answer that
- * drafted a proposal counts even if it did not finish, since the proposal is there for the person to decide on. */
+ * drafted a proposal counts even if it did not finish, so the model hears what became of the proposal. */
 function historyFor(entries: Entry[], decisions: Decisions): ChatMessage[] {
   const pairs: ChatMessage[][] = [];
   entries.forEach((entry) => {
@@ -259,6 +262,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       if (visible.current) composer.current?.focus();
     }
   };
+  // Stopping an answer also discards its undecided proposals: the server does, and so does each card (ProposalCard).
   const stop = () => controller.current?.abort();
   const newChat = (question = "") => { clear(); setChanged(""); setDraft(question); composer.current?.focus(); };
   const retry = (entry: Assistant) => {
@@ -334,7 +338,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
           </ul>}
           {entry.text ? <div className="chat-text"><FormattedText text={entry.text} /></div>
             : entry.state === "streaming" && !entry.activity.some((item) => item.status === "started") && <p className="chat-thinking">Thinking…</p>}
-          {entry.proposals.map((id) => <ProposalCard key={id} id={id} onState={onProposal} />)}
+          {entry.proposals.map((id) => <ProposalCard key={id} id={id} onState={onProposal} closed={entry.state === "stopped" || entry.state === "error"} />)}
           {entry.state === "stopped" && <p className="chat-stopped">Stopped.</p>}
           {entry.state === "error" && entry.error && entry.error !== "cancelled" && <div className="chat-error" role="alert">
             <p>{entry.message ?? ERRORS[entry.error].text}</p>
