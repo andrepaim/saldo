@@ -103,6 +103,7 @@ function defaults(key: string, body: any, mock: HostMock): Reply {
     case "POST /api/assistant/disconnect": mock.account = signedOut({ message: "Disconnected from ChatGPT." }); return { json: mock.account };
     case "POST /api/assistant/model": mock.account = { ...mock.account, model: body.id }; return { json: mock.account };
     case "POST /api/assistant/turns": return { sse: sse([{ type: "text", delta: "Invented answer." }, { type: "done" }]) };
+    case "POST /api/assistant/proposals/sweep": return { json: { ok: true } };
   }
   return { status: 404, json: { error: "Not found" } };
 }

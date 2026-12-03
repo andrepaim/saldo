@@ -7,14 +7,16 @@ import type { ResponsesProvider } from "@saldo/assistant/chatgpt/client";
 import { createToolBridge } from "@saldo/assistant/tools";
 import { runTurn } from "@saldo/assistant/turn";
 import type { TurnEvent } from "@saldo/assistant/types";
-import { openDatabase, openLedgerForWriting, openReadOnlyDatabase, type SqliteDatabase } from "@saldo/core/database";
+import { openDatabase, openExistingLedger, openLedgerForWriting, openReadOnlyDatabase, type SqliteDatabase } from "@saldo/core/database";
 import { VIEWS_HASH_KEY } from "@saldo/core/migrations";
+import { applyChangeBatch, createChangeBatch, discardAdvisorDrafts, getChangeBatch } from "@saldo/core/changes";
+import { createOpenDrafts } from "@saldo/assistant/drafts";
 import { coreCapabilities } from "@saldo/core/mcp/registry";
 import { openForReadTool } from "@saldo/core/mcp/server";
 import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { type CallMain, remoteOpenExternal, remoteSchedule, remoteSecrets, remoteShell } from "../src/host-adapters.js";
-import { chatLedger, readToolContext } from "../src/read-context.js";
+import { chatLedger, discardLeftoverDrafts, readToolContext } from "../src/read-context.js";
 
 function recordingCall(answers: Record<string, unknown> = {}) {
   const calls: Array<[string, unknown]> = [];
@@ -125,7 +127,7 @@ describe("read tool context", () => {
       db.prepare("INSERT INTO categories (name, source, created_at) VALUES ('Groceries', 'imported', '2026-08-20')").run();
     });
     const writes: SqliteDatabase[] = [];
-    const opener = { ...recording().opener, openLedgerForWriting: (path: string, options: Parameters<typeof openLedgerForWriting>[1]) => { const db = openLedgerForWriting(path, options); writes.push(db); return db; } };
+    const opener = { ...recording().opener, openExistingLedger, openLedgerForWriting: (path: string, options: Parameters<typeof openLedgerForWriting>[1]) => { const db = openLedgerForWriting(path, options); writes.push(db); return db; } };
     const off = chatLedger(file, opener, true);
     assert.equal(off.proposals, undefined, "read-only mode offers no drafting context");
     const on = chatLedger(file, opener, false);
@@ -160,7 +162,7 @@ describe("read tool context", () => {
       } finally { raw.close(); }
     };
     const before = schema();
-    const on = chatLedger(file, { ...recording().opener, openLedgerForWriting }, false);
+    const on = chatLedger(file, { ...recording().opener, openLedgerForWriting, openExistingLedger }, false);
     const bridge = createToolBridge(capabilities, on.context, { proposals: on.proposals });
     const result = await bridge.run({ callId: "call-1", name: "propose_corrections", namespace: "saldo", arguments: JSON.stringify({ title: "Invented proposal", changes: [{ transactionId: "t-1", classification: "other" }] }) });
     assert.equal(result.ok, false);
@@ -169,6 +171,50 @@ describe("read tool context", () => {
     assert.equal(failure.code, "CONFLICT");
     assert.match(failure.message, /nothing was written/);
     assert.equal(schema(), before, "no migration, no view re-created, no batch");
+  });
+
+  it("refuses to draft on a ledger a newer build migrated, with views this build would leave alone", () => {
+    const file = ledger("newer.db", (db) => {
+      db.prepare("INSERT INTO schema_migrations (owner, version, name, applied_at) VALUES ('engine', 999, 'from_a_newer_build', '2026-08-20')").run();
+    });
+    assert.throws(() => openLedgerForWriting(file, { migrations: [engineMigrations] }),
+      (error: { code?: string } & Error) => error.code === "CONFLICT" && /nothing was written/.test(error.message));
+    // Reading it is not writing into it: the read tools still work.
+    openForReadTool(file, [engineMigrations]).close();
+  });
+
+  it("cleans up drafts through a connection that needs no schema check, so a ledger the drafting open refuses is still cleaned", () => {
+    const file = ledger("cleanup.db", (db) => {
+      db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+      db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 100, 'BRL', '{}', '2026-08-20')").run();
+      db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, status, payment_data_json, raw_json, synced_at)
+        VALUES ('t-1', 'bank', '2026-08-09T12:00:00.000Z', 'MERCADO INVENTADO', -12.5, 'BRL', 'DEBIT', 'POSTED', '{}', '{}', '2026-08-20')`).run();
+      // A conversation the older, saved-chat advisor kept.
+      db.prepare("INSERT INTO chat_sessions (id, title, created_at, accessed_at) VALUES ('invented-session', 'Invented session', '2026-08-20', '2026-08-20')").run();
+    });
+    const writer = openEngineDatabase(file);
+    const draft = (source: "advisor" | "dashboard", extra: { sessionId?: string } = {}) => createChangeBatch(writer, { title: "Invented draft", source, changes: [{ transactionId: "t-1", classification: "other" }], ...extra }).id;
+    const ids = { chat: draft("advisor"), applied: draft("advisor"), olderAdvisor: draft("advisor", { sessionId: "invented-session" }), dashboard: draft("dashboard"), unseen: draft("advisor") };
+    applyChangeBatch(writer, ids.applied);
+    // Then another version puts its own views back while the app runs: drafting is refused from here on.
+    writer.prepare("UPDATE schema_metadata SET value = 'older-views-hash' WHERE key = ?").run(VIEWS_HASH_KEY);
+    writer.close();
+    const status = (id: string) => { const db = openReadOnlyDatabase(file); try { return getChangeBatch(db, id)?.status; } finally { db.close(); } };
+    const opener = { ...recording().opener, openLedgerForWriting, openExistingLedger };
+    const on = chatLedger(file, opener, false);
+    assert.throws(() => on.proposals!().db(), /nothing was written/);
+    const drafts = createOpenDrafts(on.cleanup!);
+    drafts.add(ids.unseen);
+    drafts.sweep([]);
+    assert.equal(status(ids.unseen), "discarded");
+    assert.deepEqual(drafts.list(), []);
+    // At the next start, the drafts the chat left behind go; nothing else does. Read-only mode writes nothing.
+    assert.equal(discardLeftoverDrafts(file, { openExistingLedger, discardAdvisorDrafts }, true), 0);
+    assert.equal(status(ids.chat), "draft");
+    assert.equal(discardLeftoverDrafts(file, { openExistingLedger, discardAdvisorDrafts }, false), 1);
+    assert.deepEqual([status(ids.chat), status(ids.applied), status(ids.olderAdvisor), status(ids.dashboard)], ["discarded", "applied", "draft", "draft"]);
+    assert.equal(chatLedger(file, opener, true).cleanup, undefined, "read-only mode has no cleanup connection");
+    assert.equal(discardLeftoverDrafts(path.join(scratch, "missing.db"), { openExistingLedger, discardAdvisorDrafts }, false), null);
   });
 
   it("refuses a ledger whose engine tables are behind, without migrating it", async () => {

@@ -122,6 +122,15 @@ function historyFor(entries: Entry[], decisions: Decisions): ChatMessage[] {
   return kept;
 }
 
+/** The undecided proposals the page shows, newest last, at most as many as the server takes: those of finished
+ * answers that the person has not decided on. A turn and a sweep send them so the server keeps their drafts and
+ * discards any other this run made, such as one whose event never reached the page. */
+const MAX_SHOWN_PROPOSALS = 100;
+function shownProposals(entries: Entry[], decisions: Decisions): string[] {
+  return entries.flatMap((entry) => entry.role === "assistant" && entry.state === "done"
+    ? entry.proposals.filter((id) => { const status = decisions.get(id)?.status; return !status || status === "draft"; }) : []).slice(-MAX_SHOWN_PROPOSALS);
+}
+
 const readNotice = () => { try { return localStorage.getItem(NOTICE_KEY) === NOTICE_VERSION; } catch { return false; } };
 
 export function ChatPage({ active, onSettings }: { active: boolean; onSettings: () => void }) {
@@ -173,7 +182,14 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   // Each conversation has a number. A proposal that arrives for one already cleared (an event read just before its
   // answer was stopped) has no card to be decided on, so it is discarded too.
   const conversation = useRef(0);
-  const clear = () => { controller.current?.abort(); forget(current.current); conversation.current++; setEntries([]); bound.current = null; };
+  // With no question to send (Stop, New chat, another account), the server is still told which proposals the page
+  // shows, so a draft whose event never reached it is discarded now. Best effort.
+  const sweep = (shown: string[]) => { void api("/api/assistant/proposals/sweep", { method: "POST", body: JSON.stringify({ openProposals: shown }) }).catch(() => undefined); };
+  // `swept`: false when a question follows at once, whose turn names the proposals shown itself.
+  const clear = (swept = true) => {
+    controller.current?.abort(); forget(current.current); conversation.current++; setEntries([]); bound.current = null;
+    if (swept) sweep([]);
+  };
   // A different account, or none, ends the conversation: its messages, the draft and any answer still arriving.
   const epoch = useAccountEpoch();
   const conversationEpoch = useRef(epoch);
@@ -216,7 +232,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       const response = await fetch("/api/assistant/turns", {
         method: "POST", cache: "no-store", signal: abort.signal,
         headers: { ...REQUEST_MARKER, "Content-Type": "application/json", Accept: "text/event-stream" },
-        body: JSON.stringify({ history, question, ...(connectionId ? { connectionId } : {}) }),
+        body: JSON.stringify({ history, question, ...(connectionId ? { connectionId } : {}), openProposals: shownProposals(base, decisions.current) }),
       });
       if (!response.ok || !response.body) {
         // Before the stream opens the server answers only with a request error; one about the question is its own text.
@@ -263,7 +279,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     }
   };
   // Stopping an answer also discards its undecided proposals: the server does, and so does each card (ProposalCard).
-  const stop = () => controller.current?.abort();
+  const stop = () => { controller.current?.abort(); sweep(shownProposals(current.current, decisions.current)); };
   const newChat = (question = "") => { clear(); setChanged(""); setDraft(question); composer.current?.focus(); };
   const retry = (entry: Assistant) => {
     const index = entries.findIndex((item) => item.id === entry.id), kept = Math.max(0, index - 1);
@@ -281,7 +297,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     if (!request || !active || !ready) return;
     if (controller.current) { controller.current.abort(); return; }
     takeChatRequest(request.nonce);
-    clear(); setChanged("");
+    clear(false); setChanged("");
     void ask(request.text, []);
   }, [request, active, ready, streaming]);
   const shown = useRef(active);

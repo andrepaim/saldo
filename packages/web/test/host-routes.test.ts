@@ -308,6 +308,30 @@ describe("host routes: chat turns", () => {
     assert.equal(category(), "Uncategorized");
   });
 
+  it("hands the proposals the page shows to the assistant, as batch IDs only, and sweeps on request with the same rules", async () => {
+    const shown = ["0b7e1c2a-1111-4c3d-8e9f-000000000001", "0b7e1c2a-1111-4c3d-8e9f-000000000002"];
+    assert.equal((await turn({ history: [], question: "Invented?", openProposals: shown })).statusCode, 200);
+    assert.deepEqual(fakes.assistant.turns.at(-1)?.openProposals, shown);
+    assert.equal((await turn({ history: [], question: "Invented?" })).statusCode, 200);
+    assert.equal(fakes.assistant.turns.at(-1)?.openProposals, undefined);
+    const sweep = (payload: unknown, headers?: Record<string, string>) => request(app, "POST", "/api/assistant/proposals/sweep", payload as InjectOptions["payload"], headers);
+    const response = await sweep({ openProposals: shown });
+    assert.deepEqual([response.statusCode, response.json()], [200, { ok: true }]);
+    assert.equal((await sweep({ openProposals: [] })).statusCode, 200);
+    assert.deepEqual(fakes.assistant.sweeps, [shown, []]);
+    const turnsBefore = fakes.assistant.turns.length;
+    for (const openProposals of ["0b7e1c2a", [7], [""], ["../batch"], ["x".repeat(65)], Array.from({ length: 101 }, (_, index) => `invented-${index}`), null]) {
+      assert.equal((await turn({ history: [], question: "Invented?", openProposals })).statusCode, 400, JSON.stringify(openProposals)?.slice(0, 30));
+      assert.equal((await sweep({ openProposals })).statusCode, 400, JSON.stringify(openProposals)?.slice(0, 30));
+    }
+    assert.equal((await sweep({})).statusCode, 400);
+    assert.equal((await sweep({ openProposals: [], apply: true })).statusCode, 400);
+    // A state change like any other: refused without the page's marker.
+    assert.equal((await app.inject({ method: "POST", url: "/api/assistant/proposals/sweep", headers: { "x-saldo-token": INVENTED_TOKEN }, payload: { openProposals: [] } })).statusCode, 403);
+    assert.equal(fakes.assistant.turns.length, turnsBefore);
+    assert.equal(fakes.assistant.sweeps.length, 2);
+  });
+
   it("hands the connection ID of the conversation to the assistant, and refuses one that is not a bounded string", async () => {
     assert.equal((await turn({ history: [], question: "Invented?", connectionId: "invented-connection-1" })).statusCode, 200);
     assert.equal(fakes.assistant.turns.at(-1)?.connectionId, "invented-connection-1");

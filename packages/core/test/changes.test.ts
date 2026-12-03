@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import BetterSqlite3 from "better-sqlite3";
 import type Database from "better-sqlite3";
 import { createCategory, deleteCategory, listCategories } from "../src/categories.js";
 import { applyChangeBatch, applySingleChange, createChangeBatch, getChangeBatch, resetTransaction, undoChangeBatch } from "../src/changes.js";
@@ -18,6 +22,39 @@ function fixture(db: Database.Database) {
   createCategory(db, "Food", "imported");
   createCategory(db, "Transport", "imported");
 }
+
+describe("a draft and another writer", () => {
+  it("reads the transaction it previews and fingerprints in one write transaction, so a change from another connection cannot fall between", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-changes-race-"));
+    const file = path.join(directory, "finance.db");
+    const db = openDatabase(file);
+    const other = new BetterSqlite3(file, { timeout: 0 });
+    try {
+      fixture(db);
+      // Another writer (a sync from the command line, say) changes the transaction right after the draft read it.
+      let raced: "changed" | "blocked" | null = null;
+      const prepare = db.prepare.bind(db);
+      db.prepare = ((sql: string) => {
+        const statement = prepare(sql);
+        if (!/effective_description AS description/.test(sql)) return statement;
+        return { get: (...args: unknown[]) => {
+          const row = statement.get(...args);
+          if (raced === null) {
+            try { other.prepare("UPDATE transactions SET description = 'Market, as resent', amount = -26 WHERE id = 'one'").run(); raced = "changed"; } catch { raced = "blocked"; }
+          }
+          return row;
+        } };
+      }) as typeof db.prepare;
+      const draft = createChangeBatch(db, { title: "Race", source: "cli", changes: [{ transactionId: "one", classification: "other" }] });
+      db.prepare = prepare;
+      assert.equal(raced, "blocked", "the other writer waits for the draft");
+      assert.equal(draft.items[0].preview.description, "Market");
+      // Once it does write, the draft no longer matches what it showed, and Apply refuses.
+      other.prepare("UPDATE transactions SET description = 'Market, as resent', amount = -26 WHERE id = 'one'").run();
+      assert.throws(() => applyChangeBatch(db, draft.id), /evidence changed after preview/);
+    } finally { other.close(); db.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+});
 
 describe("audited transaction changes", () => {
   let db: Database.Database;
@@ -191,6 +228,9 @@ describe("audited transaction changes", () => {
     db.prepare("UPDATE accounts SET currency_code = 'EUR' WHERE id = 'bank'").run();
     db.prepare("UPDATE transactions SET currency_code = CASE id WHEN 'one' THEN 'USD' ELSE '' END").run();
     assert.deepEqual(currencies(), [[25, "USD"], [40, "EUR"]]);
+    // A blank code on the transaction and on its account is no currency at all.
+    db.prepare("UPDATE accounts SET currency_code = '' WHERE id = 'bank'").run();
+    assert.deepEqual(currencies(), [[25, "USD"], [40, "BRL"]]);
   });
 
   it("reports the categories a draft would create exactly as apply finds them", () => {

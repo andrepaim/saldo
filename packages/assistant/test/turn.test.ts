@@ -285,6 +285,26 @@ describe("turn loop", () => {
     assert.deepEqual(await first, [{ type: "text", delta: "First." }, { type: "done" }]);
   });
 
+  it("gives each waiting question one deadline, however often another takes the slot first", async () => {
+    const held: Array<() => void> = [];
+    const hold = (text: string) => () => new Promise<Response>((resolve) => { held.push(() => resolve(sseResponse(answer(text)))); });
+    const { assistant } = service([hold("A."), hold("B.")], { busyWaitMs: 200 });
+    const a = collect(assistant.turn({ history: [], question: "A", signal: new AbortController().signal }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const started = Date.now();
+    const b = collect(assistant.turn({ history: [], question: "B", signal: new AbortController().signal }));
+    const c = collect(assistant.turn({ history: [], question: "C", signal: new AbortController().signal })).then((events) => ({ events, after: Date.now() - started }));
+    // A ends late in the wait; B takes the slot and holds it. C must not start a second wait of its own.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    held[0]();
+    const refused = await c;
+    assert.deepEqual(refused.events, [{ type: "error", code: "rejected", message: "Another answer is still in progress. Wait for it to finish or stop it first." }]);
+    assert.ok(refused.after >= 190 && refused.after < 300, `refused after ${refused.after} ms`);
+    held[1]();
+    assert.deepEqual(terminal(await a), [{ type: "done" }]);
+    assert.deepEqual(await b, [{ type: "text", delta: "B." }, { type: "done" }]);
+  });
+
   it("waits for a turn that was just stopped to finish ending, so a question sent right after it is answered", async () => {
     // The first answer stays open, like a model slow to answer, and ends a moment after its request is aborted, as a
     // real stream does; the second is answered at once.

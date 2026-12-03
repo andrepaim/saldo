@@ -3,7 +3,7 @@ import type { SecretStore } from "@saldo/core/secrets";
 import { PLUGGY_SECRET, type SyncStatus } from "@saldo/core/sync-service";
 import { remoteOpenExternal, remoteSchedule, remoteSecrets, remoteShell } from "./host-adapters.js";
 import { BACKEND_TIMEOUTS, type BackendEvents, type BackendMethods, type InitParams, type MainEvents, type MainMethods } from "./protocol.js";
-import { chatLedger } from "./read-context.js";
+import { chatLedger, discardLeftoverDrafts } from "./read-context.js";
 import { listenOnRememberedPort } from "./stable-port.js";
 import { createPeer } from "./rpc.js";
 import { createSyncTriggers, type SyncTriggers } from "./sync-triggers.js";
@@ -52,10 +52,10 @@ peer.on("wake", () => triggers?.wake());
 
 async function init(params: InitParams): Promise<{ port: number }> {
   if (server) throw new Error("the backend is already initialised");
-  const [{ config }, { openEngineDatabase, engineMigrations }, { createSyncService }, { createAssistantService }, { coreCapabilities }, { engineCapabilities }, { openForReadTool }, { createApp }, { readOnlyFromEnvironment }, { openLedgerForWriting }] = await Promise.all([
+  const [{ config }, { openEngineDatabase, engineMigrations }, { createSyncService }, { createAssistantService }, { coreCapabilities }, { engineCapabilities }, { openForReadTool }, { createApp }, { readOnlyFromEnvironment }, { openLedgerForWriting, openExistingLedger }, { discardAdvisorDrafts }] = await Promise.all([
     import("@saldo/core/config"), import("@saldo/engine/database"), import("@saldo/core/sync-service"), import("@saldo/assistant/service"),
     import("@saldo/core/mcp/registry"), import("@saldo/engine/mcp"), import("@saldo/core/mcp/server"), import("@saldo/web/app"), import("@saldo/core/cli/open-mode"),
-    import("@saldo/core/database"),
+    import("@saldo/core/database"), import("@saldo/core/changes"),
   ]);
   const ledger = databasePath = config.databasePath;
   smoke = params.smoke;
@@ -77,7 +77,7 @@ async function init(params: InitParams): Promise<{ port: number }> {
   // Chat may draft proposals for the person to apply, unless the ledger is in read-only mode (SALDO_READ_ONLY).
   const assistant = createAssistantService({
     secrets, capabilities, openExternal: remoteOpenExternal(call),
-    ...chatLedger(ledger, { openForReadTool, openLedgerForWriting, engineMigrations }, readOnlyFromEnvironment()),
+    ...chatLedger(ledger, { openForReadTool, openLedgerForWriting, openExistingLedger, engineMigrations }, readOnlyFromEnvironment()),
   });
   // The status from before this launch is the baseline, taken before anything can start a run: a failure left over
   // from last time is not a new one.
@@ -90,6 +90,9 @@ async function init(params: InitParams): Promise<{ port: number }> {
     delete: async (name) => { await secrets.delete(name); if (name === PLUGGY_SECRET) void sync.status().then(onChange, () => {}); },
   };
   const app = await createApp({ databasePath: ledger, host: { secrets: settingsSecrets, sync, assistant, shell: remoteShell(call, params.version), apiToken: params.token }, allowedHosts: ["127.0.0.1"] });
+  // The app has opened (and so created) the ledger, and nothing can ask a question before it listens: drafts left by
+  // an earlier run's chat go now.
+  if (discardLeftoverDrafts(ledger, { openExistingLedger, discardAdvisorDrafts }, readOnlyFromEnvironment()) === null) console.error("saldo backend: could not discard the chat's leftover drafts");
   const listening = await listenOnRememberedPort(async (port) => {
     await app.listen({ host: "127.0.0.1", port });
     const address = app.server.address();

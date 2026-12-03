@@ -359,9 +359,11 @@ sign-in. Saldo keeps no chat history on disk. Press **Stop** to end an answer
 early; it stays with what had arrived and a "Stopped." note. An answer that is
 stopped, or that fails, discards the proposals it made that you had not
 applied, even one that had not reached the window yet; one you applied stays
-applied. Quitting Saldo can leave an undecided proposal behind: it changes
-nothing, and `saldo batch list --status draft` lists it and
-`saldo batch discard <id>` drops it.
+applied. A proposal that never reached the window, even from an answer that
+finished, is discarded when you stop, start a new chat or ask the next
+question. Quitting Saldo leaves undecided proposals as drafts, which change
+nothing, and Saldo discards them the next time it starts, since no chat
+survives a restart.
 
 When an answer fails, Chat shows what went wrong in the words Saldo's chat
 engine chose for it, with the step that fits: **Try again** when ChatGPT could
@@ -661,9 +663,11 @@ writable connection per call (`proposalToolContext` in
 `openLedgerForWriting`); the read tools keep their read-only one. Unlike the
 MCP server's write tools that open never migrates or re-creates the views,
 since that could change what the ledger shows without Apply (an older command
-line may have put its own views back while the app was open). A ledger whose
-migrations or views are not this build's is refused, so the draft fails with a
-`CONFLICT` tool error and nothing is written. The backend passes that context only when
+line may have put its own views back while the app was open). A ledger that
+is behind (a core or engine migration pending, or views recorded under another
+hash) or ahead (a core or engine migration recorded that this build does not
+ship) is refused, so the draft fails with a `CONFLICT` tool error and nothing
+is written. The backend passes that context only when
 `SALDO_READ_ONLY` is off, and without it the tool is not offered and the
 standing instructions say the assistant cannot change anything. The result
 goes back to the model sanitised and capped like any other, unredacted; the turn
@@ -684,6 +688,26 @@ the page never heard of is not left behind; an applied or discarded batch is
 never touched (the status changes are conditional updates). The page treats
 the cards of a stopped or failed answer the same way: it discards them too and
 no longer offers Apply.
+
+The service also keeps, for the whole run, the drafts its turns made that may
+still be drafts (`drafts.ts`); a draft leaves that list only when a discard
+succeeds or it is seen to be no longer a draft, so a cleanup that fails is
+retried by the next. Every turn request names the undecided proposals the page
+shows (`openProposals`, at most 100 batch IDs), and before the turn runs the
+service discards every listed draft not named, so a draft whose event never
+reached the page (the stream stopped after the server queued `done`, say) goes
+as soon as the person asks anything else. With no question to send, on Stop,
+New chat or another account, the page posts the same list to
+`POST /api/assistant/proposals/sweep`. The list can only keep a draft: an ID
+the service did not draft is ignored, and the model has no way to reach either.
+Cleanup writes through core's `openExistingLedger`, which neither migrates nor
+checks the schema, and only through `discardDraft`, a conditional update of
+the batch's status that reads no view, so it still works on a ledger the
+drafting open refuses. When the backend starts, before the server listens, it
+discards the `advisor` drafts an earlier run left (`discardAdvisorDrafts`):
+only the chat's drafting tool makes them, and drafts an older advisor recorded
+with a saved conversation or message are left alone. In read-only mode none of
+this writes anything.
 
 ## The scripts
 

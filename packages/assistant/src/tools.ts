@@ -8,11 +8,11 @@
  */
 import { z } from "zod";
 import type { SqliteDatabase } from "@saldo/core/database";
-import { discardChangeBatch } from "@saldo/core/changes";
 import { SaldoError } from "@saldo/core/errors";
 import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { type FunctionCall, type FunctionToolSpec, TOOL_NAMESPACE } from "./chatgpt/protocol.js";
+import { createOpenDrafts, type OpenDrafts } from "./drafts.js";
 import { MAX_PROPOSALS_PER_TURN, draftProposal, proposalTool } from "./proposals.js";
 
 /** Characters of one serialised result; beyond it the text is cut with a marker the model can read. */
@@ -32,6 +32,9 @@ export interface ToolBridgeOptions {
    * ledger is in read-only mode, or the host offers no proposals), it does not. The same rules as the read context
    * apply: a fresh connection per `db()`, which the bridge closes. */
   proposals?: () => CapabilityContext;
+  /** The host's list of open drafts, which every draft this bridge makes joins and through which it discards them.
+   * Without it the bridge keeps its own, cleaned up through the drafting context. */
+  drafts?: OpenDrafts;
 }
 
 export interface ToolBridge {
@@ -41,8 +44,8 @@ export interface ToolBridge {
   /** Runs one call. When `signal` fires the call is told and its result is no longer waited for. */
   run(call: FunctionCall, signal?: AbortSignal): Promise<ToolResult>;
   /** Discards every draft this bridge made that is still a draft, for a turn that ended without finishing: the page
-   * may never have heard of them. A batch the person applied, or one already discarded, is left as it is. Best
-   * effort: it never throws, and a second call does nothing. */
+   * may never have heard of them. A batch the person applied, or one already discarded, is left as it is. It never
+   * throws; a draft it could not discard stays open in the drafts list, for a later cleanup to retry. */
   discardDrafts(): Promise<void>;
 }
 
@@ -104,8 +107,9 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
   }]));
   if (options.proposals && !offered.has(proposalTool.name)) offered.set(proposalTool.name, { ...proposalTool, context: options.proposals, proposal: true,
     run: async (args, ledger) => { const { batchId, result } = draftProposal(ledger.db(), args as never); return { value: result, proposal: batchId }; } });
-  // The IDs of the drafts this bridge made, as the ledger returned them, and those it has since tried to discard.
-  const drafts: string[] = [], discarded = new Set<string>();
+  // The IDs of the drafts this bridge made, as the ledger returned them, and the list they are cleaned up through.
+  const drafts: string[] = [];
+  const open = options.drafts ?? (options.proposals ? createOpenDrafts(() => options.proposals!().db()) : undefined);
   const tools = [...offered].map(([name, tool]) => ({ name, description: `${tool.title}. ${tool.description}`, parameters: toolParameters(tool.input) }));
   const resolve = (call: Pick<FunctionCall, "name" | "namespace">) => {
     if (call.namespace && call.namespace !== TOOL_NAMESPACE) return null;
@@ -143,7 +147,7 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
         // A draft is written before its call returns, so its ID is always waited for: the app must hear of every draft.
         const work = tool.run(parsed.data, ledger);
         const { value, proposal } = tool.proposal ? await work : await untilAborted(work, signal);
-        if (proposal) drafts.push(proposal);
+        if (proposal) { drafts.push(proposal); open?.add(proposal); }
         return finish(value, true, proposal);
       } catch (error) {
         if (error === STOPPED) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
@@ -153,16 +157,7 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
     }).catch(() => ({ ok: false, output: JSON.stringify(failure("UNEXPECTED_ERROR", "The ledger could not be opened for this tool.")) }));
   }
 
-  async function discardDrafts() {
-    const ids = drafts.filter((id) => !discarded.has(id));
-    if (!options.proposals || !ids.length) return;
-    for (const id of ids) discarded.add(id);
-    await withLedger(options.proposals, (ledger) => {
-      const db = ledger.db();
-      // Only a draft is discarded (in one statement, so not one applied meanwhile); anything else is refused and kept.
-      for (const id of ids) try { discardChangeBatch(db, id); } catch { /* applied, discarded or gone: left as it is */ }
-    }).catch(() => undefined);
-  }
+  async function discardDrafts() { open?.discard(drafts); }
 
   return { tools, resolve, run, discardDrafts };
 }
