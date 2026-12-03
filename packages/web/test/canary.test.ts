@@ -502,8 +502,9 @@ describe("canary: no sensitive field reaches any read surface", () => {
 describe("canary: an object or array in a provider name field reaches no read", () => {
   const PLANTED = ["NESTED_RECEIVER_7f3a", "NESTED_PAYER_7f3a", "NESTED_BRAND_7f3a", "NESTED_LEVEL_7f3a", "NESTED_DUE_7f3a",
     "NESTED_EXTRA_7f3a", "NESTED_PURCHASE_7f3a", "NESTED_INSTALLMENTS_7f3a", "NESTED_CARDNUMBER_7f3a",
-    // Short, so even a read that keeps only a value's first ten characters would show it.
-    "QZ9x"];
+    // Short, so even a read that keeps only the first ten characters of the JSON text, as the plan's dates do, would show
+    // them: ["QZ9x"] is eight.
+    "QZ9x", "QZ8y"];
   const found = (text: string) => PLANTED.filter((value) => text.includes(value));
   const range = { from: "2026-08-01", to: "2026-08-31" };
   let tempDir: string, databasePath: string, batchId: string;
@@ -526,6 +527,7 @@ describe("canary: an object or array in a provider name field reaches no read", 
     add.run("nested-in", "bank", "2026-08-04", "Pix recebido", 300, "Income", "CREDIT", "PIX", JSON.stringify({ payer: { name: ["Invented Payer", PLANTED[1]] } }), "{}");
     add.run("nested-card", "card", "2026-08-05", "Invented Store 01/03", 60, "Shopping", "DEBIT", null, "{}",
       JSON.stringify({ creditCardMetadata: { purchaseDate: { value: PLANTED[6] }, totalInstallments: { value: PLANTED[7] }, cardNumber: { value: PLANTED[8] } } }));
+    add.run("nested-card-short", "card", "2026-08-06", "Invented Store", 20, "Shopping", "DEBIT", null, "{}", JSON.stringify({ creditCardMetadata: { purchaseDate: [PLANTED[10]] } }));
     // Something for the plan and batch reads to show, so each of them answers.
     createPlanLine(db, "2026-08", { name: "Invented rent", direction: "expense", amount: 500, matchRules: [{ description: "Pix enviado" }] });
     createCategory(db, "Groceries");
@@ -575,6 +577,7 @@ describe("canary: an object or array in a provider name field reaches no read", 
     const capabilities = [...coreCapabilities, ...engineCapabilities.filter((capability) => !coreCapabilities.includes(capability))];
     const bridge = createToolBridge(capabilities, () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) }),
       { maxResultChars: Number.POSITIVE_INFINITY });
+    let plan: unknown;
     const special: Record<string, Record<string, unknown>> = {
       transaction_show: { id: "nested-out" }, card_show: { id: "card", ...range }, query_run: { sql: "SELECT * FROM transactions" },
       batch_show: { id: batchId }, plan_summary: { month: "2026-08" }, plan_show: { month: "2026-08" },
@@ -587,6 +590,22 @@ describe("canary: an object or array in a provider name field reaches no read", 
       const result = await bridge.run({ callId: `call-${name}`, name, namespace: "saldo", arguments: JSON.stringify(args) });
       assert.equal(result.ok, true, `${name} answered with an error`);
       assert.deepEqual(found(result.output), [], name);
+      if (name === "plan_show") plan = JSON.parse(result.output);
+    }
+    // The plan still holds each transaction whose purchase date was a structure, by its posting date, with no purchase date.
+    const rows: Array<{ id: string; purchaseDate?: unknown }> = [];
+    const collect = (value: unknown) => {
+      if (Array.isArray(value)) value.forEach(collect);
+      else if (value && typeof value === "object") {
+        if (typeof (value as { id?: unknown }).id === "string" && "purchaseDate" in value) rows.push(value as { id: string; purchaseDate?: unknown });
+        Object.values(value).forEach(collect);
+      }
+    };
+    collect(plan);
+    for (const id of ["nested-out", "nested-card", "nested-card-short"]) {
+      const seen = rows.filter((row) => row.id === id);
+      assert.ok(seen.length > 0, `plan_show lists ${id}`);
+      assert.ok(seen.every((row) => row.purchaseDate === null), `${id} has no purchase date in plan_show`);
     }
   });
 });
