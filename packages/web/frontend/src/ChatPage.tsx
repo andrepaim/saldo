@@ -8,7 +8,7 @@ import { ProposalCard, type ProposalState, type ProposalStatus } from "./Proposa
 
 const NOTICE_KEY = "saldo-chat-notice";
 // The version of the notice that was accepted. A change to what the notice means gets a new one, so it is shown again.
-const NOTICE_VERSION = "5";
+const NOTICE_VERSION = "6";
 // The server resends history to the model on every turn, so only the most recent exchanges travel with a question.
 const HISTORY_MESSAGES = 12;
 const HISTORY_CHARS = 24_000;
@@ -36,6 +36,7 @@ const TOOL_SUBJECTS: Array<[RegExp, string]> = [
   [/card/, "your credit cards"], [/pix/, "your PIX transfers"], [/audit|spending/, "your spending"],
   [/portfolio|invest/, "your investments"], [/plan/, "your monthly plan"], [/query|sql|schema/, "the numbers in your ledger"],
   [/batch/, "your past corrections"], [/overview/, "an overview of your money"], [/status/, "how current your data is"],
+  [/company/, "the public company registry"],
 ];
 // Drafting a proposal is the one call that is not a lookup.
 const PROPOSING = "a proposal";
@@ -354,6 +355,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       <li>What you type is sent to OpenAI exactly as you type it, under your own ChatGPT account, with the recent messages of this chat. Nothing you type is masked.</li>
       <li>To answer, Saldo sends the relevant transactions to ChatGPT as they are stored, including the names of people and companies, descriptions and amounts. Nothing is hidden or replaced: whatever your bank wrote in a description, such as a document number or a PIX key, is sent too.</li>
       <li>The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.</li>
+      <li>To find out what a company is, Saldo may look up its CNPJ in a public company registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a person's CPF, a name or an amount.</li>
       <li>Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.</li>
       <li>The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Nothing at your bank ever changes.</li>
       <li>Chats are not saved. Quitting Saldo or starting a new chat clears them.</li>
