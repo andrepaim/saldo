@@ -1,6 +1,6 @@
 import type { SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
-import { COUNT_TYPES, type JsonScalar, jsonScalarSql } from "./provider-json.js";
+import { jsonCountSql, jsonTextSql } from "./provider-json.js";
 import { decodeOverlayRow, insertOverlayRow, isConstraintError, overlayReferencesResolve, overlayTables, quoteIdentifier, removeOverlayRow, type OverlayRow } from "./overlays.js";
 
 /** Re-attaching corrections when a bank re-issues a transaction (T3.C12).
@@ -30,10 +30,10 @@ export interface RemovedTransaction {
 
 /** The card metadata fields of a transactions row, as SQL select terms. A
  * payload that is not valid JSON yields nulls rather than an error. */
-const cardField = (path: string, alias: string, types: readonly JsonScalar[]) =>
-  `CASE WHEN json_valid(raw_json) THEN ${jsonScalarSql("raw_json", `$.creditCardMetadata.${path}`, types)} END AS ${alias}`;
-export const CARD_INSTALLMENT_COLUMNS = [cardField("purchaseDate", "purchaseDate", ["text"]), cardField("installmentNumber", "installmentNumber", COUNT_TYPES),
-  cardField("totalInstallments", "totalInstallments", COUNT_TYPES)].join(", ");
+const cardField = (path: string, alias: string, read: (column: string, path: string) => string) =>
+  `CASE WHEN json_valid(raw_json) THEN ${read("raw_json", `$.creditCardMetadata.${path}`)} END AS ${alias}`;
+export const CARD_INSTALLMENT_COLUMNS = [cardField("purchaseDate", "purchaseDate", jsonTextSql), cardField("installmentNumber", "installmentNumber", jsonCountSql),
+  cardField("totalInstallments", "totalInstallments", jsonCountSql)].join(", ");
 
 const hasTable = (db: SqliteDatabase, name: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name) !== undefined;
 const normalized = (text: string | null) => (text ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase();

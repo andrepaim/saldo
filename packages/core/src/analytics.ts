@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { validationError } from "./errors.js";
 import { isOwnerNameSql } from "./local-rules.js";
-import { COUNT_TYPES, jsonScalarSql, jsonTextSql } from "./provider-json.js";
+import { jsonCountSql, jsonScalarSql, jsonTextSql } from "./provider-json.js";
 
 export type Filters = {
   from?: string;
@@ -439,13 +439,13 @@ function getCardInstallments(db: SqliteDatabase, id: string) {
   const rows = db.prepare(`
     SELECT
       ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
-      ${jsonScalarSql("raw_json", "$.creditCardMetadata.totalInstallments", COUNT_TYPES)} AS total,
+      ${jsonCountSql("raw_json", "$.creditCardMetadata.totalInstallments")} AS total,
       COALESCE(description, description_raw, 'Purchase') AS description,
       ROUND(ABS(amount), 2) AS amount,
       (datetime(transaction_date) > datetime('now')) AS isFuture
     FROM transactions
     WHERE account_id = ?
-      AND ${jsonScalarSql("raw_json", "$.creditCardMetadata.totalInstallments", COUNT_TYPES)} > 1
+      AND ${jsonCountSql("raw_json", "$.creditCardMetadata.totalInstallments")} > 1
   `).all(id) as Array<{ purchaseDate: string | null; total: number; description: string; amount: number; isFuture: number }>;
 
   type Plan = { description: string; totalInstallments: number; paid: number; remaining: number; perInstallment: number; remainingAmount: number };

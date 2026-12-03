@@ -100,6 +100,10 @@ describe("credit-card deep-dive", () => {
     const inst = (n: number, monthTag: string) => JSON.stringify({ creditCardMetadata: { purchaseDate: "2026-06-01T00:00:00Z", totalInstallments: 6, installmentNumber: n, billForecastDate: monthTag } });
     txn.run("visa-inst-4", "2999-01-15", "Sofa Store 4/6", 200, "Shopping", "PENDING", inst(4, "2999-01"));
     txn.run("visa-inst-5", "2999-02-15", "Sofa Store 5/6", 200, "Shopping", "PENDING", inst(5, "2999-02"));
+    // Charges ahead whose count is 1, as a number and as text: neither is an installment plan.
+    txn.run("visa-once-number", "2999-03-15", "Single Charge", 70, "Shopping", "PENDING", JSON.stringify({ creditCardMetadata: { totalInstallments: 1 } }));
+    txn.run("visa-once-text", "2999-03-16", "Single Charge", 80, "Shopping", "PENDING", JSON.stringify({ creditCardMetadata: { totalInstallments: "1" } }));
+    txn.run("visa-odd", "2999-03-17", "Odd Charge", 90, "Shopping", "PENDING", JSON.stringify({ creditCardMetadata: { totalInstallments: "abc" } }));
 
     db.prepare(`INSERT INTO bills (id, account_id, due_date, total_amount, currency_code, raw_json, synced_at) VALUES ('bill1', 'visa', '2026-07-05T00:00:00Z', 160, 'BRL', '{}', '2026-08-05T00:00:00Z')`).run();
   });
