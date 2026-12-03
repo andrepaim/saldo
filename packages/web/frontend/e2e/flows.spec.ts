@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { connectedAccount, mockDesktopHost } from "./desktop-host";
+import { connectedAccount, mockDesktopHost, sse } from "./desktop-host";
 import { daysAgo, seeded } from "./fixture.mjs";
 
 const crumbs = (page: Page) => page.getByRole("navigation", { name: "Breadcrumb" });
@@ -123,19 +123,44 @@ test.describe("spending and income", () => {
 });
 
 test.describe("spending in the desktop app", () => {
-  test("hands uncategorized spending to Chat", async ({ page }) => {
-    await mockDesktopHost(page, { account: connectedAccount() });
+  test("hands uncategorized spending to Chat, which asks about it in a new conversation", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "4"));
+    const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "text", delta: "Let us look." }, { type: "done" }]) }) } });
+    const questions = () => mock.sent("POST", "/api/assistant/turns").map((turn) => turn.body as { history: unknown[]; question: string });
     await page.goto("/#spending");
     await chip(page, seeded.accounts.card).click();
     await chip(page, "PIX").click();
     await page.locator(".flow-uncategorized").getByRole("button", { name: "Categorize in chat" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Chat");
     await expect(page).toHaveURL(/#chat$/);
+    await expect(page.getByRole("article", { name: "Answer" })).toContainText("Let us look.");
+    expect(questions()).toHaveLength(1);
+    expect(questions()[0].history).toEqual([]);
+    expect(questions()[0].question).toMatch(/^Help me categorize my uncategorized spending from \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. Only what was paid with: Platinum Card, PIX\.$/);
 
+    // A second request starts over: the earlier exchange is neither shown nor sent as history.
     await page.goto("/#spending?category=Uncategorized");
     await expect(page.locator(".flow-callout")).toContainText("without a category");
     await page.locator(".flow-callout").getByRole("button", { name: "Categorize in chat" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Chat");
+    await expect.poll(() => questions().length).toBe(2);
+    expect(questions()[1].history).toEqual([]);
+    expect(questions()[1].question).toMatch(/^Help me categorize my uncategorized spending from \S+ to \S+\.$/);
+    await expect(page.getByRole("article", { name: "Answer" })).toHaveCount(1);
+  });
+
+  test("a request made before ChatGPT is connected is dropped when the person leaves Chat", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "4"));
+    const mock = await mockDesktopHost(page, { on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "done" }]) }) } });
+    await page.goto("/#spending");
+    await page.locator(".flow-uncategorized").getByRole("button", { name: "Categorize in chat" }).click();
+    await expect(page.getByRole("heading", { name: "Connect ChatGPT to start chatting" })).toBeVisible();
+    await page.getByRole("button", { name: "Spending", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
+    mock.account = connectedAccount();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Ask about your money" })).toBeVisible();
+    expect(mock.sent("POST", "/api/assistant/turns")).toHaveLength(0);
   });
 
   test("offers no Chat button when the host has no assistant", async ({ page }) => {
