@@ -191,6 +191,9 @@ describe("audited transaction changes", () => {
     db.prepare("UPDATE accounts SET currency_code = 'EUR' WHERE id = 'bank'").run();
     db.prepare("UPDATE transactions SET currency_code = CASE id WHEN 'one' THEN 'USD' ELSE '' END").run();
     assert.deepEqual(currencies(), [[25, "USD"], [40, "EUR"]]);
+    // A blank code on the transaction and on its account is no currency at all.
+    db.prepare("UPDATE accounts SET currency_code = '' WHERE id = 'bank'").run();
+    assert.deepEqual(currencies(), [[25, "USD"], [40, "BRL"]]);
   });
 
   it("reports the categories a draft would create exactly as apply finds them", () => {
