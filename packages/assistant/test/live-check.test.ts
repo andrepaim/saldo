@@ -65,6 +65,30 @@ describe("live check, dry run", () => {
     assert.match(output, /RESULT: FAIL: the answer quotes no amount that a successful tool result contained/);
   });
 
+  it("web-search: sends the sealed lookup for the fixed brand name and prints only its shapes", () => {
+    const { status, output } = run("--scenario", "web-search");
+    assert.equal(status, 0, output);
+    assert.match(output, /accepted by the plan: yes/);
+    assert.match(output, /output item types: \[web_search_call, web_search_call, message\]/);
+    assert.match(output, /search action types: \[search, open_page\]/);
+    assert.match(output, /searches: 2/);
+    assert.match(output, /url_citation annotations: yes \(1\)/);
+    assert.match(output, /https sources kept: 1/);
+    assert.match(output, /RESULT: PASS/);
+    assert.ok(!/coffee shop|brand\.example|About \(dry run\)/.test(output), "no answer text, URL or title is printed");
+    assert.ok(!output.includes("Seeding"), "no ledger is involved");
+    noTokens(output);
+  });
+
+  it("web-search-refused: prints the refusal's status, code and parameter, what the app would say, and fails", () => {
+    const { status, output } = run("--scenario", "web-search-refused");
+    assert.equal(status, 1, output);
+    assert.match(output, /accepted by the plan: no \(rejected: status 400, code subscription_sharing_unsupported_capability, param tools\)/);
+    assert.match(output, /the app would say: Web lookup is not available for this ChatGPT account\. It stops offering the web lookup until Saldo restarts\./);
+    assert.match(output, /RESULT: FAIL: the plan refused web search/);
+    noTokens(output);
+  });
+
   it("exits non-zero with a readable reason when every variant is refused", () => {
     const { status, output } = run("--scenario", "reject-replay");
     assert.equal(status, 1, output);
