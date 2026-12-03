@@ -35,11 +35,15 @@ export interface DraftCleanupOpener { openExistingLedger(databasePath: string): 
 
 /** The ledger contexts the chat engine gets: the read context always, the drafting one and the cleanup connection
  * only when the ledger is not in read-only mode, so that in read-only mode the model is not offered the drafting tool
- * at all and nothing is written. */
+ * at all and nothing is written. `companyCache` is the connection company_lookup saves registry answers through, only
+ * when not in read-only mode: in read-only mode the tool still answers, but saves nothing. It is opened like the
+ * drafting tool's, with `openLedgerForWriting`, so it never migrates and a ledger whose schema is not this build's is
+ * refused (the answer is then used but not saved). It writes only the `company_registry` table, which no view reads. */
 export function chatLedger(databasePath: string, opener: ReadToolOpener & ProposalToolOpener & DraftCleanupOpener, readOnly: boolean):
-  { context: () => CapabilityContext; proposals?: () => CapabilityContext; cleanup?: () => SqliteDatabase } {
+  { context: () => CapabilityContext; proposals?: () => CapabilityContext; cleanup?: () => SqliteDatabase; companyCache?: () => SqliteDatabase } {
   return { context: () => readToolContext(databasePath, opener),
-    ...(readOnly ? {} : { proposals: () => proposalToolContext(databasePath, opener), cleanup: () => opener.openExistingLedger(databasePath) }) };
+    ...(readOnly ? {} : { proposals: () => proposalToolContext(databasePath, opener), cleanup: () => opener.openExistingLedger(databasePath),
+      companyCache: () => opener.openLedgerForWriting(databasePath, { migrations: [opener.engineMigrations] }) }) };
 }
 
 /** At start-up, before any turn: discards the chat's drafts left from an earlier run (core's `discardAdvisorDrafts`).

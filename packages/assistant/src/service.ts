@@ -3,6 +3,7 @@ import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
 import type { SecretStore } from "@saldo/core/secrets";
 import { createResponsesClient } from "./chatgpt/client.js";
 import { createChatGptSession } from "./chatgpt/session.js";
+import type { CompanyLookupOptions } from "./companies.js";
 import { ACCOUNT_CHANGED, AssistantError, CONVERSATION_UNBOUND, errorEvent } from "./errors.js";
 import { createOpenDrafts } from "./drafts.js";
 import { buildInstructions } from "./instructions.js";
@@ -31,6 +32,9 @@ export interface AssistantServiceOptions {
    * write cleanup makes: marking a draft of this run discarded (status only). The service closes it. Without it,
    * cleanup goes through `proposals`, whose schema check can refuse it. */
   cleanup?: () => SqliteDatabase;
+  /** Given, the model is offered company_lookup, which asks the public company registry about a CNPJ read from the
+   * ledger. The host gives the network (`fetch`) and, only when the ledger may be written, the cache's connection. */
+  companies?: CompanyLookupOptions;
   /** Opens the sign-in page in the user's browser. */
   openExternal: (url: string) => Promise<void>;
   fetchImpl?: typeof fetch;
@@ -91,10 +95,11 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
         connectionId = await session.connectionId();
         if (input.connectionId !== undefined && connectionId !== input.connectionId) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
         model = await session.model();
-        instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context), proposals: Boolean(options.proposals) });
+        instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context), proposals: Boolean(options.proposals), companies: Boolean(options.companies) });
       } catch (error) { yield errorEvent(error, signal); return; }
       // A bridge per turn, since it counts the proposals one question drafts.
-      const tools = createToolBridge(options.capabilities, options.context, proposals && drafts ? { proposals, drafts, ...(input.turn === undefined ? {} : { turn: input.turn }) } : {});
+      const tools = createToolBridge(options.capabilities, options.context, { ...(proposals && drafts ? { proposals, drafts, ...(input.turn === undefined ? {} : { turn: input.turn }) } : {}),
+        ...(options.companies ? { companies: options.companies } : {}) });
       yield* runTurn({ provider, tools, model, instructions, history, question: String(input.question ?? ""), signal, connectionId });
     } finally {
       if (active === mine) active = null;

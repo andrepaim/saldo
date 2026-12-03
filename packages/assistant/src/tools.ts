@@ -4,7 +4,8 @@
  * arguments with the tool's own schema, runs the handler unredacted whatever the host asked for, so the model reads
  * names, counterparties and descriptions as the ledger stores them, sanitizes the result as `saldo mcp` does (no raw
  * provider payload, no file-system path), and caps what goes back into the request. Read tools run in the host's read
- * context; only the drafting tool runs in the separate writable one the host gives for it.
+ * context; only the drafting tool runs in the separate writable one the host gives for it. When the host gives it the
+ * network, it also offers company_lookup (companies.ts), which reads in the read context.
  */
 import { z } from "zod";
 import type { SqliteDatabase } from "@saldo/core/database";
@@ -12,6 +13,7 @@ import { SaldoError } from "@saldo/core/errors";
 import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { type FunctionCall, type FunctionToolSpec, TOOL_NAMESPACE } from "./chatgpt/protocol.js";
+import { COMPANY_LOOKUP_TOOL, type CompanyLookupOptions, companyLookupTool, lookupTransactionCompanies, MAX_LOOKUPS_PER_TURN } from "./companies.js";
 import { createOpenDrafts, type OpenDrafts } from "./drafts.js";
 import { MAX_PROPOSALS_PER_TURN, draftProposal, proposalTool } from "./proposals.js";
 
@@ -37,6 +39,9 @@ export interface ToolBridgeOptions {
   drafts?: OpenDrafts;
   /** The number the page gave this turn, which each draft carries into `drafts`. */
   turn?: number;
+  /** Given, the bridge offers `company_lookup` (companies.ts), the one tool that makes network requests, so it is not
+   * a registry capability. It reads in the read context; it saves answers only through `cache`. */
+  companies?: CompanyLookupOptions;
 }
 
 export interface ToolBridge {
@@ -109,6 +114,10 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
   }]));
   if (options.proposals && !offered.has(proposalTool.name)) offered.set(proposalTool.name, { ...proposalTool, context: options.proposals, proposal: true,
     run: async (args, ledger) => { const { batchId, result } = draftProposal(ledger.db(), args as never); return { value: result, proposal: batchId }; } });
+  const companies = options.companies;
+  if (companies && !offered.has(COMPANY_LOOKUP_TOOL)) offered.set(COMPANY_LOOKUP_TOOL, { ...companyLookupTool, context, proposal: false,
+    run: async (args, ledger) => ({ value: await lookupTransactionCompanies(ledger.db(), args as never, companies, ledger.signal) }) });
+  let lookups = 0;
   // The IDs of the drafts this bridge made, as the ledger returned them, and the list they are cleaned up through.
   const drafts: string[] = [];
   const open = options.drafts ?? (options.proposals ? createOpenDrafts(() => options.proposals!().db()) : undefined);
@@ -143,6 +152,9 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
       try { args = call.arguments.trim() ? JSON.parse(call.arguments) : {}; } catch { return finish(failure("VALIDATION_ERROR", "The arguments are not valid JSON."), false); }
       const parsed = tool.input.safeParse(args);
       if (!parsed.success) return finish(failure("VALIDATION_ERROR", `Invalid arguments. ${issues(parsed.error)}`), false);
+      if (name === COMPANY_LOOKUP_TOOL && ++lookups > MAX_LOOKUPS_PER_TURN) {
+        return finish(failure("TOO_MANY_LOOKUPS", `Not looked up: one question may look up companies at most ${MAX_LOOKUPS_PER_TURN} times. Ask the person about the rest.`), false);
+      }
       // Opening the ledger or parsing may have taken long enough for the answer to be stopped.
       if (signal?.aborted) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
       try {

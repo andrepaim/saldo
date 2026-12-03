@@ -3,7 +3,7 @@ import { connectedAccount, type HostMock, MODELS, mockDesktopHost, signedOut, ss
 import { controlUrl } from "./control.mjs";
 import { daysAgo, seeded } from "./fixture.mjs";
 
-const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "5"));
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "6"));
 const ask = async (page: Page, question: string) => {
   await page.getByLabel("Your question").fill(question);
   await page.getByLabel("Your question").press("Enter");
@@ -30,6 +30,7 @@ test.describe("desktop chat", () => {
     await expect(notice).toContainText("To answer, Saldo sends the relevant transactions to ChatGPT as they are stored, including the names of people and companies, descriptions and amounts. Nothing is hidden or replaced: whatever your bank wrote in a description, such as a document number or a PIX key, is sent too.");
     await expect(notice).toContainText("The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.");
     await expect(notice).toContainText("Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.");
+    await expect(notice).toContainText("To find out what a company is, Saldo may look up its CNPJ in a public company registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a person's CPF, a name or an amount.");
     await expect(notice).not.toContainText("masked by an automatic filter");
     await expect(notice).not.toContainText("If you ask about a name");
     await expect(notice).not.toContainText("before anything leaves this computer");
@@ -47,8 +48,9 @@ test.describe("desktop chat", () => {
     await mockDesktopHost(page, { account: connectedAccount() });
     await page.goto("/#settings");
     // "accepted" is the first version; "2" the one that said only a name the user asked about is searched; "3" the one
-    // that said the assistant can only read; "4" the one that said names were masked.
-    for (const version of ["accepted", "2", "3", "4"]) {
+    // that said the assistant can only read; "4" the one that said names were masked; "5" the one that did not mention
+    // the company registry.
+    for (const version of ["accepted", "2", "3", "4", "5"]) {
       await page.evaluate((value) => localStorage.setItem("saldo-chat-notice", value), version);
       await page.goto("/#chat"); await page.reload();
       await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();

@@ -13,7 +13,7 @@ import { applyMigrations, coreMigrations, listMigrations, migrateDatabase, VIEWS
 // database would mean core created another owner's table.
 const CORE_TABLES = [
   "account_balance_snapshots", "accounts", "bills", "categories", "change_batch_guards", "change_batch_items", "change_batches",
-  "chat_messages", "chat_sessions", "consents", "detached_overlays", "enrichment_imports", "enrichment_rows",
+  "chat_messages", "chat_sessions", "company_registry", "consents", "detached_overlays", "enrichment_imports", "enrichment_rows",
   "identities", "investment_balance_snapshots", "investment_transactions", "investments", "items", "loans",
   "local_rules", "owner_aliases", "reattachment_candidates", "removed_transactions", "schema_metadata", "schema_migrations", "sqlite_sequence", "sync_runs",
   "transaction_enrichments", "transaction_overrides", "transactions",
@@ -158,7 +158,7 @@ describe("core migrations", () => {
     const migrate = (...args: string[]) => spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, ...args], { cwd: path.resolve("."), encoding: "utf8" });
     const first = migrate("migrate");
     assert.equal(first.status, 0, first.stderr);
-    assert.deepEqual(JSON.parse(first.stdout), { applied: [{ owner: "core", version: 1, name: "baseline" }, { owner: "core", version: 2, name: "change_batch_guards" }, { owner: "core", version: 3, name: "reattachment_candidates" }, { owner: "core", version: 4, name: "removed_transactions" }, { owner: "core", version: 5, name: "removed_card_installments" }, { owner: "core", version: 6, name: "link_card_bills" }, { owner: "core", version: 7, name: "change_batch_rules" }], views: "applied" });
+    assert.deepEqual(JSON.parse(first.stdout), { applied: [{ owner: "core", version: 1, name: "baseline" }, { owner: "core", version: 2, name: "change_batch_guards" }, { owner: "core", version: 3, name: "reattachment_candidates" }, { owner: "core", version: 4, name: "removed_transactions" }, { owner: "core", version: 5, name: "removed_card_installments" }, { owner: "core", version: 6, name: "link_card_bills" }, { owner: "core", version: 7, name: "change_batch_rules" }, { owner: "core", version: 8, name: "company_registry" }], views: "applied" });
     assert.deepEqual(JSON.parse(migrate("migrate").stdout), { applied: [], views: "unchanged" });
 
     const db = connectDatabase(databasePath);
@@ -213,7 +213,7 @@ describe("core migrations", () => {
     reset.close();
     found = await schemaCheck();
     assert.equal(found.status, "fail");
-    assert.deepEqual(found.details, { missingMigrations: { core: [1, 2, 3, 4, 5, 6, 7] }, viewsCurrent: true });
+    assert.deepEqual(found.details, { missingMigrations: { core: [1, 2, 3, 4, 5, 6, 7, 8] }, viewsCurrent: true });
 
     const ahead = openDatabase(databasePath);
     ahead.prepare("INSERT INTO schema_migrations VALUES ('core', 99, 'from_a_newer_build', '2026-08-21')").run();
