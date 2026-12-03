@@ -206,18 +206,21 @@ test.describe("spending in the desktop app", () => {
     // A second request starts over: the earlier exchange is neither shown nor sent as history.
     await page.goto("/#spending?category=Uncategorized");
     await expect(page.locator(".flow-callout")).toContainText("without a category");
-    // Inside one merchant there is no offer: the question could not say which merchant without naming it.
-    await row(page, seeded.uncategorized.description).click();
-    await expect(current(page)).toHaveText(seeded.uncategorized.description);
-    await expect(page.locator(".flow-table tbody tr").first()).toBeVisible();
-    await expect(page.getByRole("button", { name: "Categorize in chat" })).toHaveCount(0);
-    await page.goBack();
     await page.locator(".flow-callout").getByRole("button", { name: "Categorize in chat" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Chat");
     await expect.poll(() => questions().length).toBe(2);
     expect(questions()[1].history).toEqual([]);
     expect(questions()[1].question).toMatch(/^Help me categorize my uncategorized spending from \S+ to \S+\.$/);
     await expect(page.getByRole("article", { name: "Answer" })).toHaveCount(1);
+
+    // Inside one merchant of Uncategorized, the question keeps that merchant.
+    await page.goto("/#spending?category=Uncategorized");
+    await row(page, seeded.uncategorized.description).click();
+    await expect(current(page)).toHaveText(seeded.uncategorized.description);
+    await page.locator(".flow-callout").getByRole("button", { name: "Categorize in chat" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Chat");
+    await expect.poll(() => questions().length).toBe(3);
+    expect(questions()[2].question).toMatch(new RegExp(`^Help me categorize my uncategorized spending from \\S+ to \\S+\\. Only the ones from: ${seeded.uncategorized.description}\\.$`));
   });
 
   test("a request made before ChatGPT is connected is dropped when the person leaves Chat", async ({ page }) => {

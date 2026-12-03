@@ -53,21 +53,21 @@ range in the top bar:
   count. A transaction with no category, a blank one or one named
   Uncategorized in any case is uncategorized, as a search for the category
   Uncategorized counts it. In the desktop app, **Categorize in chat** opens Chat
-  with a request to categorize those transactions. It is offered for the whole
-  of Uncategorized, not once one of its merchants is chosen, because the
-  request does not name merchants.
-  Plain `saldo serve` has no Chat, so no button.
+  with a request to categorize those transactions, for the period and the
+  sources that are on and, inside one of Uncategorized's merchants, for that
+  merchant only. Plain `saldo serve` has no Chat, so no button.
 
 Spending is what the overview counts as spending: expenses not excluded from
 spending; income is what it counts as income. Pending charges dated ahead are
 never included. Only amounts in the ledger's main currency (the one most
 accounts use) are added up; anything in another currency is named in a note
 under the total, unconverted. A transaction that records no currency of its
-own is in its account's, in the totals, the list and its details alike. A merchant is the person or business a PIX or
-transfer names, and otherwise the description without its installment marker;
-a transaction with neither is under **No description**. A category or merchant
-name longer than a drill-down takes (80 and 200 characters) is cut and marked
-with an ellipsis, so that it can still be opened.
+own is in its account's, in the totals, the list and its details alike. A
+merchant is the person or business a PIX or transfer names, and otherwise the
+description without its installment marker; a transaction with neither is
+under **No description**. A category or merchant name longer than a
+drill-down takes (80 and 200 characters) is cut and marked with an ellipsis,
+so that it can still be opened.
 
 The other pages have no sidebar button for now. They still open from their
 address: `#plan`, `#flexible`, `#cards`, `#activity` and `#review`.

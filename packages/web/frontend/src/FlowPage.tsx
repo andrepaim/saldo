@@ -48,9 +48,11 @@ function drillHash(page: FlowDirection, drill: Drill) {
   return `#${page}${search ? `?${search}` : ""}`;
 }
 
-function categorizeRequest(direction: FlowDirection, period: Period, sources: string[]) {
+// The scope of the question is the page's: its period, its sources and, inside a merchant, that merchant.
+function categorizeRequest(direction: FlowDirection, period: Period, sources: string[], merchant?: string) {
   const only = sources.length ? ` Only what was ${WORDS[direction].only}: ${sources.join(", ")}.` : "";
-  return `Help me categorize my uncategorized ${direction} from ${period.from} to ${period.to}.${only}`;
+  const from = merchant ? ` Only the ones from: ${merchant}.` : "";
+  return `Help me categorize my uncategorized ${direction} from ${period.from} to ${period.to}.${only}${from}`;
 }
 
 // A month label on the chart's axis, which is also the keyboard's way to narrow the period to that month.
@@ -126,7 +128,7 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
   const data = flows?.scope === scope ? flows.body : null;
   const rows = list?.pageQuery === pageQuery ? list.body : null;
   const labelOf = (key: string) => sources.find((source) => source.key === key)?.label ?? key;
-  const categorize = onCategorize && (() => onCategorize(categorizeRequest(direction, period, drill.sources.map(labelOf))));
+  const categorize = onCategorize && (() => onCategorize(categorizeRequest(direction, period, drill.sources.map(labelOf), drill.merchant)));
 
   const crumbs: Array<{ label: string; to?: Drill }> = [{ label: words.title, to: { sources: drill.sources, list: false } }];
   if (drill.category) crumbs.push({ label: drill.category, to: { sources: drill.sources, category: drill.category, list: false } });
@@ -173,8 +175,7 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
         : <button type="button" onClick={() => go(crumb.to!)}>{crumb.label}</button>}</li>)}
     </ol></nav>
     {error ? <ErrorState message={error} /> : !data ? <Loading /> : <>
-      {/* Only for the whole category: the question cannot name a merchant, which may be a person, so it could not keep that scope. */}
-      {drill.category === UNCATEGORIZED && !drill.merchant && categorize && data.total.count > 0 && <div className="flow-callout">
+      {drill.category === UNCATEGORIZED && categorize && data.total.count > 0 && <div className="flow-callout">
         <p>{plural(data.total.count, "transaction")} without a category. Chat can suggest one for each and change them once you approve.</p>
         <button type="button" className="secondary flow-categorize" onClick={categorize}>Categorize in chat</button>
       </div>}
