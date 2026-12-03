@@ -167,7 +167,8 @@ test.describe("classification review", () => {
       await route.fulfill({ json: { queued: 0 } });
     });
     await page.goto("/#plan");
-    await page.getByRole("button", { name: "Review", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await page.evaluate(() => { location.hash = "review"; });
     const planMonth = new Date().toISOString().slice(0, 7);
     await expect(page.getByLabel("Review planning month")).toHaveValue(planMonth);
     await expect(page.getByRole("region", { name: "Review scope", exact: true })).toContainText("Planning month: " + planMonth);

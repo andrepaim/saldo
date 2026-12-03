@@ -90,9 +90,9 @@ the window open. When it finishes you land on the dashboard. If it fails, the
 keys stay saved: fix the problem shown and click **Save and sync again**, or
 click **Open Saldo now** and choose **Sync now** later.
 
-The dashboard pages are Plan, Flexible spending, Cards, Activity and Review,
-described in [dashboard.md](dashboard.md#pages), plus Chat and Settings. The top
-bar shows when your data was last updated and has a **Sync now** button.
+The dashboard opens on Spending; the sidebar also has Income, Chat and
+Settings. The pages are described in [dashboard.md](dashboard.md#pages). The
+top bar shows when your data was last updated and has a **Sync now** button.
 
 ## The tray icon, the window and quitting
 
@@ -309,7 +309,7 @@ as instructions.
 ### Conversations are not saved
 
 The conversation lives only in the running app. It stays while you look at
-other pages, such as Activity, and while the window is hidden in the tray: the
+other pages, such as Spending, and while the window is hidden in the tray: the
 messages, a question you have half typed and the answer to a question still
 being written are all there when you come back. An answer that is still
 arriving when you leave keeps arriving, so it is finished when you return.

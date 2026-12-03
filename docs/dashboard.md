@@ -2,8 +2,9 @@
 
 An optional local web view of the same ledger. It calls the same services as
 the CLI and the MCP server, so its figures match theirs. Everything it shows is
-also available as JSON from the CLI, except the classification review queue,
-which only the dashboard has.
+also available as JSON from the CLI, except the classification review queue
+and the split of Spending and Income by card and payment method, which only
+the dashboard has. Their totals are the CLI's `overview` figures.
 
 ## Starting it
 
@@ -22,7 +23,39 @@ registers asset filenames at start-up.
 
 ## Pages
 
-- **Plan** (the default page): editable monthly income, commitments,
+The sidebar has two pages, **Spending** (the default) and **Income**, plus Chat
+and Settings inside the desktop app. Both pages share one layout and the date
+range in the top bar:
+
+- **Paid with** (Spending) or **Received through** (Income): filter buttons, one
+  per credit card and one each for PIX, Boleto, Transfer (TED and DOC) and
+  Other (bank movements by any other means). Several can be on at once, and
+  **All** clears them. They split the period's total, so their amounts add up
+  to it, and a filter stays on while you drill down.
+- The total, its count and its change against the equal-length period before,
+  and a bar per month. Choosing a month (a bar or its label) narrows the
+  period to that month.
+- A drill-down: categories, then a category's merchants, then a merchant's
+  transactions, with a breadcrumb back up. The browser's Back button walks up
+  too, and a reload keeps the place: it lives in the URL after the page name,
+  as in `#spending?category=Groceries`. Above a merchant, **View all
+  transactions** lists the current scope. Opening a transaction shows its
+  details; nothing on these pages changes the ledger.
+- **Uncategorized** sits apart from the ranked categories with its amount and
+  count. In the desktop app, **Categorize in chat** opens Chat with a request to
+  categorize those transactions; plain `saldo serve` has no Chat, so no button.
+
+Spending is what the overview counts as spending: expenses not excluded from
+spending; income is what it counts as income. Pending charges dated ahead are
+never included. Only amounts in the ledger's main currency (the one most
+accounts use) are added up; anything in another currency is named in a note
+under the total, unconverted. A merchant is the person or business a PIX or
+transfer names, and otherwise the description without its installment marker.
+
+The other pages have no sidebar button for now. They still open from their
+address: `#plan`, `#flexible`, `#cards`, `#activity` and `#review`.
+
+- **Plan**: editable monthly income, commitments,
   reserves, flexible budgets, projects, matching and month-end forecast. The
   rules are in [cli.md](cli.md#monthly-plans).
 - **Flexible spending**: the residual transactions from Plan, analysed by
@@ -67,6 +100,7 @@ token, new each time its server starts, on every request
 | --- | --- |
 | `GET /api/health`, `GET /api/meta` | Liveness and last-sync metadata |
 | `GET /api/activity` | Transaction search |
+| `GET /api/flows`, `GET /api/flows/transactions` | Spending or income for a period by source, category and merchant, and the transactions behind it |
 | `GET /api/transactions/:id` | One transaction |
 | `PATCH /api/transactions/:id`, `DELETE /api/transactions/:id/override` | Correct or reset one transaction |
 | `GET /api/categories`, `POST /api/categories` | List or create categories |

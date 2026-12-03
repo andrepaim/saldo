@@ -119,8 +119,10 @@ test.describe("loading and error states (B19)", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Activity");
     await expect(page.getByPlaceholder("Search merchant, description, or category")).not.toHaveValue("");
 
-    await page.getByRole("button", { name: "Plan", exact: true }).click();
-    await page.getByRole("button", { name: "Activity", exact: true }).click();
+    // Activity has no sidebar button for now; its hash is the ordinary way there.
+    await page.evaluate(() => { location.hash = "plan"; });
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await page.evaluate(() => { location.hash = "activity"; });
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Activity");
     await expect(page.getByPlaceholder("Search merchant, description, or category")).toHaveValue("");
   });

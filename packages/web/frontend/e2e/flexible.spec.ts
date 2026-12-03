@@ -44,13 +44,13 @@ test.describe("flexible spending explorer", () => {
   });
 
   test("shares the selected month with Plan", async ({ page }) => {
-    await page.getByRole("button", { name: "Plan", exact: true }).click();
+    await page.evaluate(() => { location.hash = "plan"; });
     const previousMonth = new Date(`${daysAgo(0).slice(0, 7)}-01T12:00:00Z`);
     previousMonth.setUTCMonth(previousMonth.getUTCMonth() - 1);
     const monthLabel = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(previousMonth);
     await page.getByRole("button", { name: "Previous month" }).click();
     await expect(page.locator(".month-switcher strong")).toHaveText(monthLabel);
-    await page.getByRole("button", { name: "Flexible spending", exact: true }).click();
+    await page.evaluate(() => { location.hash = "flexible"; });
     await expect(page.locator(".month-switcher strong")).toHaveText(monthLabel);
   });
 });

@@ -24,7 +24,7 @@ test.describe("desktop first-run setup", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: "Welcome to Saldo" })).toBeFocused();
     await expect(page.getByText("Saldo only reads. It cannot move money")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Plan", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Spending", exact: true })).toHaveCount(0);
     await expect(page.getByRole("link", { name: /Open the Pluggy dashboard/ })).toHaveAttribute("href", "https://dashboard.pluggy.ai");
     await expect(page.getByRole("link", { name: /Open meu.pluggy.ai/ })).toHaveAttribute("target", "_blank");
 
@@ -57,7 +57,7 @@ test.describe("desktop first-run setup", () => {
 
     await page.getByRole("button", { name: "Save and sync" }).click();
     await expect(page.getByText("Reading your banks…")).toBeVisible();
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
     await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
     await expect(page.locator(".sync-indicator")).toContainText("Updated just now");
     expect(mock.sent("PUT", "/api/settings/pluggy").map((item) => item.body)).toEqual([{ clientId: "invented-client-0001", clientSecret: "invented-secret", itemIds: ["invented-item-1", "invented-item-2"] }]);
@@ -83,7 +83,7 @@ test.describe("desktop first-run setup", () => {
     await expect(page.getByRole("button", { name: "Save and sync again" })).toBeEnabled();
 
     await page.getByRole("button", { name: "Open Saldo now" }).click();
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
     await expect(page.locator(".sync-banner")).toContainText("Pluggy could not find the Item ID.");
     await expect(page.locator(".sync-banner").getByRole("button", { name: "Open Settings" })).toBeVisible();
   });
@@ -94,7 +94,7 @@ test.describe("desktop first-run setup", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Welcome to Saldo" })).toBeVisible();
     await expect(page.getByText("Only looking around, or syncing with the saldo command-line tool?")).toBeVisible();
     await page.getByRole("button", { name: "Open Saldo without keys" }).click();
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
     await expect(page.locator(".sync-indicator")).toContainText("Not syncing, no keys");
     await expect(page.locator(".sync-indicator").getByRole("button", { name: "Sync now" })).toBeDisabled();
     expect(mock.sent("PUT", "/api/settings/pluggy")).toHaveLength(0);
@@ -105,12 +105,12 @@ test.describe("desktop first-run setup", () => {
     // Data the command-line tool synced, or any other rows in the ledger, open the dashboard without keys.
     const mock = await mockDesktopHost(page, { ...unconfigured(), sync: syncStatus({ configured: false, nextRunAt: null }) });
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
     await expect(page.locator(".sync-indicator")).toContainText("Not syncing, no keys. Updated");
     mock.sync = syncStatus({ configured: false, lastRun: null, lastSuccessAt: null, nextRunAt: null });
     mock.meta = { lastSyncedAt: "2026-08-01T10:00:00.000Z", itemCount: 1 };
     await page.reload();
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
     mock.meta = { lastSyncedAt: null, itemCount: 0 };
     await page.reload();
     await expect(page.getByRole("heading", { level: 1, name: "Welcome to Saldo" })).toBeVisible();
@@ -126,7 +126,7 @@ test.describe("desktop first-run setup", () => {
     await setup.getByRole("button", { name: "Open Saldo without keys" }).click();
     const dashboard = page.getByTestId("saldo-dashboard");
     await expect(dashboard).toBeVisible();
-    await expect(dashboard.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(dashboard.getByRole("heading", { level: 1 })).toHaveText("Spending");
     await expect(page.getByTestId("saldo-setup")).toHaveCount(0);
     // A host that cannot be asked shows neither, and says so through its own hook.
     mock.on["GET /api/host"] = () => ({ status: 500, json: { error: "Invented failure" } });

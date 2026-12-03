@@ -11,21 +11,21 @@ test.describe("desktop sync status", () => {
         return { json: host.sync };
       },
     } });
-    const planLoads: string[] = [];
-    page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/plan") planLoads.push(request.url()); });
+    const flowLoads: string[] = [];
+    page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/flows") flowLoads.push(request.url()); });
     await page.goto("/");
     const indicator = page.locator(".sync-indicator");
     await expect(indicator.getByRole("status")).toHaveText("Updated 5 minutes ago");
     await expect(page.locator(".sync")).toHaveCount(0);
-    await expect.poll(() => planLoads.length).toBeGreaterThan(0);
-    const before = planLoads.length;
+    await expect.poll(() => flowLoads.length).toBeGreaterThan(0);
+    const before = flowLoads.length;
 
     await indicator.getByRole("button", { name: "Sync now" }).click();
     await expect(indicator.getByRole("status")).toHaveText("Updating from your banks…");
     await expect(indicator.getByRole("button", { name: "Syncing…" })).toBeDisabled();
     await expect(indicator.getByRole("status")).toHaveText("Updated just now");
     await expect(indicator.getByRole("button", { name: "Sync now" })).toBeEnabled();
-    await expect.poll(() => planLoads.length).toBeGreaterThan(before);
+    await expect.poll(() => flowLoads.length).toBeGreaterThan(before);
     expect(mock.sent("POST", "/api/sync/run")).toHaveLength(1);
     await expect(page.locator(".sync-banner")).toHaveCount(0);
   });

@@ -263,8 +263,8 @@ test.describe("desktop chat", () => {
     await ask(page, "What did I spend this week?");
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
     await page.getByLabel("Your question").fill("A half-typed follow-up");
-    await page.getByRole("button", { name: "Activity", exact: true }).click();
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Activity");
+    await page.getByRole("button", { name: "Spending", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
     await expect(page.getByLabel("Your question")).toBeHidden();
     await page.getByRole("button", { name: "Chat", exact: true }).click();
     await expect(page.locator(".chat-message.user")).toHaveText("You asked: What did I spend this week?");
@@ -272,7 +272,7 @@ test.describe("desktop chat", () => {
     await expect(page.getByLabel("Your question")).toHaveValue("A half-typed follow-up");
     await page.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(page.locator(".chat-message")).toHaveCount(0);
-    await page.getByRole("button", { name: "Activity", exact: true }).click();
+    await page.getByRole("button", { name: "Spending", exact: true }).click();
     await page.getByRole("button", { name: "Chat", exact: true }).click();
     await expect(page.locator(".chat-message")).toHaveCount(0);
   });
@@ -317,8 +317,8 @@ test.describe("desktop chat", () => {
     await acceptNotice(page);
     const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "text", delta: "Invented answer." }, { type: "done" }]) }) } });
     const away = async (account: ReturnType<typeof connectedAccount>) => {
-      await page.getByRole("button", { name: "Activity", exact: true }).click();
-      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Activity");
+      await page.getByRole("button", { name: "Spending", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
       mock.account = account;
       await page.getByRole("button", { name: "Chat", exact: true }).click();
     };
@@ -388,8 +388,8 @@ test.describe("desktop chat", () => {
       await stream.opened();
       stream.send({ type: "text", delta: "So far " });
       await expect(page.getByRole("article", { name: "Answer" })).toContainText("So far");
-      await page.getByRole("button", { name: "Cards", exact: true }).click();
-      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Cards");
+      await page.getByRole("button", { name: "Income", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Income");
       expect(stream.state.closed).toBe(false);
       stream.send({ type: "text", delta: "this week you spent **R$ 10**." });
       stream.send({ type: "done" });
@@ -417,14 +417,14 @@ test.describe("desktop chat", () => {
         const calls: Array<{ send: (account: Account) => void; fail: () => void }> = [];
         mock.on["GET /api/assistant"] = () => new Promise((resolve) => calls.push({ send: (account) => resolve({ json: account }), fail: () => resolve({ status: 500, json: { error: "The host did not answer" } }) }));
         const settled = (count: number) => expect.poll(() => calls.length).toBe(count);
-        const back = async () => { await page.getByRole("button", { name: "Activity", exact: true }).click(); await page.getByRole("button", { name: "Chat", exact: true }).click(); };
+        const back = async () => { await page.getByRole("button", { name: "Spending", exact: true }).click(); await page.getByRole("button", { name: "Chat", exact: true }).click(); };
         await page.goto("/#chat");
         await settled(1);
         if (warm) { calls[0].send(first); await expect(page.getByLabel("Your question")).toBeVisible(); await back(); await settled(2); }
         // The visit that will be superseded, then the one that supersedes it, now that another account is signed in.
         const old = calls[warm ? 1 : 0];
         mock.account = second;
-        await page.getByRole("button", { name: "Activity", exact: true }).click(); await page.getByRole("button", { name: "Chat", exact: true }).click();
+        await page.getByRole("button", { name: "Spending", exact: true }).click(); await page.getByRole("button", { name: "Chat", exact: true }).click();
         await settled(warm ? 3 : 2);
         const fresh = calls[warm ? 2 : 1];
         if (warm) await page.getByLabel("Your question").fill("A question typed while the account is being checked");

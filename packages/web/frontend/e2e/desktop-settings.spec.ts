@@ -5,7 +5,7 @@ test.describe("desktop settings", () => {
   test("Settings sits at the bottom of the sidebar and changes the schedule and start at login", async ({ page }) => {
     const mock = await mockDesktopHost(page);
     await page.goto("/");
-    await expect(page.locator(".sidebar nav button")).toHaveCount(6);
+    await expect(page.locator(".sidebar nav button")).toHaveCount(3);
     await expect(page.locator(".sidebar nav").getByRole("button", { name: "Chat", exact: true })).toBeVisible();
     await page.locator(".sidebar-end").getByRole("button", { name: "Settings", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
@@ -27,7 +27,7 @@ test.describe("desktop settings", () => {
     expect(mock.sent("PUT", "/api/settings/start-at-login").map((item) => item.body)).toEqual([{ on: true }]);
 
     // The choice survives leaving the page and coming back.
-    await page.getByRole("button", { name: "Plan", exact: true }).click();
+    await page.getByRole("button", { name: "Spending", exact: true }).click();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(startAtLogin).toBeChecked();
 
@@ -48,7 +48,7 @@ test.describe("desktop settings", () => {
     await expect(page.getByRole("heading", { name: "ChatGPT account" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Chat", exact: true })).toHaveCount(0);
     await page.goto("/#chat");
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
   });
 
   test("editing the Pluggy keys keeps the stored Client ID and secret when their fields are left empty", async ({ page }) => {
@@ -108,8 +108,8 @@ test.describe("desktop settings", () => {
     await expect(indicator).toContainText("Not syncing, no keys. Updated");
     await expect(indicator.getByRole("button", { name: "Sync now" })).toBeDisabled();
     await expect(page.getByText("Nothing is synced until you add your keys")).toBeVisible();
-    await page.getByRole("button", { name: "Activity", exact: true }).click();
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Activity");
+    await page.getByRole("button", { name: "Spending", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Spending");
     await expect(page.locator(".sync-banner")).toHaveCount(0);
 
     // Pasting new keys needs the Client ID and secret again, and turns syncing back on.

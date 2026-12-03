@@ -1,0 +1,147 @@
+import { expect, test, type Page } from "@playwright/test";
+import { connectedAccount, mockDesktopHost } from "./desktop-host";
+import { daysAgo, seeded } from "./fixture.mjs";
+
+const crumbs = (page: Page) => page.getByRole("navigation", { name: "Breadcrumb" });
+const current = (page: Page) => crumbs(page).locator("[aria-current=page]");
+const row = (page: Page, name: string) => page.locator(".flow-list").getByRole("button", { name: new RegExp(`^${name}`) });
+const chip = (page: Page, name: string) => page.getByRole("group", { name: "Paid with" }).getByRole("button", { name, exact: true });
+const total = (page: Page) => page.locator(".flow-head .metric strong");
+
+test.describe("spending and income", () => {
+  test("drills from categories to a merchant's transactions, and Back walks up again", async ({ page }) => {
+    await page.goto("/#spending");
+    await expect(current(page)).toHaveText("Spending");
+    await expect(page.getByRole("heading", { name: "By category" })).toBeVisible();
+
+    await row(page, "Food and drinks").click();
+    await expect(current(page)).toHaveText("Food and drinks");
+    await expect(page).toHaveURL(/#spending\?category=Food\+and\+drinks$/);
+    await expect(page.getByRole("heading", { name: "By merchant" })).toBeVisible();
+    // A PIX is named after who was paid; a card purchase after its description.
+    await expect(row(page, "Grocery Store")).toBeVisible();
+    await row(page, seeded.cardMerchant).click();
+    await expect(current(page)).toHaveText(seeded.cardMerchant);
+    const table = page.locator(".flow-table tbody tr");
+    await expect(table).toHaveCount(2);
+    await expect(table.first()).toContainText(seeded.accounts.card);
+
+    // The detail is read-only: nothing to edit or save.
+    await table.first().getByRole("button", { name: seeded.cardMerchant }).click();
+    const detail = page.getByRole("dialog", { name: seeded.cardMerchant });
+    await expect(detail).toContainText("Food and drinks");
+    await expect(detail.getByRole("textbox")).toHaveCount(0);
+    await expect(detail.getByRole("combobox")).toHaveCount(0);
+    await expect(detail.getByRole("button")).toHaveText(["×"]);
+    await page.keyboard.press("Escape");
+    await expect(detail).toHaveCount(0);
+
+    // A reload keeps the place.
+    await page.reload();
+    await expect(current(page)).toHaveText(seeded.cardMerchant);
+    await expect(table).toHaveCount(2);
+
+    await page.goBack();
+    await expect(current(page)).toHaveText("Food and drinks");
+    await expect(row(page, seeded.cardMerchant)).toBeVisible();
+    await page.goBack();
+    await expect(current(page)).toHaveText("Spending");
+    await expect(page.getByRole("heading", { name: "By category" })).toBeVisible();
+
+    // Every crumb leads back up, and the whole scope can be listed from any level above a merchant.
+    await row(page, "Food and drinks").click();
+    await page.getByRole("button", { name: /^View all \d+ transactions$/ }).click();
+    await expect(current(page)).toHaveText("All transactions");
+    await expect(table).toHaveCount(5);
+    await crumbs(page).getByRole("button", { name: "Spending" }).click();
+    await expect(current(page)).toHaveText("Spending");
+  });
+
+  test("filters by one source or several, and keeps the filter while drilling", async ({ page }) => {
+    await page.goto("/#spending");
+    await expect(chip(page, "All")).toHaveAttribute("aria-pressed", "true");
+    await chip(page, seeded.accounts.card).click();
+    await expect(chip(page, seeded.accounts.card)).toHaveAttribute("aria-pressed", "true");
+    await expect(chip(page, "All")).toHaveAttribute("aria-pressed", "false");
+    // Hotel 890, two flight installments of 420 and two coffees of 38.50 and 41.20.
+    await expect(total(page)).toHaveText("R$1,810");
+    await expect(row(page, "Housing")).toHaveCount(0);
+    await chip(page, "PIX").click();
+    await expect(row(page, "Housing")).toBeVisible();
+
+    await row(page, "Food and drinks").click();
+    await expect(chip(page, seeded.accounts.card)).toHaveAttribute("aria-pressed", "true");
+    await expect(chip(page, "PIX")).toHaveAttribute("aria-pressed", "true");
+    await expect(row(page, "Grocery Store")).toBeVisible();
+    await expect(row(page, seeded.cardMerchant)).toBeVisible();
+    await expect(row(page, "Sunrise Bakery")).toHaveCount(0);
+
+    await chip(page, "All").click();
+    await expect(chip(page, "PIX")).toHaveAttribute("aria-pressed", "false");
+    await expect(row(page, "Sunrise Bakery")).toBeVisible();
+    // Changing a filter does not add a step for Back to walk through.
+    await page.goBack();
+    await expect(current(page)).toHaveText("Spending");
+  });
+
+  test("a month on the chart narrows the period to that month", async ({ page }) => {
+    await page.goto("/#spending");
+    const month = daysAgo(0).slice(0, 7);
+    const [year, value] = month.split("-").map(Number);
+    const label = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, value - 1, 15)));
+    await page.getByRole("button", { name: `Show ${label} only` }).click();
+    await expect(page.getByLabel("From date")).toHaveValue(`${month}-01`);
+    await expect(page.getByLabel("To date")).toHaveValue(`${month}-${String(new Date(Date.UTC(year, value, 0)).getUTCDate()).padStart(2, "0")}`);
+    await expect(page.locator(".flow-chart .recharts-bar-rectangle")).toHaveCount(1);
+  });
+
+  test("keeps uncategorized spending apart, with no chat to send it to under plain saldo serve", async ({ page }) => {
+    await page.goto("/#spending");
+    const uncategorized = page.locator(".flow-uncategorized");
+    await expect(uncategorized).toContainText("Uncategorized");
+    await expect(uncategorized).toContainText(/\d+ transactions?/);
+    await expect(page.locator(".flow-list > li").last()).toHaveClass(/flow-uncategorized/);
+    await expect(page.getByRole("button", { name: "Categorize in chat" })).toHaveCount(0);
+
+    await uncategorized.getByRole("button", { name: /^Uncategorized/ }).click();
+    await expect(current(page)).toHaveText("Uncategorized");
+    await expect(row(page, seeded.uncategorized.description)).toBeVisible();
+    await expect(row(page, seeded.payee)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Categorize in chat" })).toHaveCount(0);
+  });
+
+  test("Income has the same drill-down, through what the money was received through", async ({ page }) => {
+    await page.goto("/#income");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Income");
+    await expect(page.getByRole("group", { name: "Received through" })).toBeVisible();
+    await expect(current(page)).toHaveText("Income");
+    await row(page, "Income").click();
+    await row(page, "Salary Payment").click();
+    await expect(page.locator(".flow-table tbody tr")).toHaveCount(3);
+    await expect(page).toHaveURL(/#income\?category=Income&merchant=Salary\+Payment$/);
+  });
+});
+
+test.describe("spending in the desktop app", () => {
+  test("hands uncategorized spending to Chat", async ({ page }) => {
+    await mockDesktopHost(page, { account: connectedAccount() });
+    await page.goto("/#spending");
+    await chip(page, seeded.accounts.card).click();
+    await chip(page, "PIX").click();
+    await page.locator(".flow-uncategorized").getByRole("button", { name: "Categorize in chat" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Chat");
+    await expect(page).toHaveURL(/#chat$/);
+
+    await page.goto("/#spending?category=Uncategorized");
+    await expect(page.locator(".flow-callout")).toContainText("without a category");
+    await page.locator(".flow-callout").getByRole("button", { name: "Categorize in chat" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Chat");
+  });
+
+  test("offers no Chat button when the host has no assistant", async ({ page }) => {
+    await mockDesktopHost(page, { assistant: false });
+    await page.goto("/#spending");
+    await expect(page.locator(".flow-uncategorized")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Categorize in chat" })).toHaveCount(0);
+  });
+});
