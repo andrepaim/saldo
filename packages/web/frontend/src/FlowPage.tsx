@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, query } from "./api";
 import { Card, Empty, ErrorState, Loading, Metric } from "./components";
+import { FlowTreemap } from "./FlowTreemap";
 import { compact, day, inCurrency, moneyLabel, monthLong, monthShort } from "./format";
 import { paidWith, TransactionDetail, type FlowTransaction } from "./TransactionDetail";
 import type { Period } from "./types";
@@ -24,8 +25,8 @@ type Sort = { col: "date" | "amount"; dir: "asc" | "desc" };
 const UNCATEGORIZED = "Uncategorized";
 const PAGE_SIZE = 50;
 const WORDS = {
-  spending: { title: "Spending", via: "Paid with", only: "paid with", nothing: "No spending in this period." },
-  income: { title: "Income", via: "Received through", only: "received through", nothing: "No income in this period." },
+  spending: { title: "Spending", via: "Paid with", only: "paid with", nothing: "No spending in this period.", map: "Where it went" },
+  income: { title: "Income", via: "Received through", only: "received through", nothing: "No income in this period.", map: "Where it came from" },
 } as const;
 const plural = (count: number, word: string) => `${count.toLocaleString("en-US")} ${word}${count === 1 ? "" : "s"}`;
 
@@ -140,6 +141,21 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
   const filtered = drill.sources.length > 0 || Boolean(drill.category) || Boolean(drill.merchant);
   const empty = data && data.total.count === 0;
   const bar = (amount: number) => <span className="bar-track"><span style={{ width: `${(amount / widest) * 100}%` }} /></span>;
+  // A block of the map and a row of the list lead to the same place; Uncategorized is a category like any other here.
+  const open = (key: string) => go(by === "merchant" ? { sources: drill.sources, category: drill.category, merchant: key, list: false } : { sources: drill.sources, category: key, list: false });
+  const emptyMessage = filtered ? "Nothing matches these filters in this period." : words.nothing;
+  const toList = () => document.querySelector(".flow-ranked")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+  const byMonth = <Card title="By month" subtitle="Choose a month to see only that month" className="flow-chart">
+    {empty ? <Empty small message={emptyMessage} />
+      : <div className="chart-sm"><ResponsiveContainer width="100%" height="100%"><BarChart data={data?.monthly}>
+        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
+        <XAxis dataKey="month" interval={0} axisLine={false} tickLine={false} tick={<MonthTick onMonth={onMonth} />} />
+        <YAxis tickFormatter={(value) => compact.format(value)} axisLine={false} tickLine={false} width={44} />
+        <Tooltip formatter={(value) => money(Number(value))} labelFormatter={(value) => monthLong(String(value))} cursor={{ fill: "var(--inset)" }} />
+        <Bar isAnimationActive={false} dataKey="amount" name={words.title} radius={[5, 5, 0, 0]} fill="var(--accent)" cursor="pointer"
+          onClick={(entry: { payload?: { month?: string } }) => { if (entry.payload?.month) onMonth(entry.payload.month); }} />
+      </BarChart></ResponsiveContainer></div>}
+  </Card>;
 
   return <div className="page-stack flow-page">
     <div className="flow-sources" role="group" aria-label={words.via}>
@@ -164,30 +180,25 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
       <div className="flow-head">
         <Metric label={drill.merchant ?? drill.category ?? words.title} value={money(data.total.amount)} note={plural(data.total.count, "transaction")}
           tone={direction === "spending" ? "orange" : "green"} delta={data.total.deltaPct} lowerIsBetter={direction === "spending"} />
-        <Card title="By month" subtitle="Choose a month to see only that month" className="flow-chart">
-          {empty ? <Empty small message={filtered ? "Nothing matches these filters in this period." : words.nothing} />
-            : <div className="chart-sm"><ResponsiveContainer width="100%" height="100%"><BarChart data={data.monthly}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
-              <XAxis dataKey="month" interval={0} axisLine={false} tickLine={false} tick={<MonthTick onMonth={onMonth} />} />
-              <YAxis tickFormatter={(value) => compact.format(value)} axisLine={false} tickLine={false} width={44} />
-              <Tooltip formatter={(value) => money(Number(value))} labelFormatter={(value) => monthLong(String(value))} cursor={{ fill: "var(--inset)" }} />
-              <Bar isAnimationActive={false} dataKey="amount" name={words.title} radius={[5, 5, 0, 0]} fill="var(--accent)" cursor="pointer"
-                onClick={(entry: { payload?: { month?: string } }) => { if (entry.payload?.month) onMonth(entry.payload.month); }} />
-            </BarChart></ResponsiveContainer></div>}
-        </Card>
+        {by ? <Card title={words.map} subtitle={`Bigger blocks are bigger amounts. ${by === "category" ? "Choose a category to look inside." : "Choose a merchant to see its transactions."}`} className="flow-map">
+          {empty ? <Empty small message={emptyMessage} />
+            : <FlowTreemap rows={ranked} uncategorized={showUncategorized ? data.uncategorized.amount : 0} total={data.total.amount} money={money}
+              label={`${drill.category ?? words.title} by ${by}`} onOpen={open} onPooled={toList} />}
+        </Card> : byMonth}
       </div>
+      {by && !empty && byMonth}
       {data.otherCurrencies.length > 0 && <p className="flow-note">
         Left out of these totals, because amounts in another currency are not converted: {data.otherCurrencies.map((item) => `${moneyLabel(item.amount, item.currency)} in ${plural(item.count, "transaction")}`).join(", ")}.
       </p>}
-      {by && !empty && <Card title={by === "category" ? "By category" : "By merchant"} subtitle={by === "category" ? "Choose a category to see where the money went" : "Choose a merchant to see its transactions"}>
+      {by && !empty && <Card title={by === "category" ? "By category" : "By merchant"} subtitle={by === "category" ? "Choose a category to see where the money went" : "Choose a merchant to see its transactions"} className="flow-ranked">
         <ul className="flow-list">
           {ranked.map((row) => <li key={row.key}>
-            <button type="button" className="flow-row" onClick={() => go(by === "category" ? { sources: drill.sources, category: row.key, list: false } : { sources: drill.sources, category: drill.category, merchant: row.key, list: false })}>
+            <button type="button" className="flow-row" onClick={() => open(row.key)}>
               <span className="flow-row-label">{row.label}</span>{bar(row.amount)}<b>{money(row.amount)}</b><small>{row.share}%</small><i aria-hidden="true">›</i>
             </button>
           </li>)}
           {showUncategorized && <li className="flow-uncategorized">
-            <button type="button" className="flow-row" onClick={() => go({ sources: drill.sources, category: UNCATEGORIZED, list: false })}>
+            <button type="button" className="flow-row" onClick={() => open(UNCATEGORIZED)}>
               <span className="flow-row-label">{UNCATEGORIZED}</span>{bar(data.uncategorized.amount)}<b>{money(data.uncategorized.amount)}</b><small>{plural(data.uncategorized.count, "transaction")}</small><i aria-hidden="true">›</i>
             </button>
             {categorize && <button type="button" className="secondary flow-categorize" onClick={categorize}>Categorize in chat</button>}

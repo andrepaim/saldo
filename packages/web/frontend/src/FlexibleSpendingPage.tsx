@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, Treemap, XAxis, YAxis } from "recharts";
 import { api } from "./api";
+import { fitText } from "./chart-text";
 import { brl, brlPrecise, compact, dayShort, monthLong } from "./format";
 import { TransactionDrawer, type Transaction } from "./TransactionDrawer";
 
@@ -89,11 +90,6 @@ function topMerchants(transactions: FlexibleTransaction[], limit = 10) {
     value.count += 1; value.amount += transaction.amount; rows.set(key, value);
   }
   return [...rows.values()].sort((left, right) => right.amount - left.amount || left.merchant.localeCompare(right.merchant)).slice(0, limit);
-}
-
-function fitText(value: string, width: number) {
-  const max = Math.max(3, Math.floor((width - 14) / 6.1));
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
 // Group rectangles are transparent containers; only the category leaves are painted. Fill = the section hue mixed

@@ -7,6 +7,10 @@ const current = (page: Page) => crumbs(page).locator("[aria-current=page]");
 const row = (page: Page, name: string) => page.locator(".flow-list").getByRole("button", { name: new RegExp(`^${name}`) });
 const chip = (page: Page, name: string) => page.getByRole("group", { name: "Paid with" }).getByRole("button", { name, exact: true });
 const total = (page: Page) => page.locator(".flow-head .metric strong");
+const map = (page: Page) => page.locator(".flow-map");
+const tile = (page: Page, key: string) => map(page).locator(`.flow-tile[data-key="${key}"]`);
+const byMonth = (page: Page) => page.getByRole("heading", { name: "By month" });
+const sorted = (values: Array<string | null>) => values.map(String).sort();
 
 test.describe("spending and income", () => {
   test("drills from categories to a merchant's transactions, and Back walks up again", async ({ page }) => {
@@ -110,11 +114,72 @@ test.describe("spending and income", () => {
     await expect(page.getByRole("button", { name: "Categorize in chat" })).toHaveCount(0);
   });
 
+  test("maps the breakdown as blocks that lead where the list's rows do", async ({ page }) => {
+    await page.goto("/#spending");
+    await expect(page.getByRole("heading", { name: "Where it went" })).toBeVisible();
+    // One image with a description for screen readers, not a second set of buttons beside the list's.
+    await expect(page.getByRole("img", { name: /^Spending by category\. Largest: / })).toBeVisible();
+    await expect(map(page).getByRole("button")).toHaveCount(0);
+    await expect(byMonth(page)).toBeVisible();
+    await expect(page.locator(".flow-head").getByRole("heading", { name: "By month" })).toHaveCount(0);
+    // A block for every category in the list, and one for Uncategorized, which the list keeps apart.
+    const categories = await page.locator(".flow-list > li:not(.flow-uncategorized) .flow-row-label").allTextContents();
+    expect(categories.length).toBeGreaterThan(3);
+    await expect(map(page).locator(".flow-tile[data-kind=row]")).toHaveCount(categories.length);
+    expect(sorted(await map(page).locator(".flow-tile[data-kind=row]").evaluateAll((tiles) => tiles.map((item) => item.getAttribute("data-key"))))).toEqual(sorted(categories));
+    await expect(map(page).locator(".flow-tile[data-kind=uncategorized]")).toHaveAttribute("data-key", "Uncategorized");
+    await expect(map(page).locator(".flow-tile[data-kind=pooled]")).toHaveCount(0);
+
+    await tile(page, "Housing").click();
+    await expect(current(page)).toHaveText("Housing");
+    await expect(page).toHaveURL(/#spending\?category=Housing$/);
+    // The merchant level is mapped too, block for row.
+    await expect(page.getByRole("img", { name: /^Housing by merchant\. / })).toBeVisible();
+    await expect(map(page).locator(".flow-tile")).toHaveCount(await page.locator(".flow-list .flow-row").count());
+    await expect(byMonth(page)).toBeVisible();
+
+    await page.goBack();
+    await expect(current(page)).toHaveText("Spending");
+    await tile(page, "Uncategorized").click();
+    await expect(current(page)).toHaveText("Uncategorized");
+    await expect(page).toHaveURL(/#spending\?category=Uncategorized$/);
+    await expect(tile(page, seeded.uncategorized.description)).toHaveCount(1);
+
+    // Once only transactions are left there is nothing to break down, and the head row is the total and the months.
+    await row(page, seeded.uncategorized.description).click();
+    await expect(current(page)).toHaveText(seeded.uncategorized.description);
+    await expect(page.locator(".flow-table tbody tr").first()).toBeVisible();
+    await expect(map(page)).toHaveCount(0);
+    await expect(page.locator(".flow-head").getByRole("heading", { name: "By month" })).toBeVisible();
+    await page.goBack();
+    await page.getByRole("button", { name: /^View all \d+ transactions?$/ }).click();
+    await expect(current(page)).toHaveText("All transactions");
+    await expect(map(page)).toHaveCount(0);
+    await expect(byMonth(page)).toBeVisible();
+  });
+
+  test("pools the long tail of merchants into one block, and the list still has every one", async ({ page }) => {
+    await page.goto("/#spending?category=Shopping");
+    await expect(page.locator(".flow-list .flow-row")).toHaveCount(seeded.fillerCount);
+    await expect(map(page).locator(".flow-tile[data-kind=row]")).toHaveCount(14);
+    const pooled = map(page).locator(".flow-tile[data-kind=pooled]");
+    await expect(pooled).toContainText(`${seeded.fillerCount - 14} smaller ones`);
+    await expect(pooled).not.toHaveAttribute("data-key", /./);
+    // It leads nowhere new: the page stays where it is and brings the full list into view.
+    await pooled.click();
+    await expect(page.locator(".flow-ranked")).toBeInViewport();
+    await expect(current(page)).toHaveText("Shopping");
+    await expect(page).toHaveURL(/#spending\?category=Shopping$/);
+  });
+
   test("Income has the same drill-down, through what the money was received through", async ({ page }) => {
     await page.goto("/#income");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Income");
     await expect(page.getByRole("group", { name: "Received through" })).toBeVisible();
     await expect(current(page)).toHaveText("Income");
+    await expect(page.getByRole("heading", { name: "Where it came from" })).toBeVisible();
+    await expect(tile(page, "Income")).toHaveCount(1);
+    await expect(byMonth(page)).toBeVisible();
     await row(page, "Income").click();
     await row(page, "Salary Payment").click();
     await expect(page.locator(".flow-table tbody tr")).toHaveCount(3);

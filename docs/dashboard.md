@@ -35,6 +35,14 @@ range in the top bar:
 - The total, its count and its change against the equal-length period before,
   and a bar per month. Choosing a month (a bar or its label) narrows the
   period to that month.
+- While there is a breakdown to show (categories, or a category's merchants),
+  **Where it went** (Income: **Where it came from**) maps it as blocks sized by
+  amount, shaded deeper as they grow, next to the total; the bar per month
+  moves below it. Choosing a block does what choosing its row in the list does.
+  Uncategorized has a block of its own in the warning colour. Past 15 rows, the
+  14 largest get a block each and the rest share one grey block ("46 smaller
+  ones"), which scrolls to the list; the list below still has every row, and is
+  the way in by keyboard and screen reader.
 - A drill-down: categories, then a category's merchants, then a merchant's
   transactions, with a breadcrumb back up. The browser's Back button walks up
   too, and a reload keeps the place: it lives in the URL after the page name,

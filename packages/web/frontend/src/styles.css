@@ -36,6 +36,8 @@
   --crit-wash: #fae6e7;
   --chart-grid: #e6ebf1;
   --c1: #0ea5a3; --c2: #2d7ff9; --c3: #6c5ce7; --c4: #d6499b; --c5: #ef8f3c; --c6: #2fb086; --c7: #8695a8;
+  /* The ends of the Spending and Income map's shade ramp, picked so --ink keeps at least 4.5:1 on both. */
+  --tile-deep: color-mix(in oklab, var(--accent) 86%, var(--surface)); --tile-pale: color-mix(in oklab, var(--accent) 28%, var(--surface));
   --shadow-col: rgba(16, 25, 43, .06);
   --shadow-strong: rgba(16, 25, 43, .12);
   color: var(--ink);
@@ -54,6 +56,7 @@
     --good-wash: #123021; --warn-wash: #322810; --crit-wash: #3a1c1f;
     --chart-grid: #262f3d;
     --c1: #2bc4c0; --c2: #5b9bff; --c3: #9b8cff; --c4: #e86bb0; --c5: #f2a35a; --c6: #45c79a; --c7: #93a2b8;
+    --tile-deep: color-mix(in oklab, var(--accent) 56%, var(--surface)); --tile-pale: color-mix(in oklab, var(--accent) 20%, var(--surface));
     --shadow-col: rgba(0, 0, 0, .45); --shadow-strong: rgba(0, 0, 0, .6);
   }
 }
@@ -67,6 +70,7 @@
   --good-wash: #123021; --warn-wash: #322810; --crit-wash: #3a1c1f;
   --chart-grid: #262f3d;
   --c1: #2bc4c0; --c2: #5b9bff; --c3: #9b8cff; --c4: #e86bb0; --c5: #f2a35a; --c6: #45c79a; --c7: #93a2b8;
+  --tile-deep: color-mix(in oklab, var(--accent) 56%, var(--surface)); --tile-pale: color-mix(in oklab, var(--accent) 20%, var(--surface));
   --shadow-col: rgba(0, 0, 0, .45); --shadow-strong: rgba(0, 0, 0, .6);
 }
 
@@ -288,6 +292,12 @@ td em.enriched-badge { background: var(--accent-wash); color: var(--accent-ink);
 .flow-open { padding: 0; border: 0; background: transparent; color: var(--ink); font-size: inherit; font-weight: 600; text-align: left; }
 .flow-open:hover { color: var(--accent); }
 .flow-detail dd { text-align: right; text-transform: none; overflow-wrap: anywhere; }
+.chart-map { height: 300px; user-select: none; }
+.flow-tile { cursor: pointer; }
+.flow-tile text { pointer-events: none; fill: var(--ink); }
+.flow-tile-name { font-size: 11.5px; font-weight: 650; }
+.flow-tile-amount { font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.flow-tile:hover .flow-tile-face { fill-opacity: .8; }
 @media (max-width: 900px) {
   .flow-head { grid-template-columns: 1fr; }
   .flow-row { grid-template-columns: 1fr auto auto 12px; }.flow-row .bar-track { display: none; }
