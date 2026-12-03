@@ -48,22 +48,9 @@ function drillHash(page: FlowDirection, drill: Drill) {
   return `#${page}${search ? `?${search}` : ""}`;
 }
 
-// The question Chat sends for the Uncategorized rows. Chat sends a question as typed, unredacted, so this one holds
-// nothing from the ledger but dates, fixed words and a card's account ID, the opaque key the read tools already show
-// and filter by; never a card's label, which can carry a name or an account number.
-const METHOD_WORDS: Record<string, string> = {
-  "method:pix": "PIX", "method:boleto": "boleto", "method:transfer": "a bank transfer (TED or DOC)", "method:other": "any other means",
-};
-const either = new Intl.ListFormat("en", { type: "disjunction" });
-function categorizeRequest(direction: FlowDirection, period: Period, sources: Source[]) {
-  const cards = sources.filter((source) => source.kind === "card").map((source) => source.key.slice("account:".length));
-  const named = [
-    ...cards.map((id) => `the credit card with account ID ${JSON.stringify(id)}`),
-    ...sources.map((source) => METHOD_WORDS[source.key]).filter((words) => words !== undefined),
-  ];
-  const only = named.length ? ` Only what was ${WORDS[direction].only} ${either.format(named)}.` : "";
-  const how = cards.length ? ` For a card, pass its account ID in transaction_search's account filter.` : "";
-  return `Help me categorize my uncategorized ${direction} from ${period.from} to ${period.to}.${only}${how}`;
+function categorizeRequest(direction: FlowDirection, period: Period, sources: string[]) {
+  const only = sources.length ? ` Only what was ${WORDS[direction].only}: ${sources.join(", ")}.` : "";
+  return `Help me categorize my uncategorized ${direction} from ${period.from} to ${period.to}.${only}`;
 }
 
 // A month label on the chart's axis, which is also the keyboard's way to narrow the period to that month.
@@ -138,8 +125,8 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
   const sources = flows?.body.sources ?? [];
   const data = flows?.scope === scope ? flows.body : null;
   const rows = list?.pageQuery === pageQuery ? list.body : null;
-  // Only the sources the ledger answered with, in its order: a key typed into the address never reaches the question.
-  const categorize = onCategorize && (() => onCategorize(categorizeRequest(direction, period, sources.filter((source) => drill.sources.includes(source.key)))));
+  const labelOf = (key: string) => sources.find((source) => source.key === key)?.label ?? key;
+  const categorize = onCategorize && (() => onCategorize(categorizeRequest(direction, period, drill.sources.map(labelOf))));
 
   const crumbs: Array<{ label: string; to?: Drill }> = [{ label: words.title, to: { sources: drill.sources, list: false } }];
   if (drill.category) crumbs.push({ label: drill.category, to: { sources: drill.sources, category: drill.category, list: false } });

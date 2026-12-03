@@ -201,9 +201,7 @@ test.describe("spending in the desktop app", () => {
     await expect(page.getByRole("article", { name: "Answer" })).toContainText("Let us look.");
     expect(questions()).toHaveLength(1);
     expect(questions()[0].history).toEqual([]);
-    // The question goes out unredacted, so it names the card by its account ID, never by its label.
-    expect(questions()[0].question).toMatch(/^Help me categorize my uncategorized spending from \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. Only what was paid with the credit card with account ID "card" or PIX\. For a card, pass its account ID in transaction_search's account filter\.$/);
-    for (const label of [...Object.values(seeded.accounts), seeded.owner]) expect(questions()[0].question).not.toContain(label);
+    expect(questions()[0].question).toMatch(/^Help me categorize my uncategorized spending from \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. Only what was paid with: Platinum Card, PIX\.$/);
 
     // A second request starts over: the earlier exchange is neither shown nor sent as history.
     await page.goto("/#spending?category=Uncategorized");

@@ -57,10 +57,6 @@ range in the top bar:
   of Uncategorized, not once one of its merchants is chosen, because the
   request does not name merchants.
   Plain `saldo serve` has no Chat, so no button.
-  The request holds only the period and the filters that are on, in fixed
-  words (PIX, boleto, transfer, other) and, for a card, its account ID rather
-  than its name, because Chat sends a question to OpenAI as written
-  ([what the chat sends](privacy-and-security.md#what-the-chat-sends)).
 
 Spending is what the overview counts as spending: expenses not excluded from
 spending; income is what it counts as income. Pending charges dated ahead are
