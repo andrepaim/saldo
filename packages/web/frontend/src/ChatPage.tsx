@@ -48,6 +48,7 @@ const activityText = (item: Activity) => item.subject === PROPOSING
 const OUTCOMES: Record<ProposalStatus, string> = { draft: "waiting for the user's decision", applied: "applied by the user", undone: "applied, then undone by the user", discarded: "discarded by the user" };
 const DECIDED = new Set<ProposalStatus>(["applied", "undone", "discarded"]);
 const UNFINISHED = "discarded because the answer did not finish";
+const CROWDED = "discarded because too many proposals were waiting for a decision";
 
 // What to say when the server sent no words of its own, and the step that fits each kind. Its words, when it sends them,
 // are written for the user and tell apart cases one kind covers, such as a usage check that failed and a plan out of
@@ -94,10 +95,11 @@ async function* turnEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Tur
 
 /** An answer's text as it is resent: what it said, then a line for each of its proposals saying what became of it. An
  * answer that was stopped or failed discards its undecided proposals, which the person did not choose. */
-function answerText(entry: Assistant, decisions: Decisions) {
+function answerText(entry: Assistant, decisions: Decisions, crowded: ReadonlySet<string>) {
   const lines = entry.proposals.map((id) => {
     const known = decisions.get(id);
-    const outcome = entry.state === "done" ? OUTCOMES[known?.status ?? "draft"] : known?.status === "applied" || known?.status === "undone" ? OUTCOMES[known.status] : UNFINISHED;
+    const outcome = crowded.has(id) && known?.status !== "applied" && known?.status !== "undone" ? CROWDED
+      : entry.state === "done" ? OUTCOMES[known?.status ?? "draft"] : known?.status === "applied" || known?.status === "undone" ? OUTCOMES[known.status] : UNFINISHED;
     return `[Proposal${known ? ` "${known.title}"` : ""}: ${outcome}]`;
   });
   return [entry.text.trim(), ...lines].filter(Boolean).join("\n\n");
@@ -105,11 +107,11 @@ function answerText(entry: Assistant, decisions: Decisions) {
 
 /** The completed exchanges before this question, newest kept, within a message and size budget. An answer that
  * drafted a proposal counts even if it did not finish, so the model hears what became of the proposal. */
-function historyFor(entries: Entry[], decisions: Decisions): ChatMessage[] {
+function historyFor(entries: Entry[], decisions: Decisions, crowded: ReadonlySet<string>): ChatMessage[] {
   const pairs: ChatMessage[][] = [];
   entries.forEach((entry) => {
     if (entry.role !== "assistant" || entry.state === "streaming" || !(entry.state === "done" || entry.state === "stopped" || entry.proposals.length)) return;
-    const text = answerText(entry, decisions);
+    const text = answerText(entry, decisions, crowded);
     if (text) pairs.push([{ role: "user", text: entry.question }, { role: "assistant", text }]);
   });
   const kept: ChatMessage[] = [];
@@ -122,13 +124,19 @@ function historyFor(entries: Entry[], decisions: Decisions): ChatMessage[] {
   return kept;
 }
 
-/** The undecided proposals the page shows, newest last, at most as many as the server takes: those of finished
- * answers that the person has not decided on. A turn and a sweep send them so the server keeps their drafts and
- * discards any other this run made, such as one whose event never reached the page. */
+/** The undecided proposals the page shows, oldest first: those of finished answers that the person has not decided on
+ * and the page has not discarded to make room (`crowded`). A turn and a sweep send them so the server keeps their
+ * drafts and discards any other this run made, such as one whose event never reached the page. The list is never
+ * longer than the server takes, MAX_OPEN_PROPOSALS in packages/web/src/host-turns.ts (this page is built on its own
+ * and cannot import it: change both together): before a new proposal would make more cards than that wait for a
+ * decision, the page discards the oldest, so every card that offers Apply is on the list. */
 const MAX_SHOWN_PROPOSALS = 100;
-function shownProposals(entries: Entry[], decisions: Decisions): string[] {
-  return entries.flatMap((entry) => entry.role === "assistant" && entry.state === "done"
-    ? entry.proposals.filter((id) => { const status = decisions.get(id)?.status; return !status || status === "draft"; }) : []).slice(-MAX_SHOWN_PROPOSALS);
+const undecided = (id: string, decisions: Decisions, crowded: ReadonlySet<string>) => {
+  const status = decisions.get(id)?.status;
+  return !crowded.has(id) && (!status || status === "draft");
+};
+function shownProposals(entries: Entry[], decisions: Decisions, crowded: ReadonlySet<string>): string[] {
+  return entries.flatMap((entry) => entry.role === "assistant" && entry.state === "done" ? entry.proposals.filter((id) => undecided(id, decisions, crowded)) : []);
 }
 
 const readNotice = () => { try { return localStorage.getItem(NOTICE_KEY) === NOTICE_VERSION; } catch { return false; } };
@@ -149,6 +157,16 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   const nextId = useRef(1);
   // What each proposal of this conversation has become, as its card last read it from the ledger.
   const decisions = useRef<Decisions>(new Map());
+  // The undecided proposals the page discarded to stay within MAX_SHOWN_PROPOSALS. The ref is read when a list is
+  // made, the state when the cards are drawn: each such card discards its draft and says why.
+  const crowdedIds = useRef(new Set<string>());
+  const [crowded, setCrowded] = useState<ReadonlySet<string>>(crowdedIds.current);
+  const crowd = (ids: string[]) => { for (const id of ids) crowdedIds.current.add(id); setCrowded(new Set(crowdedIds.current)); };
+  // Each turn request takes a number, higher than any this page sent before; a sweep names the last one, so the server
+  // discards only drafts of turns the page knew of when it made the list. Counting from the time the page loaded keeps
+  // the numbers of a page reloaded later above every number the page before it used.
+  const turns = useRef(0);
+  if (!turns.current) turns.current = Date.now();
   const current = useRef(entries);
   current.current = entries;
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -175,7 +193,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   const forget = (gone: Entry[]) => {
     for (const entry of gone) if (entry.role === "assistant") for (const id of entry.proposals) {
       const status = decisions.current.get(id)?.status;
-      decisions.current.delete(id);
+      decisions.current.delete(id); crowdedIds.current.delete(id);
       if (!status || !DECIDED.has(status)) discard(id);
     }
   };
@@ -184,7 +202,9 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   const conversation = useRef(0);
   // With no question to send (Stop, New chat, another account), the server is still told which proposals the page
   // shows, so a draft whose event never reached it is discarded now. Best effort.
-  const sweep = (shown: string[]) => { void api("/api/assistant/proposals/sweep", { method: "POST", body: JSON.stringify({ openProposals: shown }) }).catch(() => undefined); };
+  const sweep = (shown: string[]) => {
+    void api("/api/assistant/proposals/sweep", { method: "POST", body: JSON.stringify({ openProposals: shown, through: turns.current }) }).catch(() => undefined);
+  };
   // `swept`: false when a question follows at once, whose turn names the proposals shown itself.
   const clear = (swept = true) => {
     controller.current?.abort(); forget(current.current); conversation.current++; setEntries([]); bound.current = null;
@@ -215,7 +235,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   const ask = async (text: string, base: Entry[] = entries) => {
     const question = text.trim();
     if (!question || controller.current || !ready) return;
-    const history = historyFor(base, decisions.current);
+    const history = historyFor(base, decisions.current, crowdedIds.current);
     if (!base.length || !bound.current) bound.current = account?.connectionId ?? null;
     const connectionId = bound.current;
     setChanged("");
@@ -226,13 +246,15 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     setDraft(""); setStreaming(true); pinned.current = true;
     const abort = new AbortController();
     controller.current = abort;
+    // The proposals this answer drafted, as their events arrive.
+    const drafted: string[] = [];
     const fail = (code: TurnErrorCode, message?: unknown) => update(id, (entry) => code === "cancelled" ? { ...entry, state: "stopped" }
       : { ...entry, state: "error", error: code, ...(typeof message === "string" && message.trim() ? { message: message.trim() } : {}) });
     try {
       const response = await fetch("/api/assistant/turns", {
         method: "POST", cache: "no-store", signal: abort.signal,
         headers: { ...REQUEST_MARKER, "Content-Type": "application/json", Accept: "text/event-stream" },
-        body: JSON.stringify({ history, question, ...(connectionId ? { connectionId } : {}), openProposals: shownProposals(base, decisions.current) }),
+        body: JSON.stringify({ history, question, ...(connectionId ? { connectionId } : {}), turn: ++turns.current, openProposals: shownProposals(base, decisions.current, crowdedIds.current) }),
       });
       if (!response.ok || !response.body) {
         // Before the stream opens the server answers only with a request error; one about the question is its own text.
@@ -259,7 +281,13 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
           // Only an ID: the card reads the proposal from the ledger. Anything else in the event is ignored.
           const batchId = typeof event.batchId === "string" ? event.batchId.trim() : "";
           if (batchId && mine !== conversation.current) discard(batchId);
-          else if (batchId) update(id, (entry) => entry.proposals.includes(batchId) ? entry : { ...entry, proposals: [...entry.proposals, batchId] });
+          else if (batchId && !drafted.includes(batchId)) {
+            // Room for its card first: the oldest cards still waiting go, so no more than the server takes wait at once.
+            const waiting = [...shownProposals(base, decisions.current, crowdedIds.current), ...drafted.filter((other) => undecided(other, decisions.current, crowdedIds.current))];
+            if (waiting.length >= MAX_SHOWN_PROPOSALS) crowd(waiting.slice(0, waiting.length - MAX_SHOWN_PROPOSALS + 1));
+            drafted.push(batchId);
+            update(id, (entry) => ({ ...entry, proposals: [...entry.proposals, batchId] }));
+          }
         } else if (event.type === "done") { ended = true; update(id, (entry) => ({ ...entry, state: "done" })); }
         else if (event.type === "error") {
           ended = true;
@@ -279,7 +307,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     }
   };
   // Stopping an answer also discards its undecided proposals: the server does, and so does each card (ProposalCard).
-  const stop = () => { controller.current?.abort(); sweep(shownProposals(current.current, decisions.current)); };
+  const stop = () => { controller.current?.abort(); sweep(shownProposals(current.current, decisions.current, crowdedIds.current)); };
   const newChat = (question = "") => { clear(); setChanged(""); setDraft(question); composer.current?.focus(); };
   const retry = (entry: Assistant) => {
     const index = entries.findIndex((item) => item.id === entry.id), kept = Math.max(0, index - 1);
@@ -355,7 +383,8 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
           </ul>}
           {entry.text ? <div className="chat-text"><FormattedText text={entry.text} /></div>
             : entry.state === "streaming" && !entry.activity.some((item) => item.status === "started") && <p className="chat-thinking">Thinking…</p>}
-          {entry.proposals.map((id) => <ProposalCard key={id} id={id} onState={onProposal} closed={entry.state === "stopped" || entry.state === "error"} />)}
+          {entry.proposals.map((id) => <ProposalCard key={id} id={id} onState={onProposal}
+            closed={crowded.has(id) ? "crowded" : entry.state === "stopped" || entry.state === "error" ? "stopped" : undefined} />)}
           {entry.state === "stopped" && <p className="chat-stopped">Stopped.</p>}
           {entry.state === "error" && entry.error && entry.error !== "cancelled" && <div className="chat-error" role="alert">
             <p>{entry.message ?? ERRORS[entry.error].text}</p>

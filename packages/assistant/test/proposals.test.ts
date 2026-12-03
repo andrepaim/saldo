@@ -313,12 +313,13 @@ describe("proposals", () => {
         return sseResponse(drafting && asked ? toolRequest(callItem(PROPOSAL_TOOL, { title: "Invented sweep", changes: [{ transactionId: "t-mail", classification: "other" }] })) : answer("Done."));
       });
       const assistant = createAssistantService({ secrets: connectedStore(at), capabilities, context: read, proposals: write, ...(cleanup ? { cleanup } : {}), openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at });
-      /** A question whose answer finishes; the page never reads the proposal event, as when it stopped reading
-       * just after the server queued `done`. Returns the draft's ID, from the ledger. */
-      const ask = async (openProposals?: string[]) => {
+      /** A question whose answer finishes, numbered `turn` as the page numbers its requests; the page never reads the
+       * proposal event, as when it stopped reading just after the server queued `done`. Returns the draft's ID, from
+       * the ledger. */
+      const ask = async (turn?: number, openProposals?: string[]) => {
         const before = batches().length;
         const events: TurnEvent[] = [];
-        for await (const event of assistant.turn({ history: [], question: "Categorize?", signal: new AbortController().signal, ...(openProposals ? { openProposals } : {}) })) events.push(event);
+        for await (const event of assistant.turn({ history: [], question: "Categorize?", signal: new AbortController().signal, ...(turn === undefined ? {} : { turn }), ...(openProposals ? { openProposals } : {}) })) events.push(event);
         assert.equal(events.at(-1)?.type, "done");
         return batches().slice(before).map((batch) => batch.id);
       };
@@ -327,33 +328,75 @@ describe("proposals", () => {
 
     it("discards a finished answer's draft the page never heard of, when the person stops or asks again", async () => {
       const chat = service();
-      // The answer finished on the server, but the page stopped before it read the proposal: Stop sweeps.
-      const [unseen] = await chat.ask();
+      // The answer finished on the server, but the page stopped before it read the proposal: Stop sweeps, up to the
+      // turn it stopped.
+      const [unseen] = await chat.ask(1);
       assert.equal(statusOf(unseen), "draft", "a finished answer keeps its draft until the page says what it shows");
-      await chat.assistant.sweepProposals([]);
+      await chat.assistant.sweepProposals([], 1);
       assert.equal(statusOf(unseen), "discarded");
       // Or the person asks again, and the page names only the proposals it shows.
-      const [shown] = await chat.ask();
-      const [unseenAgain] = await chat.ask([shown]);
+      const [shown] = await chat.ask(2, []);
+      const [unseenAgain] = await chat.ask(3, [shown]);
       chat.quiet();
-      await chat.ask([shown]);
+      await chat.ask(4, [shown]);
       assert.deepEqual([statusOf(shown), statusOf(unseenAgain)], ["draft", "discarded"], "the shown one survives, the unseen one goes");
       // A new chat names none.
-      await chat.ask([]);
+      await chat.ask(5, []);
       assert.equal(statusOf(shown), "discarded");
+    });
+
+    it("never lets a sweep that arrives late discard a later question's draft, which can still be applied", async () => {
+      const chat = service();
+      // The page stops turn 1 before it heard of its draft and sends its sweep, which is held up. The next question
+      // goes out first and drafts a proposal the page shows.
+      const [stopped] = await chat.ask(1);
+      const [later] = await chat.ask(2, []);
+      assert.deepEqual([statusOf(stopped), statusOf(later)], ["discarded", "draft"], "the question itself swept turn 1's draft");
+      // The held-up sweep arrives: it knew of turn 1 only, and turn 2's draft is not its to discard.
+      await chat.assistant.sweepProposals([], 1);
+      assert.equal(statusOf(later), "draft");
+      const db = openEngineDatabase(ledger.databasePath);
+      try { assert.equal(applyChangeBatch(db, later).status, "applied"); undoChangeBatch(db, later); } finally { db.close(); }
+      // A sweep that does know of turn 2 still discards the unseen draft of a turn it stopped.
+      const [unseen] = await chat.ask(3, []);
+      await chat.assistant.sweepProposals([], 3);
+      assert.equal(statusOf(unseen), "discarded");
+    });
+
+    it("sweeps an earlier page's drafts once a reloaded page asks, and never a draft whose turn had no number", async () => {
+      const chat = service();
+      // A page numbers its turns from the time it loaded; a reload starts later, above every number the old page used.
+      const [old] = await chat.ask(1_000);
+      const [unnumbered] = await chat.ask();
+      const [fresh] = await chat.ask(2_001, []);
+      assert.deepEqual([statusOf(old), statusOf(fresh)], ["discarded", "draft"], "the reloaded page shows none of the old page's drafts");
+      // The old page's last sweep, arriving late, knew of its own turns only.
+      await chat.assistant.sweepProposals([], 1_000);
+      assert.equal(statusOf(fresh), "draft");
+      // A page whose numbers start lower than a turn already asked (the clock was set back) is a page loaded since,
+      // too: it shows none of the drafts before it, so none is left behind.
+      const [skewed] = await chat.ask(5, []);
+      assert.deepEqual([statusOf(fresh), statusOf(skewed)], ["discarded", "draft"]);
+      await chat.ask(6, []);
+      assert.equal(statusOf(skewed), "discarded");
+      // A turn sent with no number is a caller other than the page: no sweep reaches its draft.
+      await chat.assistant.sweepProposals([], Number.MAX_SAFE_INTEGER);
+      assert.equal(statusOf(unnumbered), "draft");
+      const db = openEngineDatabase(ledger.databasePath);
+      try { discardChangeBatch(db, unnumbered); } finally { db.close(); }
     });
 
     it("never touches a batch the person applied, nor one it did not draft, whatever the page names", async () => {
       const chat = service();
-      const [applied] = await chat.ask();
+      const [applied] = await chat.ask(1);
       const db = openEngineDatabase(ledger.databasePath);
       let foreign: string;
       try {
         applyChangeBatch(db, applied);
         foreign = createChangeBatch(db, { title: "Invented dashboard draft", source: "dashboard", changes: [{ transactionId: "t-phone", classification: "other" }] }).id;
       } finally { db.close(); }
-      await chat.assistant.sweepProposals([]);
-      await chat.assistant.sweepProposals(["not-a-batch", foreign]);
+      await chat.assistant.sweepProposals([], 1);
+      await chat.assistant.sweepProposals(["not-a-batch", foreign], 1);
       assert.deepEqual([statusOf(applied), statusOf(foreign)], ["applied", "draft"]);
       const undo = openEngineDatabase(ledger.databasePath);
       try { undoChangeBatch(undo, applied); discardChangeBatch(undo, foreign); } finally { undo.close(); }
@@ -362,11 +405,11 @@ describe("proposals", () => {
     it("keeps a draft it could not discard, and discards it at the next cleanup", async () => {
       let failing = true;
       const chat = service(() => { if (failing) throw new Error("the ledger is busy"); return openEngineDatabase(ledger.databasePath); });
-      const [draft] = await chat.ask();
-      await chat.assistant.sweepProposals([]);
+      const [draft] = await chat.ask(1);
+      await chat.assistant.sweepProposals([], 1);
       assert.equal(statusOf(draft), "draft", "the failed cleanup changed nothing");
       failing = false;
-      await chat.assistant.sweepProposals([]);
+      await chat.assistant.sweepProposals([], 1);
       assert.equal(statusOf(draft), "discarded");
     });
   });

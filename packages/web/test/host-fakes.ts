@@ -38,13 +38,13 @@ export function fakeSync() {
   return { service, calls, end };
 }
 
-export type TurnInput = { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string; openProposals?: string[] };
+export type TurnInput = { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string; turn?: number; openProposals?: string[] };
 export type TurnScript = (input: TurnInput) => AsyncIterable<TurnEvent>;
 
 export function fakeAssistant(script: TurnScript = async function* () { yield { type: "text", delta: "Invented answer." }; yield { type: "done" }; }) {
   let account: AssistantAccount = { connected: false, busy: false, label: null, models: [{ id: "invented-model-a", label: "Model A" }, { id: "invented-model-b", label: "Model B" }], model: null, message: null,
     canDisconnect: false, connectionId: null };
-  const turns: TurnInput[] = [], sweeps: string[][] = [];
+  const turns: TurnInput[] = [], sweeps: Array<{ openProposals: string[]; through: number }> = [];
   const state = { script };
   const update = (patch: Partial<AssistantAccount>) => { account = { ...account, ...patch }; return structuredClone(account); };
   const service: AssistantService = {
@@ -57,7 +57,7 @@ export function fakeAssistant(script: TurnScript = async function* () { yield { 
       return update({ model: id });
     },
     turn(input) { turns.push(input); return state.script(input); },
-    async sweepProposals(openProposals) { sweeps.push(openProposals); },
+    async sweepProposals(openProposals, through) { sweeps.push({ openProposals, through }); },
   };
   return { service, turns, sweeps, state, setAccount: update };
 }

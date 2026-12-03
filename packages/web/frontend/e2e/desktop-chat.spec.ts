@@ -68,7 +68,7 @@ test.describe("desktop chat", () => {
       await expect(page.getByText("Answering with Invented Model A on your ChatGPT plan.")).toBeVisible();
       await ask(page, "How much did I spend on groceries?");
       await stream.opened();
-      expect(stream.state.bodies[0]).toEqual({ history: [], question: "How much did I spend on groceries?", connectionId: "invented-connection-1", openProposals: [] });
+      expect(stream.state.bodies[0]).toEqual({ history: [], question: "How much did I spend on groceries?", connectionId: "invented-connection-1", turn: expect.any(Number), openProposals: [] });
       const answer = page.getByRole("article", { name: "Answer" });
       await expect(answer).toHaveAttribute("aria-busy", "true");
       await expect(page.getByRole("button", { name: "Stop the answer" })).toBeVisible();
@@ -95,7 +95,7 @@ test.describe("desktop chat", () => {
       expect(stream.state.bodies[1]).toEqual({ history: [
         { role: "user", text: "How much did I spend on groceries?" },
         { role: "assistant", text: "You spent **R$ 1.234** on groceries." },
-      ], question: "And last month?", connectionId: "invented-connection-1", openProposals: [] });
+      ], question: "And last month?", connectionId: "invented-connection-1", turn: expect.any(Number), openProposals: [] });
       stream.send({ type: "done" });
       stream.end();
     } finally { await stream.close(); }
@@ -161,7 +161,7 @@ test.describe("desktop chat", () => {
     await expect(answer).toHaveText("Second time lucky.");
     await expect(page.locator(".chat-message.user")).toHaveCount(1);
     const turns = mock.sent("POST", "/api/assistant/turns");
-    expect(turns.at(-1)?.body).toEqual({ history: [], question: "Question asked twice", connectionId: "invented-connection-1", openProposals: [] });
+    expect(turns.at(-1)?.body).toEqual({ history: [], question: "Question asked twice", connectionId: "invented-connection-1", turn: expect.any(Number), openProposals: [] });
 
     // A turn the server refuses before streaming for something other than the question is a plain failure to answer.
     await page.getByRole("button", { name: "New chat", exact: true }).click();
@@ -212,7 +212,7 @@ test.describe("desktop chat", () => {
     reply = [{ type: "text", delta: "Invented answer." }, { type: "done" }];
     await page.getByLabel("Your question").press("Enter");
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
-    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Follow-up that does not fit", connectionId: "invented-connection-1", openProposals: [] });
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Follow-up that does not fit", connectionId: "invented-connection-1", turn: expect.any(Number), openProposals: [] });
 
     // The server's own refusal of an overlong conversation, before the stream opens, offers the same.
     await page.getByRole("button", { name: "New chat", exact: true }).click();
@@ -312,7 +312,7 @@ test.describe("desktop chat", () => {
       await expect(page.getByLabel("Your question")).toHaveValue("");
       await ask(page, `Question asked as ${account.label}`);
       await expect(answer).toHaveText("Invented answer.");
-      expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: `Question asked as ${account.label}`, connectionId: account.connectionId, openProposals: [] });
+      expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: `Question asked as ${account.label}`, connectionId: account.connectionId, turn: expect.any(Number), openProposals: [] });
       await page.getByLabel("Your question").fill(`Draft typed as ${account.label}`);
     }
   });
@@ -338,7 +338,7 @@ test.describe("desktop chat", () => {
     await expect(page.locator(".chat-message")).toHaveCount(0);
     await ask(page, "Question asked as the second account");
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
-    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question asked as the second account", connectionId: "invented-connection-2", openProposals: [] });
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question asked as the second account", connectionId: "invented-connection-2", turn: expect.any(Number), openProposals: [] });
   });
 
   test("an answer still arriving ends when the account is disconnected, and nothing is sent until the account is checked again", async ({ page }) => {
@@ -376,7 +376,7 @@ test.describe("desktop chat", () => {
       await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
       await page.getByLabel("Your question").press("Enter");
       await stream.opened();
-      expect(stream.state.bodies[1]).toEqual({ history: [], question: "Question asked before the account is checked", connectionId: "invented-connection-1", openProposals: [] });
+      expect(stream.state.bodies[1]).toEqual({ history: [], question: "Question asked before the account is checked", connectionId: "invented-connection-1", turn: expect.any(Number), openProposals: [] });
       stream.send({ type: "done" });
       stream.end();
     } finally { await stream.close(); }
@@ -482,7 +482,7 @@ test.describe("desktop chat", () => {
           await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
           await page.getByLabel("Your question").press("Enter");
           await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Invented answer.");
-          expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question for the second account", connectionId: "invented-connection-2", openProposals: [] });
+          expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question for the second account", connectionId: "invented-connection-2", turn: expect.any(Number), openProposals: [] });
           expect(mock.sent("POST", "/api/assistant/turns")).toHaveLength(1);
         };
         return { old, fresh, blocked, usable, settled, calls };
@@ -732,11 +732,14 @@ test.describe("desktop chat", () => {
       await page.goto("/#chat");
       await ask(page, "Categorize the corner market?");
       await expect(page.getByRole("region", { name: "Invented: still shown" }).getByRole("button", { name: "Apply" })).toBeVisible();
-      expect((mock.sent("POST", "/api/assistant/turns")[0].body as { openProposals: string[] }).openProposals).toEqual([]);
+      const turnBody = (index: number) => mock.sent("POST", "/api/assistant/turns")[index].body as { turn: number; openProposals: string[] };
+      expect(turnBody(0).openProposals).toEqual([]);
       reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
       await ask(page, "Anything else?");
       await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
-      expect((mock.sent("POST", "/api/assistant/turns")[1].body as { openProposals: string[] }).openProposals).toEqual([id]);
+      expect(turnBody(1).openProposals).toEqual([id]);
+      // Each question takes a number higher than the last.
+      expect(Number.isSafeInteger(turnBody(0).turn) && turnBody(1).turn > turnBody(0).turn).toBe(true);
       // Stopping an answer has no question to send: the page sweeps, naming the card it still shows.
       const stream = await streamingTurns(page);
       try {
@@ -744,13 +747,95 @@ test.describe("desktop chat", () => {
         await stream.opened();
         await page.getByRole("button", { name: "Stop the answer" }).click();
         await expect(page.getByText("Stopped.")).toBeVisible();
-        await expect.poll(sweeps).toEqual([{ openProposals: [id] }]);
+        // Each sweep names the last question the page had asked when it made the list.
+        const stopped = (stream.state.bodies[0] as { turn: number }).turn;
+        expect(stopped).toBeGreaterThan(turnBody(1).turn);
+        await expect.poll(sweeps).toEqual([{ openProposals: [id], through: stopped }]);
         expect(await statusOf(page.request, id)).toBe("draft");
         // A new chat shows none.
         await page.getByRole("button", { name: "New chat", exact: true }).click();
-        await expect.poll(sweeps).toEqual([{ openProposals: [id] }, { openProposals: [] }]);
+        await expect.poll(sweeps).toEqual([{ openProposals: [id], through: stopped }, { openProposals: [], through: stopped }]);
         await expect.poll(() => statusOf(page.request, id)).toBe("discarded");
       } finally { await stream.close(); }
+    });
+
+    test("a sweep that arrives late discards the stopped answer's unseen draft, never a later question's, which can still be applied", async ({ page }) => {
+      await acceptNotice(page);
+      const unseen = await draft(page.request, { title: "Invented: never reached the page", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
+      const later = await draft(page.request, { title: "Invented: asked after the stop", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
+      // The host's side as the assistant service keeps it: each draft with the number of the turn that made it, and a
+      // sweep that discards only drafts of turns up to its `through` that the page does not name. This sweep is held up.
+      const made: Array<[string, number]> = [];
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: {
+        "POST /api/assistant/turns": (body) => { made.push([later, (body as { turn: number }).turn]); return { sse: proposing(later, "Here it is.") }; },
+        "POST /api/assistant/proposals/sweep": async (body) => {
+          const { openProposals, through } = body as { openProposals: string[]; through: number };
+          await held;
+          for (const [id, turn] of made) if (turn <= through && !openProposals.includes(id)) await page.request.post(`/api/change-batches/${id}/discard`, { headers: MARKER });
+          return { json: { ok: true } };
+        },
+      } });
+      const stream = await streamingTurns(page);
+      let stopped = 0;
+      try {
+        await page.goto("/#chat");
+        await ask(page, "Categorize the corner market?");
+        await stream.opened();
+        // The answer drafted, but the page stops it before the proposal event arrives.
+        stopped = (stream.state.bodies[0] as { turn: number }).turn;
+        made.push([unseen, stopped]);
+        await page.getByRole("button", { name: "Stop the answer" }).click();
+        await expect(page.getByText("Stopped.")).toBeVisible();
+        await expect.poll(() => mock.sent("POST", "/api/assistant/proposals/sweep").length).toBe(1);
+      } finally { await stream.close(); }
+      await page.unroute("**/api/assistant/turns");
+      await ask(page, "Then the bakery?");
+      const card = page.getByRole("region", { name: "Invented: asked after the stop" });
+      await expect(card.getByRole("button", { name: "Apply" })).toBeVisible();
+      expect((mock.sent("POST", "/api/assistant/turns").at(-1)?.body as { turn: number } | undefined)?.turn).toBeGreaterThan(stopped);
+      // The held-up sweep arrives now: it discards the stopped answer's draft and leaves the later one.
+      release();
+      await expect.poll(() => statusOf(page.request, unseen)).toBe("discarded");
+      expect(await statusOf(page.request, later)).toBe("draft");
+      await card.getByRole("button", { name: "Apply" }).click();
+      await expect(card).toContainText("Applied. You can undo it.");
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(card).toContainText("Undone.");
+      expect(await categoryOf(page.request, seeded.uncategorized.id)).toBe("Uncategorized");
+    });
+
+    test("keeps no more cards waiting for a decision than the host takes: the oldest is discarded first, and says so", async ({ page }) => {
+      await acceptNotice(page);
+      const ids: string[] = [];
+      for (let index = 1; index <= 101; index++) ids.push(await draft(page.request, { title: `Invented: proposal ${index}`, changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] }));
+      let reply = sse([...ids.slice(0, 100).map((batchId) => ({ type: "proposal", batchId })), { type: "text", delta: "A hundred." }, { type: "done" }]);
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      const openProposals = () => (mock.sent("POST", "/api/assistant/turns").at(-1)?.body as { openProposals: string[] } | undefined)?.openProposals;
+      const card = (index: number) => page.getByRole("region", { name: `Invented: proposal ${index}`, exact: true });
+      await page.goto("/#chat");
+      await ask(page, "Categorize everything?");
+      await expect(card(100).getByRole("button", { name: "Apply" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Apply" })).toHaveCount(100);
+      reply = proposing(ids[100], "One more.");
+      await ask(page, "And one more?");
+      expect(openProposals()).toEqual(ids.slice(0, 100));
+      await expect(card(101).getByRole("button", { name: "Apply" })).toBeVisible();
+      // The 101st card waiting would be one the page could not name: the oldest is discarded first, through the
+      // ordinary discard route, and its card says why.
+      await expect(card(1)).toContainText("Discarded, because too many proposals were waiting for a decision. Nothing was changed.");
+      await expect(card(1).getByRole("button")).toHaveCount(0);
+      expect(await statusOf(page.request, ids[0])).toBe("discarded");
+      await expect(page.getByRole("button", { name: "Apply" })).toHaveCount(100);
+      // The next question names exactly the cards that offer Apply, and tells the model what became of the oldest.
+      reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+      await ask(page, "What now?");
+      await expect(page.getByRole("article", { name: "Answer" }).nth(2)).toHaveText("Noted.");
+      expect(openProposals()).toEqual(ids.slice(1));
+      expect(lastHistory(mock)[1].text).toContain("[Proposal \"Invented: proposal 1\": discarded because too many proposals were waiting for a decision]\n\n[Proposal \"Invented: proposal 2\": waiting for the user's decision]");
+      await page.getByRole("button", { name: "New chat", exact: true }).click();
+      await expect.poll(async () => (await Promise.all(ids.map((id) => statusOf(page.request, id)))).every((status) => status === "discarded")).toBe(true);
     });
 
     test("a long proposal folds its rows, and a new chat discards a proposal nobody decided on", async ({ page }) => {
@@ -796,13 +881,13 @@ test.describe("desktop chat", () => {
     await expect(page.getByRole("button", { name: /Try again|Open Settings/ })).toHaveCount(0);
     expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [
       { role: "user", text: "Question asked as the first account" }, { role: "assistant", text: "Invented answer." },
-    ], question: "A follow-up", connectionId: "invented-connection-1", openProposals: [] });
+    ], question: "A follow-up", connectionId: "invented-connection-1", turn: expect.any(Number), openProposals: [] });
     // The next question starts a new conversation under the new account, with none of the old messages.
     mock.on["POST /api/assistant/turns"] = () => ({ sse: sse([{ type: "text", delta: "Fresh answer." }, { type: "done" }]) });
     await expect(page.getByText("Answering with Invented Model B on your ChatGPT plan.")).toBeVisible();
     await ask(page, "Question for the new account");
     await expect(page.getByRole("article", { name: "Answer" })).toHaveText("Fresh answer.");
     await expect(page.getByRole("alert")).toHaveCount(0);
-    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question for the new account", connectionId: "invented-connection-2", openProposals: [] });
+    expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question for the new account", connectionId: "invented-connection-2", turn: expect.any(Number), openProposals: [] });
   });
 });

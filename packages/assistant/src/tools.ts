@@ -35,6 +35,8 @@ export interface ToolBridgeOptions {
   /** The host's list of open drafts, which every draft this bridge makes joins and through which it discards them.
    * Without it the bridge keeps its own, cleaned up through the drafting context. */
   drafts?: OpenDrafts;
+  /** The number the page gave this turn, which each draft carries into `drafts`. */
+  turn?: number;
 }
 
 export interface ToolBridge {
@@ -147,7 +149,7 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
         // A draft is written before its call returns, so its ID is always waited for: the app must hear of every draft.
         const work = tool.run(parsed.data, ledger);
         const { value, proposal } = tool.proposal ? await work : await untilAborted(work, signal);
-        if (proposal) { drafts.push(proposal); open?.add(proposal); }
+        if (proposal) { drafts.push(proposal); open?.add(proposal, options.turn); }
         return finish(value, true, proposal);
       } catch (error) {
         if (error === STOPPED) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };

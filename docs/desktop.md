@@ -361,9 +361,10 @@ stopped, or that fails, discards the proposals it made that you had not
 applied, even one that had not reached the window yet; one you applied stays
 applied. A proposal that never reached the window, even from an answer that
 finished, is discarded when you stop, start a new chat or ask the next
-question. Quitting Saldo leaves undecided proposals as drafts, which change
-nothing, and Saldo discards them the next time it starts, since no chat
-survives a restart.
+question. At most 100 proposals wait for your decision at once: when another
+one arrives, the oldest still waiting is discarded and its card says so.
+Quitting Saldo leaves undecided proposals as drafts, which change nothing, and
+Saldo discards them the next time it starts, since no chat survives a restart.
 
 When an answer fails, Chat shows what went wrong in the words Saldo's chat
 engine chose for it, with the step that fits: **Try again** when ChatGPT could
@@ -692,14 +693,37 @@ no longer offers Apply.
 The service also keeps, for the whole run, the drafts its turns made that may
 still be drafts (`drafts.ts`); a draft leaves that list only when a discard
 succeeds or it is seen to be no longer a draft, so a cleanup that fails is
-retried by the next. Every turn request names the undecided proposals the page
-shows (`openProposals`, at most 100 batch IDs), and before the turn runs the
-service discards every listed draft not named, so a draft whose event never
-reached the page (the stream stopped after the server queued `done`, say) goes
-as soon as the person asks anything else. With no question to send, on Stop,
-New chat or another account, the page posts the same list to
-`POST /api/assistant/proposals/sweep`. The list can only keep a draft: an ID
-the service did not draft is ignored, and the model has no way to reach either.
+retried by the next. Every turn request carries a number (`turn`, a positive
+safe integer), higher than any the page sent before, and names the undecided
+proposals the page shows (`openProposals`, at most 100 batch IDs); each draft
+is listed with the number of the turn that made it. Before the turn runs the
+service discards every listed draft of an earlier turn that is not named, so a
+draft whose event never reached the page (the stream stopped after the server
+queued `done`, say) goes as soon as the person asks anything else. With no
+question to send, on Stop, New chat or another account, the page posts the
+same list to `POST /api/assistant/proposals/sweep` with `through`, the last
+turn number it had sent when it made the list, and only drafts of turns up to
+`through` are discarded: a sweep that arrives late, after a later question has
+drafted, never discards that question's draft, which the list could not name.
+The page counts its turns from the time it loaded (`Date.now()`), so after a
+reload its numbers are above every number the page before it used: a late
+sweep from the old page cannot reach the new page's drafts, and the new page's
+first question or sweep discards the old page's. If a turn arrives numbered no
+higher than one already started (the clock was set back between two loads),
+the service takes it for a page loaded since and discards every numbered draft
+it does not name. A draft whose turn carried no number (no caller but the page
+sends turns, and the page always numbers them) is never swept; its own turn's
+cleanup and the start-up discard still end it. The page never shows more cards
+that offer Apply than the list can hold: before a new proposal would make 101
+wait for a decision, it discards the oldest through the ordinary discard route
+and shows it discarded, so every card offering Apply is on the list (the limit
+is `MAX_OPEN_PROPOSALS` in `host-turns.ts` and `MAX_SHOWN_PROPOSALS` in
+`ChatPage.tsx`, which the frontend cannot import, so change both together). A
+card whose draft the server has already discarded, by a sweep or otherwise,
+offers Apply at most until it is pressed: the server refuses, and the card
+shows the refusal and then the batch as discarded. The list can only keep a
+draft: an ID the service did not draft is ignored, and the model has no way to
+reach either.
 Cleanup writes through core's `openExistingLedger`, which neither migrates nor
 checks the schema, and only through `discardDraft`, a conditional update of
 the batch's status that reads no view, so it still works on a ledger the

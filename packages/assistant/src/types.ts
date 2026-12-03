@@ -35,11 +35,15 @@ export interface AssistantService {
    * AssistantAccount.connectionId when the conversation began, and is required with any history (a turn with history
    * and none is refused). The turn runs only under that account, or, for a first question sent without one, under the
    * account signed in when it starts: if another one is signed in, at the start or whenever a token is fetched, it ends
-   * with `not_connected` before sending anything more. `openProposals`, when given, names the undecided proposals the
-   * page shows: see `sweepProposals`. */
-  turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string; openProposals?: string[] }): AsyncIterable<TurnEvent>;
-  /** Discards every draft this run's turns made that is still a draft and not among `openProposals`, the undecided
-   * proposals the page shows: for when the page stops an answer or clears the conversation with no question to send.
-   * A turn given `openProposals` does the same before it starts. An ID the service did not draft is ignored. */
-  sweepProposals(openProposals: string[]): Promise<void>;
+   * with `not_connected` before sending anything more. `turn` is the number the page gave this request, higher than any
+   * it gave before; the drafts the turn makes carry it. `openProposals`, given with `turn`, names the undecided
+   * proposals the page shows, and before the question is asked every earlier turn's draft not among them is discarded
+   * (see `sweepProposals`). */
+  turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string; turn?: number; openProposals?: string[] }): AsyncIterable<TurnEvent>;
+  /** Discards every draft that turns numbered up to `through` made, that is still a draft and that is not among
+   * `openProposals`, the undecided proposals the page shows: for when the page stops an answer or clears the
+   * conversation with no question to send. `through` is the last turn the page had asked when it made the list, so a
+   * sweep that arrives after a later question never touches that question's drafts. An ID the service did not draft is
+   * ignored. */
+  sweepProposals(openProposals: string[], through: number): Promise<void>;
 }
