@@ -56,9 +56,11 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
     // A turn just stopped may still be ending when the next question arrives (a question handed over from another
     // page is sent as soon as the page has stopped the answer before it, and the server may not even have seen that
     // request close yet). Waiting a moment for it means such a question is answered instead of refused as busy.
-    while (active && !input.signal.aborted) {
+    // One deadline for the whole wait: another question taking the slot first does not start the wait again.
+    const deadline = Date.now() + (options.busyWaitMs ?? BUSY_WAIT_MS);
+    while (active && !input.signal.aborted && Date.now() < deadline) {
       const before = active;
-      await settled(before.ended, input.signal, options.busyWaitMs ?? BUSY_WAIT_MS);
+      await settled(before.ended, input.signal, deadline - Date.now());
       if (active === before) break;
     }
     if (input.signal.aborted) { yield errorEvent(new AssistantError("cancelled"), input.signal); return; }
