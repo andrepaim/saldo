@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { applyChangeBatch, getChangeBatch, undoChangeBatch } from "@saldo/core/changes";
+import { applyChangeBatch, createChangeBatch, discardChangeBatch, getChangeBatch, undoChangeBatch } from "@saldo/core/changes";
 import { seedCategories } from "@saldo/core/categories";
 import { openLedgerForWriting, type SqliteDatabase } from "@saldo/core/database";
 import { type CapabilityContext, coreCapabilities } from "@saldo/core/mcp/registry";
@@ -297,6 +297,77 @@ describe("proposals", () => {
       for await (const event of turn(createToolBridge(capabilities, read, { proposals: write }), new AbortController().signal)) events.push(event);
       assert.equal(events.at(-1)?.type, "done");
       assert.deepEqual(drafted(before).map((batch) => batch.status), ["draft"]);
+    });
+  });
+
+  describe("the drafts a window no longer shows", () => {
+    const at = new Date(2026, 10, 28, 10);
+    const statusOf = (id: string) => getChangeBatchAt(ledger.databasePath, id)?.status;
+    /** The service over the invented ledger, with a model that drafts once per question when `drafting` says so. */
+    const service = (cleanup?: () => SqliteDatabase) => {
+      let drafting = true;
+      const network = recordingFetch((request) => {
+        if (request.url !== RESPONSES) throw new Error(`unexpected request to ${request.url}`);
+        const input = JSON.parse(request.body).input as Array<{ type?: string }>;
+        const asked = input.at(-1)?.type !== "function_call_output";
+        return sseResponse(drafting && asked ? toolRequest(callItem(PROPOSAL_TOOL, { title: "Invented sweep", changes: [{ transactionId: "t-mail", classification: "other" }] })) : answer("Done."));
+      });
+      const assistant = createAssistantService({ secrets: connectedStore(at), capabilities, context: read, proposals: write, ...(cleanup ? { cleanup } : {}), openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at });
+      /** A question whose answer finishes; the page never reads the proposal event, as when it stopped reading
+       * just after the server queued `done`. Returns the draft's ID, from the ledger. */
+      const ask = async (openProposals?: string[]) => {
+        const before = batches().length;
+        const events: TurnEvent[] = [];
+        for await (const event of assistant.turn({ history: [], question: "Categorize?", signal: new AbortController().signal, ...(openProposals ? { openProposals } : {}) })) events.push(event);
+        assert.equal(events.at(-1)?.type, "done");
+        return batches().slice(before).map((batch) => batch.id);
+      };
+      return { assistant, ask, quiet: () => { drafting = false; } };
+    };
+
+    it("discards a finished answer's draft the page never heard of, when the person stops or asks again", async () => {
+      const chat = service();
+      // The answer finished on the server, but the page stopped before it read the proposal: Stop sweeps.
+      const [unseen] = await chat.ask();
+      assert.equal(statusOf(unseen), "draft", "a finished answer keeps its draft until the page says what it shows");
+      await chat.assistant.sweepProposals([]);
+      assert.equal(statusOf(unseen), "discarded");
+      // Or the person asks again, and the page names only the proposals it shows.
+      const [shown] = await chat.ask();
+      const [unseenAgain] = await chat.ask([shown]);
+      chat.quiet();
+      await chat.ask([shown]);
+      assert.deepEqual([statusOf(shown), statusOf(unseenAgain)], ["draft", "discarded"], "the shown one survives, the unseen one goes");
+      // A new chat names none.
+      await chat.ask([]);
+      assert.equal(statusOf(shown), "discarded");
+    });
+
+    it("never touches a batch the person applied, nor one it did not draft, whatever the page names", async () => {
+      const chat = service();
+      const [applied] = await chat.ask();
+      const db = openEngineDatabase(ledger.databasePath);
+      let foreign: string;
+      try {
+        applyChangeBatch(db, applied);
+        foreign = createChangeBatch(db, { title: "Invented dashboard draft", source: "dashboard", changes: [{ transactionId: "t-phone", classification: "other" }] }).id;
+      } finally { db.close(); }
+      await chat.assistant.sweepProposals([]);
+      await chat.assistant.sweepProposals(["not-a-batch", foreign]);
+      assert.deepEqual([statusOf(applied), statusOf(foreign)], ["applied", "draft"]);
+      const undo = openEngineDatabase(ledger.databasePath);
+      try { undoChangeBatch(undo, applied); discardChangeBatch(undo, foreign); } finally { undo.close(); }
+    });
+
+    it("keeps a draft it could not discard, and discards it at the next cleanup", async () => {
+      let failing = true;
+      const chat = service(() => { if (failing) throw new Error("the ledger is busy"); return openEngineDatabase(ledger.databasePath); });
+      const [draft] = await chat.ask();
+      await chat.assistant.sweepProposals([]);
+      assert.equal(statusOf(draft), "draft", "the failed cleanup changed nothing");
+      failing = false;
+      await chat.assistant.sweepProposals([]);
+      assert.equal(statusOf(draft), "discarded");
     });
   });
 

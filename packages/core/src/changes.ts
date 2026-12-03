@@ -442,6 +442,23 @@ export function discardChangeBatch(db: SqliteDatabase, id: string) {
   return getChangeBatch(db, id)!;
 }
 
+/** Mark one batch discarded if it is still a draft, and touch nothing else: no view, no override, no category. It
+ * works on a ledger whatever its schema version, since `change_batches` and these columns are in every one. Returns
+ * the batch's status afterwards (`discarded` when this or an earlier discard did it), or null when there is no such
+ * batch. */
+export function discardDraft(db: SqliteDatabase, id: string): ChangeBatch["status"] | null {
+  db.prepare("UPDATE change_batches SET status='discarded', discarded_at=? WHERE id=? AND status='draft'").run(new Date().toISOString(), id);
+  return (db.prepare("SELECT status FROM change_batches WHERE id=?").get(id) as { status: ChangeBatch["status"] } | undefined)?.status ?? null;
+}
+
+/** Discard every draft the desktop chat left behind in an earlier run: the advisor's drafts, which only the chat's
+ * drafting tool makes, and which no window can show once that run has ended, since chats are not saved. Drafts an
+ * older advisor recorded with a session or message are left alone. Status only, as `discardDraft`. Returns how many. */
+export function discardAdvisorDrafts(db: SqliteDatabase): number {
+  return db.prepare(`UPDATE change_batches SET status='discarded', discarded_at=?
+    WHERE source='advisor' AND status='draft' AND session_id IS NULL AND assistant_message_id IS NULL`).run(new Date().toISOString()).changes;
+}
+
 export function applySingleChange(db: SqliteDatabase, transactionId: string, patch: OverridePatch, source: ChangeSource, title?: string) {
   const batch = createChangeBatch(db, { title: title ?? `Edit transaction ${transactionId}`, source, changes: [{ transactionId, ...patch }] });
   return applyChangeBatch(db, batch.id);

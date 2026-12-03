@@ -28,8 +28,28 @@ export function proposalToolContext(databasePath: string, opener: ProposalToolOp
   return { databasePath, redact: false, readOnly: null, db: () => opener.openLedgerForWriting(databasePath, { migrations: [opener.engineMigrations] }) };
 }
 
-/** The ledger contexts the chat engine gets: the read context always, the drafting one only when the ledger is not in
- * read-only mode, so that in read-only mode the model is not offered the drafting tool at all. */
-export function chatLedger(databasePath: string, opener: ReadToolOpener & ProposalToolOpener, readOnly: boolean): { context: () => CapabilityContext; proposals?: () => CapabilityContext } {
-  return { context: () => readToolContext(databasePath, opener), ...(readOnly ? {} : { proposals: () => proposalToolContext(databasePath, opener) }) };
+/** What opens the ledger to clean up drafts: core's `openExistingLedger`, writable and with no schema check, since the
+ * only write made through it marks a draft discarded (core's `discardDraft`), which reads no view and means the same
+ * in every schema version. So a stopped answer's draft can be discarded even on a ledger the drafting open refuses. */
+export interface DraftCleanupOpener { openExistingLedger(databasePath: string): SqliteDatabase }
+
+/** The ledger contexts the chat engine gets: the read context always, the drafting one and the cleanup connection
+ * only when the ledger is not in read-only mode, so that in read-only mode the model is not offered the drafting tool
+ * at all and nothing is written. */
+export function chatLedger(databasePath: string, opener: ReadToolOpener & ProposalToolOpener & DraftCleanupOpener, readOnly: boolean):
+  { context: () => CapabilityContext; proposals?: () => CapabilityContext; cleanup?: () => SqliteDatabase } {
+  return { context: () => readToolContext(databasePath, opener),
+    ...(readOnly ? {} : { proposals: () => proposalToolContext(databasePath, opener), cleanup: () => opener.openExistingLedger(databasePath) }) };
+}
+
+/** At start-up, before any turn: discards the chat's drafts left from an earlier run (core's `discardAdvisorDrafts`).
+ * Chats are not saved, so no window can show them. Nothing in read-only mode. Returns how many, or null when the
+ * ledger could not be cleaned up (it is tried again at the next start). */
+export function discardLeftoverDrafts(databasePath: string, opener: DraftCleanupOpener & { discardAdvisorDrafts(db: SqliteDatabase): number }, readOnly: boolean): number | null {
+  if (readOnly) return 0;
+  let db: SqliteDatabase | undefined;
+  try {
+    db = opener.openExistingLedger(databasePath);
+    return opener.discardAdvisorDrafts(db);
+  } catch { return null; } finally { if (db?.open) db.close(); }
 }

@@ -95,6 +95,21 @@ export function openLedgerForWriting(databasePath = config.databasePath, options
   return checkedSchema(db, options, "The database schema is not the one this version of Saldo expects, so nothing was written. Restart Saldo or run saldo migrate, then retry.", true);
 }
 
+/** Open an existing ledger for writing as it is: never creating, migrating or
+ * re-creating views, and checking nothing about its schema. Only for a write
+ * that reads no view and whose meaning no migration changes, such as marking a
+ * draft batch discarded (`discardDraft`), so it can still be done on a ledger
+ * another version has migrated, which `openLedgerForWriting` refuses. */
+export function openExistingLedger(databasePath = config.databasePath): SqliteDatabase {
+  if (databasePath === ":memory:" || !fs.existsSync(databasePath)) {
+    throw Object.assign(new SaldoError("NOT_FOUND", "No Saldo database was found."), { localPath: databasePath });
+  }
+  const db = new Database(databasePath, { fileMustExist: true });
+  db.pragma("foreign_keys = ON");
+  db.pragma("busy_timeout = 5000");
+  return db;
+}
+
 /** Migrations of core and of each further owner that the ledger records and this build does not ship. */
 function unknownMigrations(db: SqliteDatabase, owners: MigrationSet[] = []): Record<string, number[]> {
   const unknown: Record<string, number[]> = {};

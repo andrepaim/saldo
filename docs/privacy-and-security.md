@@ -298,8 +298,10 @@ quitting the app, and whenever the ChatGPT account disconnects or changes, so
 one account's conversation is never sent under another's sign-in. Clearing a
 conversation discards its undecided drafts, and an answer that is stopped or
 fails discards its own (the app does so on its side too, so a draft the window
-never saw is not left behind); an applied one is never discarded. Quitting the
-app can leave one behind, still a draft that changes nothing.
+never saw is not left behind, and one the window never received is discarded
+at the next question, Stop or New chat); an applied one is never discarded.
+Quitting the app can leave drafts behind, which change nothing, and the app
+discards them when it next starts.
 
 Before the first question the chat shows a notice
 ([its full text](desktop.md#before-your-first-question)) that says the same in

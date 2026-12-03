@@ -38,13 +38,13 @@ export function fakeSync() {
   return { service, calls, end };
 }
 
-export type TurnInput = { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string };
+export type TurnInput = { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string; openProposals?: string[] };
 export type TurnScript = (input: TurnInput) => AsyncIterable<TurnEvent>;
 
 export function fakeAssistant(script: TurnScript = async function* () { yield { type: "text", delta: "Invented answer." }; yield { type: "done" }; }) {
   let account: AssistantAccount = { connected: false, busy: false, label: null, models: [{ id: "invented-model-a", label: "Model A" }, { id: "invented-model-b", label: "Model B" }], model: null, message: null,
     canDisconnect: false, connectionId: null };
-  const turns: TurnInput[] = [];
+  const turns: TurnInput[] = [], sweeps: string[][] = [];
   const state = { script };
   const update = (patch: Partial<AssistantAccount>) => { account = { ...account, ...patch }; return structuredClone(account); };
   const service: AssistantService = {
@@ -57,8 +57,9 @@ export function fakeAssistant(script: TurnScript = async function* () { yield { 
       return update({ model: id });
     },
     turn(input) { turns.push(input); return state.script(input); },
+    async sweepProposals(openProposals) { sweeps.push(openProposals); },
   };
-  return { service, turns, state, setAccount: update };
+  return { service, turns, sweeps, state, setAccount: update };
 }
 
 export function fakeHost(overrides: Partial<HostServices> = {}) {
@@ -87,7 +88,7 @@ export function readEvents(body: string) {
 export const HOST_ROUTES = ["GET /api/host", "GET /api/settings/pluggy", "PUT /api/settings/pluggy", "DELETE /api/settings/pluggy", "POST /api/settings/pluggy/test",
   "PUT /api/settings/start-at-login", "GET /api/sync", "POST /api/sync/run", "PUT /api/sync/schedule"];
 export const ASSISTANT_ROUTES = ["GET /api/assistant", "POST /api/assistant/connect", "POST /api/assistant/cancel-connect", "POST /api/assistant/disconnect",
-  "POST /api/assistant/model", "POST /api/assistant/turns"];
+  "POST /api/assistant/model", "POST /api/assistant/proposals/sweep", "POST /api/assistant/turns"];
 
 /** The routes an app registers, read from Fastify's printed route tree (HEAD routes, added for every GET, left out). */
 export function registeredRoutes(printed: string) {

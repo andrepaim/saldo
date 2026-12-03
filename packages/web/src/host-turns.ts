@@ -9,13 +9,19 @@ const MAX_QUESTION = 4_000, MAX_HISTORY_MESSAGES = 50, MAX_HISTORY_TEXT = 200_00
 const HEARTBEAT_MS = 15_000;
 // The host's own opaque ID of a ChatGPT sign-in; far shorter than this in practice.
 const MAX_CONNECTION_ID = 200;
+// The undecided proposals the page shows, by batch ID: each one keeps its draft from the cleanup a turn or a sweep
+// makes, and that is all it can do. Bounded like any input; only the shape of an ID gets through.
+const MAX_OPEN_PROPOSALS = 100;
+const openProposals = z.array(z.string().regex(/^[A-Za-z0-9-]{1,64}$/)).max(MAX_OPEN_PROPOSALS);
 const turnInput = z.object({
   question: z.string().trim().min(1).max(MAX_QUESTION),
   history: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(MAX_HISTORY_TEXT) })).default([]),
   // The account the conversation began under, so a turn is never answered under another. Only a first question may
   // leave it out; the assistant then pins the turn to the account signed in when it starts.
   connectionId: z.string().min(1).max(MAX_CONNECTION_ID).optional(),
+  openProposals: openProposals.optional(),
 });
+const sweepInput = z.object({ openProposals }).strict();
 const ENDED_EARLY: TurnEvent = { type: "error", code: "internal", message: "The answer stopped before it was finished. Try again." };
 const FAILED: TurnEvent = { type: "error", code: "internal", message: "Something went wrong while answering. Try again." };
 const frame = (event: TurnEvent) => `data: ${JSON.stringify(event)}\n\n`;
@@ -36,7 +42,7 @@ function parseTurn(body: unknown) {
  * the model's text must not reach the log. */
 export function registerTurnRoute(app: FastifyInstance, assistant: AssistantService) {
   app.post("/api/assistant/turns", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply) => {
-    const { question, history, connectionId } = parseTurn(request.body);
+    const { question, history, connectionId, openProposals: shown } = parseTurn(request.body);
     const controller = new AbortController();
     reply.hijack();
     const res = reply.raw;
@@ -51,7 +57,7 @@ export function registerTurnRoute(app: FastifyInstance, assistant: AssistantServ
     const heartbeat = setInterval(() => write(": keep-alive\n\n"), HEARTBEAT_MS);
     try {
       let ended = false;
-      for await (const event of assistant.turn({ history, question, signal: controller.signal, ...(connectionId === undefined ? {} : { connectionId }) })) {
+      for await (const event of assistant.turn({ history, question, signal: controller.signal, ...(connectionId === undefined ? {} : { connectionId }), ...(shown ? { openProposals: shown } : {}) })) {
         if (controller.signal.aborted) break;
         write(frame(event));
         if (event.type === "done" || event.type === "error") { ended = true; break; }
@@ -66,5 +72,11 @@ export function registerTurnRoute(app: FastifyInstance, assistant: AssistantServ
       clearInterval(heartbeat);
       if (!res.destroyed && !res.writableEnded) res.end();
     }
+  });
+  // `POST /api/assistant/proposals/sweep`: the page stopped an answer or cleared the conversation, and names the
+  // undecided proposals it still shows; every other draft the chat made in this run is discarded.
+  app.post("/api/assistant/proposals/sweep", async (request) => {
+    await assistant.sweepProposals(sweepInput.parse(request.body).openProposals);
+    return { ok: true };
   });
 }
