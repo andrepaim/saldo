@@ -229,3 +229,47 @@ describe("spending and income API", () => {
     }
   });
 });
+
+describe("spending drill-down keys", () => {
+  let db: Database.Database;
+  let app: FastifyInstance;
+  const get = (url: string) => app.inject({ method: "GET", url });
+  const longMerchant = "Invented Market ".repeat(13).trim();
+  const longCategory = "Invented Category ".repeat(5).trim();
+  before(async () => {
+    db = ledger();
+    const add = db.prepare("INSERT INTO transactions (id, account_id, transaction_date, description, amount, category_name, transaction_type, status, raw_json, synced_at) VALUES (?, 'bank', ?, ?, ?, ?, 'DEBIT', 'POSTED', '{}', '2026-08-01')");
+    add.run("long-1", "2026-08-02", longMerchant, -10, "Shopping");
+    add.run("long-2", "2026-08-03", `${longMerchant} 01/02`, -12, "Shopping");
+    add.run("blank-1", "2026-08-04", "   ", -7, "Shopping");
+    add.run("blank-2", "2026-08-05", "", -8, "Shopping");
+    add.run("long-category", "2026-08-06", "Invented Stall", -9, longCategory);
+    app = await createApp({ db, frontend: false });
+  });
+  after(async () => { await app.close(); db.close(); });
+
+  it("emits only keys that open their own scope", async () => {
+    assert.ok(longMerchant.length > 200 && longCategory.length > 80);
+    const scope = "direction=spending&from=2026-08-01&to=2026-08-31";
+    const top = (await get(`/api/flows?${scope}`)).json();
+    let merchants = 0;
+    for (const category of top.breakdown.rows as Array<{ key: string; count: number }>) {
+      const opened = await get(`/api/flows?${scope}&${new URLSearchParams({ category: category.key })}`);
+      assert.equal(opened.statusCode, 200, category.key);
+      const body = opened.json();
+      assert.equal(body.total.count, category.count, category.key);
+      for (const merchant of body.breakdown.rows as Array<{ key: string; label: string; count: number }>) {
+        merchants += 1;
+        assert.ok(merchant.key.trim(), "a blank description still has a key");
+        const list = await get(`/api/flows/transactions?${scope}&${new URLSearchParams({ category: category.key, merchant: merchant.key })}`);
+        assert.equal(list.statusCode, 200, merchant.key);
+        assert.equal(list.json().total, merchant.count, merchant.key);
+      }
+    }
+    assert.equal(merchants, 4, "Shop, the long merchant, the blank ones, and the long category's stall");
+    const shopping = (await get(`/api/flows?${scope}&category=Shopping`)).json().breakdown.rows as Array<{ key: string; label: string; count: number }>;
+    assert.equal(shopping.find((row) => row.count === 2 && row.key.startsWith("Invented Market"))?.key.length, 200, "the two installments are one merchant");
+    const blank = shopping.find((row) => row.label === "No description");
+    assert.deepEqual(blank && [blank.key, blank.count], ["No description", 2]);
+  });
+});

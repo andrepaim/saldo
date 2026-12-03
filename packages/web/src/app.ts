@@ -11,7 +11,7 @@ import type { HostServices } from "./host.js";
 import { registerHostRoutes } from "./host-routes.js";
 import { type SqliteDatabase } from "@saldo/core/database";
 import { openEngineDatabase } from "@saldo/engine/database";
-import { ACTIVITY_SORT_FIELDS, FLOW_DIRECTIONS, FLOW_SORT_FIELDS, FLOW_SOURCE_PATTERN, getActivity, getCardDetail, getCards, getCardSpending, getFlows, getFlowTransactions, getTransaction } from "@saldo/core/analytics";
+import { ACTIVITY_SORT_FIELDS, FLOW_CATEGORY_MAX, FLOW_DIRECTIONS, FLOW_MERCHANT_MAX, FLOW_SORT_FIELDS, FLOW_SOURCE_PATTERN, getActivity, getCardDetail, getCards, getCardSpending, getFlows, getFlowTransactions, getTransaction } from "@saldo/core/analytics";
 import { createCategory, listCategories } from "@saldo/core/categories";
 import { applyChangeBatch, applySingleChange, CLASSIFICATIONS, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, resetTransaction, undoChangeBatch } from "@saldo/core/changes";
 import { parseRange } from "@saldo/core/dates";
@@ -31,7 +31,7 @@ const flowFields = {
   ...dateFields, direction: z.enum(FLOW_DIRECTIONS),
   source: z.union([z.string(), z.array(z.string())]).optional().transform((value) => value === undefined ? undefined : [value].flat())
     .pipe(z.array(z.string().regex(FLOW_SOURCE_PATTERN)).max(50).optional()),
-  category: z.string().min(1).max(80).optional(), merchant: z.string().min(1).max(200).optional(),
+  category: z.string().min(1).max(FLOW_CATEGORY_MAX).optional(), merchant: z.string().min(1).max(FLOW_MERCHANT_MAX).optional(),
 };
 const patchSchema = z.object({
   classification: classification.nullable().optional(),

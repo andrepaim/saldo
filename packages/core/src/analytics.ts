@@ -814,6 +814,9 @@ export const FLOW_SORT_FIELDS = ["date", "amount", "description"] as const;
 // A source is a credit-card account or, off the cards, the rail the money moved on. TED and DOC are both bank transfers.
 const FLOW_METHODS = { pix: "PIX", boleto: "Boleto", transfer: "Transfer", other: "Other" } as const;
 export const FLOW_SOURCE_PATTERN = /^(account:.+|method:(pix|boleto|transfer|other))$/;
+// The longest category and merchant a drill-down request takes. Every key getFlows emits fits, so each one opens.
+export const FLOW_CATEGORY_MAX = 80;
+export const FLOW_MERCHANT_MAX = 200;
 
 export type FlowFilters = Pick<Filters, "from" | "to"> & { direction: FlowDirection; source?: string[]; category?: string; merchant?: string };
 export type FlowTransactionFilters = FlowFilters & { limit?: number; offset?: number; sort?: typeof FLOW_SORT_FIELDS[number]; dir?: "asc" | "desc" };
@@ -825,6 +828,15 @@ type FlowRow = {
 type Tally = { amount: number; count: number };
 
 const collapseSpaces = (value: string) => value.trim().replace(/\s+/g, " ");
+const NO_DESCRIPTION = "No description";
+// A name as a drill-down key, and as the label shown with it: whole when it fits, else cut to fit and marked with an
+// ellipsis, never inside a character. Names that agree up to the cut are one key.
+function fitKey(name: string, max: number) {
+  if (name.length <= max) return name;
+  const cut = max - 1;
+  const code = name.charCodeAt(cut - 1);
+  return `${name.slice(0, code >= 0xd800 && code <= 0xdbff ? cut - 1 : cut)}…`;
+}
 
 function flowRows(db: SqliteDatabase, direction: FlowDirection, from: string, to: string) {
   // The same rows and the same amounts as the overview's spending and income totals, never a forecast.
@@ -847,11 +859,12 @@ const flowSource = (row: FlowRow) => {
 };
 
 // Uncategorized by the one test a transaction search and the spending audit use too (uncategorizedSql).
-const flowCategory = (row: FlowRow) => row.uncategorized ? UNCATEGORIZED : row.category as string;
+const flowCategory = (row: FlowRow) => row.uncategorized ? UNCATEGORIZED : fitKey(row.category as string, FLOW_CATEGORY_MAX);
 
 // Who was paid, or who paid: the counterparty a PIX or transfer names (or Magie found), else the description without
 // its installment marker, so the instalments of one purchase and the payments to one person group together.
-const flowMerchant = (row: FlowRow) => (row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description));
+// A row with neither has a fixed name, so it can still be opened.
+const flowMerchant = (row: FlowRow) => fitKey((row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description)) || NO_DESCRIPTION, FLOW_MERCHANT_MAX);
 
 // What a request's filters select, and the ledger facts every flow read shares: the main currency (the one most
 // accounts use, so amounts are only ever added within one currency) and the card accounts that can be sources.
