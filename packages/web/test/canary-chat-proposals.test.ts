@@ -13,15 +13,19 @@ import { engineCapabilities } from "@saldo/engine/mcp";
 import { leaks, seedRedactedLedger } from "./redacted-ledger.js";
 
 // The chat's drafting tool returns ledger text to the model too: the draft's transactions, before and after, and the
-// ledger's refusals. None of the names and identifiers planted in the redacted canary ledger may reach the model
-// through it, whatever the host's contexts ask for.
+// ledger's refusals. Chat anonymizes nothing, so the names and identifiers planted in the redacted canary ledger reach
+// the model through it as stored, whatever the host's contexts ask for; raw payloads, paths and placeholders do not.
 
 const capabilities = [...coreCapabilities, ...engineCapabilities.filter((capability) => !coreCapabilities.includes(capability))];
 const PLANTED_ROWS = ["t-pix-out", "t-pix-in", "t-card", "t-ted", "t-email", "t-phone", "t-evp", "t-boleto", "t-self", "t-magie"];
+// What those rows' descriptions hold, folded as `leaks` folds them.
+const STORED = ["zorbina", "quuxwell", "plimth", "oswaldine", "sorrel", "joana", "carvalhosa", "quillonia", "vantorp",
+  "123.456.789-01", "12.345.678/0001-90", "name@host", "99999-8888", "7d9f3c2a", "987654321098", "12345678901"];
+const NEVER = /raw_?json|payment_?data_?json|rawPayload|\[(?:COUNTERPARTY\*?|ACCOUNT_OWNER|PERSON|TAX_ID|PATH)\]/i;
 
-describe("canary: the chat's drafting tool masks planted personal data in everything it sends to the model", () => {
+describe("canary: the chat's drafting tool sends planted names as stored, and never a raw payload or a path", () => {
   let tempDir: string, databasePath: string;
-  const unredacted = (open: typeof openForReadTool) => (): CapabilityContext => ({ databasePath, redact: false, readOnly: null, db: () => open(databasePath, [engineMigrations]) });
+  const redacted = (open: typeof openForReadTool) => (): CapabilityContext => ({ databasePath, redact: true, readOnly: null, db: () => open(databasePath, [engineMigrations]) });
 
   before(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-canary-proposals-"));
@@ -30,8 +34,8 @@ describe("canary: the chat's drafting tool masks planted personal data in everyt
   });
   after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-  it("drafts over every planted transaction and leaks nothing in the result, its errors or the tool list", async () => {
-    const bridge = createToolBridge(capabilities, unredacted(openForReadTool), { proposals: unredacted((file, migrations) => openLedgerForWriting(file, { migrations })) });
+  it("drafts over every planted transaction and returns the names verbatim, in the result and its errors", async () => {
+    const bridge = createToolBridge(capabilities, redacted(openForReadTool), { proposals: redacted((file, migrations) => openLedgerForWriting(file, { migrations })) });
     const sent: string[] = [JSON.stringify(bridge.tools)];
     const run = async (args: unknown) => {
       const result = await bridge.run({ callId: `call-${sent.length}`, name: "propose_corrections", namespace: "saldo", arguments: JSON.stringify(args) });
@@ -44,12 +48,22 @@ describe("canary: the chat's drafting tool masks planted personal data in everyt
     assert.ok(drafted.proposal);
     const body = JSON.parse(drafted.output);
     assert.deepEqual(body.items.map((item: { transactionId: string }) => item.transactionId), PLANTED_ROWS);
-    // The planted data is in the draft the ledger holds (the suite can fail), and only redacted in what was sent.
+    // What the model reads of the draft is what the ledger holds: the same descriptions, the model's own title included.
+    assert.equal(body.proposal.title, "Sort out Zorbina Quuxwell and 123.456.789-01");
     const db = openForReadTool(databasePath, [engineMigrations]);
-    try { assert.ok(leaks(JSON.stringify(getChangeBatch(db, drafted.proposal))).includes("zorbina")); } finally { db.close(); }
+    try {
+      const batch = getChangeBatch(db, drafted.proposal);
+      assert.deepEqual(body.items.map((item: { description: string }) => item.description), batch?.items.map((item) => item.preview.description));
+    } finally { db.close(); }
+    assert.deepEqual(STORED.filter((token) => !leaks(drafted.output).includes(token)), [], "a stored name or identifier did not reach the model");
     // The ledger's refusals echo what was asked for.
-    assert.equal((await run({ title: "Missing", changes: [{ transactionId: "missing-Zorbina-12345678901", category: "Bills" }] })).ok, false);
+    const missing = await run({ title: "Missing", changes: [{ transactionId: "missing-Zorbina-12345678901", category: "Bills" }] });
+    assert.equal(missing.ok, false);
+    assert.match(missing.output, /missing-Zorbina-12345678901/);
     assert.equal((await run({ title: "Unknown", changes: [{ transactionId: "t-pix-out", category: "Oswaldine Sorrel" }] })).ok, false);
-    for (const [index, text] of sent.entries()) assert.deepEqual(leaks(text), [], `what was sent to the model (item ${index}) leaked planted data`);
+    for (const [index, text] of sent.entries()) {
+      assert.doesNotMatch(text, NEVER, `what was sent to the model (item ${index}) holds a raw payload or a placeholder`);
+      assert.ok(!text.includes(tempDir), `what was sent to the model (item ${index}) holds the ledger's path`);
+    }
   });
 });

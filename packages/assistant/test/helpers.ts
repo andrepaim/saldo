@@ -66,7 +66,8 @@ export function connectedAccount(at: Date, overrides: Record<string, unknown> = 
 
 export const connectedStore = (at: Date, overrides: Record<string, unknown> = {}) => memorySecretStore({ chatgpt: JSON.stringify(connectedAccount(at, overrides)) });
 
-/** Names and identifiers planted in the ledger that must never reach the model. */
+/** Names and identifiers planted in the ledger. Chat sends them to the model as the ledger stores them; a file path
+ * that holds one is still masked. */
 export const CANARIES = ["Quillon", "Vantorp", "Zorbina", "Plimth", "Oswaldine", "123.456.789-01", "name@host.com", "99999-8888"];
 
 /** An invented ledger in a file, opened read-only per call the way `saldo mcp` opens it for a read tool. */

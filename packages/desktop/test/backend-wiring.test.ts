@@ -93,7 +93,7 @@ describe("read tool context", () => {
     });
     const { handed, opener } = recording();
     const context = readToolContext(file, opener);
-    assert.deepEqual([context.databasePath, context.redact, context.readOnly], [file, true, null]);
+    assert.deepEqual([context.databasePath, context.redact, context.readOnly], [file, false, null]);
     const one = context.db(), two = context.db();
     assert.notEqual(one, two, "every db() is a fresh connection");
     await new Promise((resolve) => setImmediate(resolve));

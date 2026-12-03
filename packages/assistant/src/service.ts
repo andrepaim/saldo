@@ -17,7 +17,7 @@ export interface AssistantServiceOptions {
   secrets: SecretStore;
   /** Every capability the host has; the service offers the model only the read ones. */
   capabilities: Capability[];
-  /** The ledger for one tool call, asked for once per call. The service always runs tools with redaction on. Each
+  /** The ledger for one tool call, asked for once per call. The service always runs tools unredacted. Each
    * `db()` must return a fresh connection that nothing else holds or closes: the service opens at most one per call
    * and closes it when the call ends, so the host must not close it, cache it or hand it to another call. */
   context: () => CapabilityContext;

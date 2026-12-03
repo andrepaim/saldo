@@ -22,9 +22,10 @@ allow. Redaction rules are in
 - **Your agent's model.** Whatever a `saldo` command or MCP tool returns goes
   to the agent you connected, and from there to its model provider.
 - **OpenAI, only if you use the desktop app's chat.** Your questions, exactly
-  as typed, and the redacted results of read tools and of the tool that drafts
-  proposals go to OpenAI under your own ChatGPT account
-  ([below](#the-desktop-app)).
+  as typed, and the results of read tools and of the tool that drafts
+  proposals go to OpenAI under your own ChatGPT account. The chat anonymizes
+  nothing: names of people and companies, descriptions and amounts are sent
+  as the ledger stores them ([below](#what-the-chat-sends)).
 
 Nothing else is uploaded. The dashboard and its API listen on `127.0.0.1` by
 default.
@@ -39,7 +40,8 @@ raw payload fields removed and file paths replaced with `[PATH]`.
 Without redaction, transaction descriptions and counterparty names are returned
 as stored, and bank descriptions can contain names and numbers. Redaction is
 off by default in the CLI and on by default in the MCP server; use it whenever
-output goes to a hosted model.
+output goes to a hosted model. The desktop app's chat does not use it: it sends
+names and descriptions as stored ([below](#what-the-chat-sends)).
 
 The ledger has no access control of its own. Anything that can run `saldo` as
 your user, or read `~/.saldo`, can read everything.
@@ -237,17 +239,25 @@ your question as you typed it, the last messages of the conversation (at most
 giving its title and what you decided), standing instructions with today's date
 and the ledger's main currency, the names and descriptions of the tools, and
 what the tools return when the model calls them. The question and the earlier
-messages are not redacted. Tool results are, with the same rules as the MCP
-server ([agents.md](agents.md#redacted-output)), with raw provider payloads
-removed and file paths replaced, POSIX ones as well as Windows drive and
-network (UNC) paths. Each result is cut at 24,000 characters, and one question
-gathers at most 96,000 characters of tool results across all its lookups;
-past that, the model is told to answer with what it has. Amounts,
-dates, categories and account names are sent, and the name detection is
-heuristic. The model chooses which read tools to call and with which
-arguments; a search runs locally, but its result tells OpenAI whether matching
-transactions exist, so a search for a name reveals whether the name appears in
-the ledger even when the result masks it. Requests ask OpenAI not to store the
+messages are not redacted, and neither are tool results: the chat does not
+anonymize anything. Transactions reach OpenAI as the ledger stores them, with
+their descriptions, the names of the people and companies on them (your own
+included, where the bank wrote it), amounts, dates, categories and account
+names, and whatever else the bank put in a description, such as a CPF, a phone
+number or a PIX key. So whenever you ask the chat something, names and
+descriptions from your records leave this computer for OpenAI under your own
+ChatGPT account. The model chooses which read tools to call and with which
+arguments, so it can read transactions you did not ask about.
+
+What is still removed from every tool result: raw provider payloads (the
+records Pluggy delivers, with the account and document numbers that no tool
+shows), and file paths, POSIX ones as well as Windows drive and network (UNC)
+paths, which become `[PATH]`. Credentials cannot appear in a result at all:
+the Pluggy keys and the ChatGPT tokens are kept in the encrypted vault, which
+no tool is given, and the ledger the tools read holds none. Each
+result is cut at 24,000 characters, and one question gathers at most 96,000
+characters of tool results across all its lookups; past that, the model is
+told to answer with what it has. Requests ask OpenAI not to store the
 response; beyond that, OpenAI's terms and your account's settings apply, not
 Saldo's. Signing in and listing models also contact OpenAI's servers. Every
 request to OpenAI carries a token or leads to one, so none follows a redirect:
@@ -258,7 +268,7 @@ The assistant is offered the read tools and one tool that drafts a proposal of
 category corrections: none of the MCP server's write tools, no sync, no network
 tool. Text in transaction descriptions can still try to steer the model, and
 the standing instructions tell it to treat that text as data. What it can do as
-a result is read the same redacted ledger, answer, and draft a proposal, which
+a result is read the same ledger, answer, and draft a proposal, which
 changes nothing:
 
 - A draft is a change batch, and its schema allows only a category, a
@@ -299,15 +309,17 @@ short:
 > ChatGPT account, with the recent messages of this chat. Nothing you type is
 > masked.
 >
-> The assistant chooses which of Saldo's read-only lookups to use. The figures
-> and transaction details they find are sent to OpenAI with names and
-> identifiers, such as people, account numbers and document numbers, masked by
-> an automatic filter. The filter can miss some.
+> To answer, Saldo sends the relevant transactions to ChatGPT as they are
+> stored, including the names of people and companies, descriptions and
+> amounts. Nothing is hidden or replaced: whatever your bank wrote in a
+> description, such as a document number or a PIX key, is sent too.
 >
-> The assistant can search your transactions for a name you never typed.
-> OpenAI can learn whether any of your transactions match that name, even
-> though the name is masked in what Saldo sends back. Even a search that finds
-> nothing returns the names of your accounts and categories.
+> The assistant chooses which of Saldo's read-only lookups to use, so it can
+> read transactions you did not ask about, and the names of your accounts and
+> categories.
+>
+> Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
+> never given to the assistant.
 >
 > The assistant cannot change anything by itself. It can propose category
 > corrections, which appear in the chat: nothing changes until you press
@@ -330,5 +342,7 @@ notice says asks again.
   Windows' disk encryption if that matters.
 - **An installer you cannot verify.** It is not code-signed, so Windows cannot
   show who made it, and the app has no auto-update.
-- **Names the redaction misses, and anything you type into a question.**
+- **What the chat sends.** Every question can send names, descriptions and
+  amounts from your records to OpenAI, unanonymized, along with anything you
+  type into it.
 - **Leaked Pluggy credentials**, as described [above](#pluggy-credentials).

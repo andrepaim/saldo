@@ -64,8 +64,11 @@ describe("turn loop", () => {
     assert.ok(!body.tools[0].tools.some((tool: { name: string }) => tool.name.startsWith("batch_d") || tool.name === "batch_apply"));
   });
 
-  it("runs one tool round, echoes the call and its redacted output, and reports only the tool's name", async () => {
-    const { assistant, network } = service([toolRequest(callItem("transaction_search", august)), answer("You spent 87.65 on groceries in August.")]);
+  it("runs one tool round, echoes the call and its output as the ledger stores it, and reports only the tool's name", async () => {
+    // Every credential the host holds is in its store; none reaches what the model is sent.
+    const secrets = connectedStore(at);
+    await secrets.set("pluggy", JSON.stringify({ clientId: "pluggy-client-invented", clientSecret: "pluggy-secret-invented" }));
+    const { assistant, network } = service([toolRequest(callItem("transaction_search", august)), answer("You spent 87.65 on groceries in August.")], { secrets });
     const events = await ask(assistant, "Groceries in August?");
     assert.deepEqual(events, [
       { type: "tool", name: "transaction_search", status: "started" }, { type: "tool", name: "transaction_search", status: "done" },
@@ -79,7 +82,11 @@ describe("turn loop", () => {
     const output = second.input[3];
     assert.equal(output.call_id, "call_1");
     assert.match(output.output, /MERCADO INVENTADO/);
-    assert.ok(!/Zorbina|Quillon|Oswaldine/i.test(output.output), "the result is redacted although the host context is not");
+    assert.match(output.output, /PIX ENVIADO ZORBINA QUUXWELL PLIMTH/);
+    assert.match(output.output, /Pix recebido Oswaldine Sorrel/);
+    for (const secret of ["access-one", "refresh-one", "id-one", "pluggy-client-invented", "pluggy-secret-invented"]) {
+      assert.ok(!network.requests.some((request) => request.body.includes(secret)), `${secret} was sent in a request body`);
+    }
     assert.ok(!JSON.stringify(events).includes("2026-08-01"), "events carry no arguments");
   });
 
