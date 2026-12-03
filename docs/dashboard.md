@@ -34,7 +34,8 @@ range in the top bar:
   to it, and a filter stays on while you drill down.
 - The total, its count and its change against the equal-length period before,
   and a bar per month. Choosing a month (a bar or its label) narrows the
-  period to that month.
+  period to the part of that month it covered, as the bar showed it: with
+  July 15 to August 10 chosen, July is July 15 to 31.
 - While there is a breakdown to show (categories, or a category's merchants),
   **Where it went** (Income: **Where it came from**) maps it as blocks sized by
   amount, shaded deeper as they grow, next to the total; the bar per month

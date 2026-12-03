@@ -88,15 +88,37 @@ test.describe("spending and income", () => {
     await expect(current(page)).toHaveText("Spending");
   });
 
-  test("a month on the chart narrows the period to that month", async ({ page }) => {
+  test("a month on the chart narrows the period to the part of that month it covers", async ({ page }) => {
+    const label = (month: string) => {
+      const [year, value] = month.split("-").map(Number);
+      return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, value - 1, 15)));
+    };
+    const lastDay = (month: string) => {
+      const [year, value] = month.split("-").map(Number);
+      return `${month}-${String(new Date(Date.UTC(year, value, 0)).getUTCDate()).padStart(2, "0")}`;
+    };
+    // A period that starts in the middle of a month two months back and ends today.
+    const today = daysAgo(0);
+    const start = new Date(`${today.slice(0, 7)}-15T12:00:00Z`);
+    start.setUTCMonth(start.getUTCMonth() - 2);
+    const from = start.toISOString().slice(0, 10);
     await page.goto("/#spending");
-    const month = daysAgo(0).slice(0, 7);
-    const [year, value] = month.split("-").map(Number);
-    const label = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, value - 1, 15)));
-    await page.getByRole("button", { name: `Show ${label} only` }).click();
-    await expect(page.getByLabel("From date")).toHaveValue(`${month}-01`);
-    await expect(page.getByLabel("To date")).toHaveValue(`${month}-${String(new Date(Date.UTC(year, value, 0)).getUTCDate()).padStart(2, "0")}`);
+    await page.getByLabel("From date").fill(from);
+    await page.getByLabel("To date").fill(today);
+    await expect(page.locator(".flow-chart .recharts-bar-rectangle")).toHaveCount(3);
+
+    // Its first month keeps the period's start, and ends with the month.
+    await page.getByRole("button", { name: `Show ${label(from.slice(0, 7))} only` }).click();
+    await expect(page.getByLabel("From date")).toHaveValue(from);
+    await expect(page.getByLabel("To date")).toHaveValue(lastDay(from.slice(0, 7)));
     await expect(page.locator(".flow-chart .recharts-bar-rectangle")).toHaveCount(1);
+
+    // The current month starts with the month and keeps the period's end, today.
+    await page.getByLabel("From date").fill(from);
+    await page.getByLabel("To date").fill(today);
+    await page.getByRole("button", { name: `Show ${label(today.slice(0, 7))} only` }).click();
+    await expect(page.getByLabel("From date")).toHaveValue(`${today.slice(0, 7)}-01`);
+    await expect(page.getByLabel("To date")).toHaveValue(today);
   });
 
   test("keeps uncategorized spending apart, with no chat to send it to under plain saldo serve", async ({ page }) => {

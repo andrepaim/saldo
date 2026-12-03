@@ -64,6 +64,14 @@ function periodForMonth(month: string): Period {
   return { from: `${month}-01`, to: `${month}-${String(lastDay).padStart(2, "0")}` };
 }
 
+// A month chosen on a chart of the current period: the part of that month the period covers, as its bar shows it.
+function narrowToMonth(period: Period, month: string): Period {
+  const whole = periodForMonth(month);
+  const from = whole.from > period.from ? whole.from : period.from;
+  const to = whole.to < period.to ? whole.to : period.to;
+  return from <= to ? { from, to } : whole;
+}
+
 type LedgerMeta = { lastSyncedAt: string | null; itemCount: number };
 
 // First-run setup is for a ledger that has never held data. Keys removed on purpose, or a ledger the command-line tool
@@ -216,7 +224,7 @@ function App() {
       {host && sync.status && <SyncProblem status={sync.status} actionError={sync.actionError} onSettings={page === "settings" ? undefined : () => goTo("settings")} />}
       <div className="content">
         {(page === "spending" || page === "income") && <FlowPage key={page} direction={page} period={period} dataVersion={dataVersion}
-          onMonth={(month) => changePeriod(periodForMonth(month))} onCategorize={chatAvailable ? (text) => { requestChat(text); goTo("chat"); } : undefined} />}
+          onMonth={(month) => changePeriod(narrowToMonth(period, month))} onCategorize={chatAvailable ? (text) => { requestChat(text); goTo("chat"); } : undefined} />}
         {page === "activity" && <ActivityPage period={period} dataVersion={dataVersion} preset={activityPreset} />}
         {page === "cards" && <CardsPage period={period} dataVersion={dataVersion} onActivity={openActivity} />}
         {page === "plan" && <PlanPage month={planMonth} onMonthChange={setPlanMonth} dataVersion={dataVersion} onActivity={(filters) => openActivity(filters, planMonth)} />}
