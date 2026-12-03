@@ -170,35 +170,38 @@ export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
   if ((input.createCategories?.length ?? 0) > 50) throw validationError("A batch cannot create more than 50 categories.");
   if (input.createCategories?.some((value) => typeof value !== "string")) throw validationError("Every new category must be a string.");
   const declared = [...new Set((input.createCategories ?? []).map(normalizeCategoryName))];
-  const categoryMap = new Map<string, string>();
-  for (const row of db.prepare("SELECT name FROM categories").all() as Array<{ name: string }>) categoryMap.set(row.name.toLocaleLowerCase(), row.name);
-  for (const name of declared) {
-    const existing = findCategory(db, name);
-    categoryMap.set(name.toLocaleLowerCase(), existing?.name ?? name);
-  }
+  // Everything the draft reads (categories, previews, snapshots, fingerprints) and its insert run in one write
+  // transaction, begun at once: another connection, such as a sync from the command line, cannot change a
+  // transaction between what the draft shows and the fingerprint Apply checks.
+  return db.transaction(() => {
+    const categoryMap = new Map<string, string>();
+    for (const row of db.prepare("SELECT name FROM categories").all() as Array<{ name: string }>) categoryMap.set(row.name.toLocaleLowerCase(), row.name);
+    for (const name of declared) {
+      const existing = findCategory(db, name);
+      categoryMap.set(name.toLocaleLowerCase(), existing?.name ?? name);
+    }
 
-  const seen = new Set<string>();
-  const prepared = input.changes.map((change, position) => {
-    const transactionId = String(change.transactionId ?? "").trim();
-    if (!transactionId) throw validationError("Every change requires a transactionId.");
-    if (seen.has(transactionId)) throw validationError(`Duplicate transaction ID: ${transactionId}`);
-    seen.add(transactionId);
-    const preview = transactionPreview(db, transactionId);
-    if (!preview) throw new SaldoError("NOT_FOUND", `Transaction not found: ${transactionId}`, 3, 404, { transactionId });
-    const patchKeys = ["category", "classification", "excludeFromSpending", "note"].filter((key) => has(change, key));
-    if (!patchKeys.length) throw validationError(`Transaction ${transactionId} has no requested changes.`);
-    const before = currentSnapshot(db, transactionId);
-    const after = targetSnapshot(before, change, categoryMap);
-    if (snapshotEqual(before, after)) throw validationError(`Transaction ${transactionId} would not change.`);
-    return { transactionId, position, before, after, preview: { ...preview, inputFingerprint: ledgerFingerprint(db, transactionId), fingerprintVersion: LEDGER_FINGERPRINT_VERSION, before: {
-      category: preview.category, classification: preview.classification,
-      excludeFromSpending: Boolean(preview.excludeFromSpending), note: before.note,
-    }, after: effectiveAfter(preview, after) } };
-  });
+    const seen = new Set<string>();
+    const prepared = input.changes.map((change, position) => {
+      const transactionId = String(change.transactionId ?? "").trim();
+      if (!transactionId) throw validationError("Every change requires a transactionId.");
+      if (seen.has(transactionId)) throw validationError(`Duplicate transaction ID: ${transactionId}`);
+      seen.add(transactionId);
+      const preview = transactionPreview(db, transactionId);
+      if (!preview) throw new SaldoError("NOT_FOUND", `Transaction not found: ${transactionId}`, 3, 404, { transactionId });
+      const patchKeys = ["category", "classification", "excludeFromSpending", "note"].filter((key) => has(change, key));
+      if (!patchKeys.length) throw validationError(`Transaction ${transactionId} has no requested changes.`);
+      const before = currentSnapshot(db, transactionId);
+      const after = targetSnapshot(before, change, categoryMap);
+      if (snapshotEqual(before, after)) throw validationError(`Transaction ${transactionId} would not change.`);
+      return { transactionId, position, before, after, preview: { ...preview, inputFingerprint: ledgerFingerprint(db, transactionId), fingerprintVersion: LEDGER_FINGERPRINT_VERSION, before: {
+        category: preview.category, classification: preview.classification,
+        excludeFromSpending: Boolean(preview.excludeFromSpending), note: before.note,
+      }, after: effectiveAfter(preview, after) } };
+    });
 
-  const id = randomUUID();
-  const createdAt = new Date().toISOString();
-  db.transaction(() => {
+    const id = randomUUID();
+    const createdAt = new Date().toISOString();
     db.prepare(`
       INSERT INTO change_batches
         (id, title, summary, source, status, created_categories_json, session_id, assistant_message_id, created_at)
@@ -209,8 +212,8 @@ export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
       VALUES (?, ?, ?, ?, ?, ?)
     `);
     for (const item of prepared) insert.run(id, item.transactionId, item.position, JSON.stringify(item.before), JSON.stringify(item.after), JSON.stringify(item.preview));
-  })();
-  return getChangeBatch(db, id)!;
+    return getChangeBatch(db, id)!;
+  }).immediate();
 }
 
 // --- Re-attachment batches ---------------------------------------------------
@@ -236,6 +239,11 @@ function overrideSnapshotOf(row: Record<string, unknown>): OverrideSnapshot {
  * given candidates. Nothing changes until the batch is applied. */
 export function createReattachmentBatch(db: SqliteDatabase, input: { candidateIds: number[]; title?: string; source?: ChangeSource }) {
   validateCandidateIds(input.candidateIds);
+  // Read and written in one write transaction, begun at once, as createChangeBatch does and for the same reason.
+  return db.transaction(() => draftReattachment(db, input)).immediate();
+}
+
+function draftReattachment(db: SqliteDatabase, input: { candidateIds: number[]; title?: string; source?: ChangeSource }) {
   const plans = input.candidateIds.map((candidateId) => planReattachment(db, candidateId));
   const claimed = new Map<string, number>();
   for (const plan of plans) {
