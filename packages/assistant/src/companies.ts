@@ -50,8 +50,9 @@ type Party = { documentNumber?: { type?: unknown; value?: unknown } | null } | n
 type Counterparty = { kind: "company"; cnpj: string } | { kind: "individual" } | { kind: "unknown" };
 
 /** The counterparty's document, as the stored payment data gives it. A document the bank marks as a CPF, or whose
- * value is a person's 11 digits, is an individual whatever else it holds. Only a valid CNPJ is a company. */
-function counterparty(row: { transaction_type: string | null; amount: number | null; payment_data_json: string | null }): Counterparty {
+ * value is a person's 11 digits, is an individual whatever else it holds. Only a valid CNPJ is a company. The web
+ * lookup (web-lookup.ts) refuses a person by the same rule. */
+export function counterpartyDocument(row: { transaction_type: string | null; amount: number | null; payment_data_json: string | null }): Counterparty {
   let data: { payer?: Party; receiver?: Party } | null;
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return { kind: "unknown" }; }
   if (!data || typeof data !== "object") return { kind: "unknown" };
@@ -90,7 +91,7 @@ export async function lookupTransactionCompanies(db: SqliteDatabase, args: z.inf
   const parties = new Map<string, Counterparty | null>();
   for (const id of ids) {
     const row = select.get(id) as { transaction_type: string | null; amount: number | null; payment_data_json: string | null } | undefined;
-    parties.set(id, row ? counterparty(row) : null);
+    parties.set(id, row ? counterpartyDocument(row) : null);
   }
   const cnpjs = [...parties.values()].flatMap((party) => party?.kind === "company" ? [party.cnpj] : []);
   const cached = cnpjs.length ? readCompanyCache(db, cnpjs) : new Map<string, CompanyCacheEntry>();

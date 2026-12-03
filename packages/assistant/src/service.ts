@@ -10,6 +10,7 @@ import { buildInstructions } from "./instructions.js";
 import { createToolBridge, ledgerCurrency } from "./tools.js";
 import { runTurn } from "./turn.js";
 import type { AssistantService, ChatMessage, TurnEvent } from "./types.js";
+import { createWebSearch, NOT_AVAILABLE, type WebSearch } from "./web-lookup.js";
 
 /** The name the ChatGPT account (registration and tokens) is stored under in a SecretStore. */
 export const CHATGPT_SECRET = "chatgpt";
@@ -35,6 +36,10 @@ export interface AssistantServiceOptions {
   /** Given, the model is offered company_lookup, which asks the public company registry about a CNPJ read from the
    * ledger. The host gives the network (`fetch`) and, only when the ledger may be written, the cache's connection. */
   companies?: CompanyLookupOptions;
+  /** True: the model is offered company_web_lookup, which sends one merchant name read from the ledger to a sealed web
+   * search on the same ChatGPT plan (web-lookup.ts). Once the plan refuses web search, it is not offered again until
+   * the service is made anew (the app restarts). */
+  webLookup?: boolean;
   /** Opens the sign-in page in the user's browser. */
   openExternal: (url: string) => Promise<void>;
   fetchImpl?: typeof fetch;
@@ -56,6 +61,8 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
   const drafts = proposals ? createOpenDrafts(options.cleanup ?? (() => proposals().db())) : undefined;
   // One turn at a time; disconnecting stops it. `ended` settles once the turn has wound down completely.
   let active: { controller: AbortController; ended: Promise<void> } | null = null;
+  // Set when the plan refused web search: for the rest of this run the tool is not offered and the model not told of it.
+  let webRefused = false;
 
   /** Until the active turn has ended, `input` is aborted or `ms` have passed, whichever comes first. */
   const settled = (ended: Promise<void>, signal: AbortSignal, ms: number) => new Promise<void>((resolve) => {
@@ -95,11 +102,24 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
         connectionId = await session.connectionId();
         if (input.connectionId !== undefined && connectionId !== input.connectionId) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
         model = await session.model();
-        instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context), proposals: Boolean(options.proposals), companies: Boolean(options.companies) });
+        instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context), proposals: Boolean(options.proposals), companies: Boolean(options.companies),
+          webLookup: Boolean(options.webLookup) && !webRefused });
       } catch (error) { yield errorEvent(error, signal); return; }
+      // The sealed search runs under this turn's account and model; a refusal is remembered, and a later call in the
+      // same turn gets the same answer without a request.
+      let webLookup: WebSearch | undefined;
+      if (options.webLookup && !webRefused) {
+        const search = createWebSearch({ provider, model, connectionId });
+        webLookup = async (name, lookupSignal) => {
+          if (webRefused) return { ok: false, error: NOT_AVAILABLE, unsupported: true };
+          const outcome = await search(name, lookupSignal);
+          if (!outcome.ok && outcome.unsupported) webRefused = true;
+          return outcome;
+        };
+      }
       // A bridge per turn, since it counts the proposals one question drafts.
       const tools = createToolBridge(options.capabilities, options.context, { ...(proposals && drafts ? { proposals, drafts, ...(input.turn === undefined ? {} : { turn: input.turn }) } : {}),
-        ...(options.companies ? { companies: options.companies } : {}) });
+        ...(options.companies ? { companies: options.companies } : {}), ...(webLookup ? { webLookup } : {}) });
       yield* runTurn({ provider, tools, model, instructions, history, question: String(input.question ?? ""), signal, connectionId });
     } finally {
       if (active === mine) active = null;

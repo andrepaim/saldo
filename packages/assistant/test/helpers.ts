@@ -38,14 +38,14 @@ export const toolRequest = (...calls: Array<ReturnType<typeof callItem>>) => {
   return [...output.map((item, index) => itemDone(item, index)), completed(output)];
 };
 
-export interface Recorded { url: string; method: string; headers: Headers; body: string }
+export interface Recorded { url: string; method: string; headers: Headers; body: string; signal?: AbortSignal }
 
 /** A fetch that records each request and answers from `handler`; anything it does not answer is a test failure. */
 export function recordingFetch(handler: (request: Recorded, index: number) => Response | Promise<Response>) {
   const requests: Recorded[] = [];
   const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
     const body = init.body instanceof URLSearchParams ? init.body.toString() : typeof init.body === "string" ? init.body : "";
-    const request = { url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body };
+    const request: Recorded = { url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body, ...(init.signal ? { signal: init.signal } : {}) };
     requests.push(request);
     if (init.signal?.aborted) throw new DOMException("aborted", "AbortError");
     return handler(request, requests.length - 1);

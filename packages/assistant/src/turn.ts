@@ -151,6 +151,8 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
         // Only the ID: the page reads the draft from the ledger itself, so no ledger text and nothing the model wrote
         // reaches it this way.
         if (result.proposal) yield { type: "proposal", batchId: result.proposal };
+        // The pages a web lookup cites, as the bridge checked them: never anything the chat's model wrote.
+        if (result.sources?.length) yield { type: "sources", sources: result.sources.map(({ title, url }) => ({ title, url })) };
         const output = truncate(result.output, budget, OUTPUT_LIMIT);
         budget -= output.length;
         send(call.callId, output);

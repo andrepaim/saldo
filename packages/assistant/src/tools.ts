@@ -5,7 +5,8 @@
  * names, counterparties and descriptions as the ledger stores them, sanitizes the result as `saldo mcp` does (no raw
  * provider payload, no file-system path), and caps what goes back into the request. Read tools run in the host's read
  * context; only the drafting tool runs in the separate writable one the host gives for it. When the host gives it the
- * network, it also offers company_lookup (companies.ts), which reads in the read context.
+ * network, it also offers company_lookup (companies.ts), which reads in the read context; when it gives a sealed web
+ * search, company_web_lookup (web-lookup.ts), likewise.
  */
 import { z } from "zod";
 import type { SqliteDatabase } from "@saldo/core/database";
@@ -16,6 +17,7 @@ import { type FunctionCall, type FunctionToolSpec, TOOL_NAMESPACE } from "./chat
 import { COMPANY_LOOKUP_TOOL, type CompanyLookupOptions, companyLookupTool, lookupTransactionCompanies, MAX_LOOKUPS_PER_TURN } from "./companies.js";
 import { createOpenDrafts, type OpenDrafts } from "./drafts.js";
 import { MAX_PROPOSALS_PER_TURN, draftProposal, proposalTool } from "./proposals.js";
+import { COMPANY_WEB_LOOKUP_TOOL, lookupCompanyOnWeb, MAX_WEB_LOOKUPS_PER_TURN, type WebSearch, type WebSource, webLookupTool, webSource } from "./web-lookup.js";
 
 /** Characters of one serialised result; beyond it the text is cut with a marker the model can read. */
 export const MAX_TOOL_RESULT_CHARS = 24_000;
@@ -26,6 +28,9 @@ export interface ToolResult {
   /** The ID of the draft this call created: set by the bridge from what the ledger returned, never from the model's
    * arguments or output, and only for the drafting tool. */
   proposal?: string;
+  /** The web pages a company_web_lookup answer cites, for the person to see: set by the bridge from what the sealed
+   * lookup returned (its citations, never its text), https only, and only for that tool. */
+  sources?: WebSource[];
 }
 
 export interface ToolBridgeOptions {
@@ -42,6 +47,9 @@ export interface ToolBridgeOptions {
   /** Given, the bridge offers `company_lookup` (companies.ts), the one tool that makes network requests, so it is not
    * a registry capability. It reads in the read context; it saves answers only through `cache`. */
   companies?: CompanyLookupOptions;
+  /** Given, the bridge offers `company_web_lookup` (web-lookup.ts), which sends one merchant name from the ledger to
+   * this sealed search. Not a registry capability either. */
+  webLookup?: WebSearch;
 }
 
 export interface ToolBridge {
@@ -103,7 +111,7 @@ const issues = (error: z.ZodError) => error.issues.slice(0, 10).map((issue) => `
 /** One offered tool: its schema, the context it runs in and what it does. `proposal` marks the drafting tool. */
 interface OfferedTool {
   title: string; description: string; input: z.ZodObject; context: () => CapabilityContext; proposal: boolean;
-  run(args: unknown, context: CapabilityContext): Promise<{ value: unknown; proposal?: string }>;
+  run(args: unknown, context: CapabilityContext): Promise<{ value: unknown; proposal?: string; sources?: WebSource[] }>;
 }
 
 /** A bridge for one turn: it counts the proposals it drafted, so a host makes a new one for each question. */
@@ -117,7 +125,10 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
   const companies = options.companies;
   if (companies && !offered.has(COMPANY_LOOKUP_TOOL)) offered.set(COMPANY_LOOKUP_TOOL, { ...companyLookupTool, context, proposal: false,
     run: async (args, ledger) => ({ value: await lookupTransactionCompanies(ledger.db(), args as never, companies, ledger.signal) }) });
-  let lookups = 0;
+  const webLookup = options.webLookup;
+  if (webLookup && !offered.has(COMPANY_WEB_LOOKUP_TOOL)) offered.set(COMPANY_WEB_LOOKUP_TOOL, { ...webLookupTool, context, proposal: false,
+    run: (args, ledger) => lookupCompanyOnWeb(ledger.db(), args as never, webLookup, ledger.signal) });
+  let lookups = 0, webLookups = 0;
   // The IDs of the drafts this bridge made, as the ledger returned them, and the list they are cleaned up through.
   const drafts: string[] = [];
   const open = options.drafts ?? (options.proposals ? createOpenDrafts(() => options.proposals!().db()) : undefined);
@@ -155,14 +166,21 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
       if (name === COMPANY_LOOKUP_TOOL && ++lookups > MAX_LOOKUPS_PER_TURN) {
         return finish(failure("TOO_MANY_LOOKUPS", `Not looked up: one question may look up companies at most ${MAX_LOOKUPS_PER_TURN} times. Ask the person about the rest.`), false);
       }
+      if (name === COMPANY_WEB_LOOKUP_TOOL && ++webLookups > MAX_WEB_LOOKUPS_PER_TURN) {
+        return finish(failure("TOO_MANY_WEB_LOOKUPS", `Not looked up: one question may look on the web at most ${MAX_WEB_LOOKUPS_PER_TURN} times. Ask the person about the rest.`), false);
+      }
       // Opening the ledger or parsing may have taken long enough for the answer to be stopped.
       if (signal?.aborted) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
       try {
         // A draft is written before its call returns, so its ID is always waited for: the app must hear of every draft.
         const work = tool.run(parsed.data, ledger);
-        const { value, proposal } = tool.proposal ? await work : await untilAborted(work, signal);
+        const { value, proposal, sources } = tool.proposal ? await work : await untilAborted(work, signal);
         if (proposal) { drafts.push(proposal); open?.add(proposal, options.turn); }
-        return finish(value, true, proposal);
+        const result = finish(value, true, proposal);
+        // Checked again here, so whatever a tool returns, the page is only ever given https sources of bounded size.
+        const shown = name === COMPANY_WEB_LOOKUP_TOOL && result.ok && Array.isArray(sources)
+          ? sources.flatMap((source) => { const kept = typeof source?.url === "string" ? webSource(source.url, typeof source.title === "string" ? source.title : null) : null; return kept ? [kept] : []; }) : [];
+        return shown.length ? { ...result, sources: shown } : result;
       } catch (error) {
         if (error === STOPPED) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
         // A Saldo error is meant for the caller; anything else may carry internals, so it is not echoed.
