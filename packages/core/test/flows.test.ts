@@ -200,3 +200,25 @@ describe("flows leave forecasts and other currencies out of the totals", () => {
     assert.deepEqual(getFlowTransactions(db, { ...future, direction: "spending" }).rows.map((row) => row.id), ["future-posted"]);
   });
 });
+
+describe("flows read a transaction with no currency of its own in its account's currency", () => {
+  let db: Database.Database;
+  before(() => {
+    db = openDatabase(":memory:");
+    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-05T00:00:00Z')").run();
+    db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('usd', 'item', 'BANK', 'CHECKING_ACCOUNT', 'Checking', 0, 'USD', '{}', '2026-08-05T00:00:00Z')`).run();
+    const insert = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, status, raw_json, synced_at)
+      VALUES (?, 'usd', ?, 'Power Utility', -150, ?, 'Utilities', 'DEBIT', 'POSTED', '{}', '2026-08-05T00:00:00Z')`);
+    insert.run("missing", "2026-05-18", null);
+    insert.run("blank", "2026-07-04", "");
+  });
+  after(() => db.close());
+
+  it("labels the listed rows with the currency the totals counted them in", () => {
+    const spending = getFlows(db, { ...period, direction: "spending" });
+    assert.equal(spending.currency, "USD");
+    assert.equal(spending.total.count, 2);
+    const list = getFlowTransactions(db, { ...period, direction: "spending" });
+    assert.deepEqual(list.rows.map((row) => [row.id, (row as Record<string, unknown>).currency]), [["blank", "USD"], ["missing", "USD"]]);
+  });
+});

@@ -956,9 +956,12 @@ export function getFlowTransactions(db: SqliteDatabase, filters: FlowTransaction
   const matched = flowRows(db, filters.direction, from, to).filter((row) => row.currency === scope.currency && scope.matches(row)).sort(order);
   const limit = Math.min(Math.max(filters.limit ?? 50, 1), 500);
   const offset = Math.max(filters.offset ?? 0, 0);
-  const ids = matched.slice(offset, offset + limit).map((row) => row.id);
+  const page = matched.slice(offset, offset + limit);
+  const ids = page.map((row) => row.id);
   const params = Object.fromEntries(ids.map((id, index) => [`id${index}`, id]));
   const byId = new Map(ids.length ? (db.prepare(`SELECT ${ACTIVITY_COLUMNS} FROM classified_transactions ct WHERE ct.id IN (${ids.map((_, index) => `@id${index}`).join(", ")})`)
     .all(params) as Array<{ id: string }>).map((row) => [row.id, row]) : []);
-  return { total: matched.length, rows: ids.map((id) => byId.get(id)).filter((row) => row !== undefined) };
+  // Each row carries the currency the totals counted it in, its account's when it has none of its own, not the
+  // activity row's default.
+  return { total: matched.length, rows: page.flatMap((flow) => { const row = byId.get(flow.id); return row ? [{ ...row, currency: flow.currency }] : []; }) };
 }

@@ -66,7 +66,8 @@ Spending is what the overview counts as spending: expenses not excluded from
 spending; income is what it counts as income. Pending charges dated ahead are
 never included. Only amounts in the ledger's main currency (the one most
 accounts use) are added up; anything in another currency is named in a note
-under the total, unconverted. A merchant is the person or business a PIX or
+under the total, unconverted. A transaction that records no currency of its
+own is in its account's, in the totals, the list and its details alike. A merchant is the person or business a PIX or
 transfer names, and otherwise the description without its installment marker.
 
 The other pages have no sidebar button for now. They still open from their
