@@ -33,6 +33,7 @@ const STATUS: Record<ProposalStatus, string> = {
   undone: "Undone. These transactions are back as they were.",
   discarded: "Discarded. Nothing was changed.",
 };
+const CLOSING = "The answer stopped, so this proposal is being discarded. Nothing has changed.";
 const DONE: Record<Action, string> = { apply: "Proposal applied.", undo: "Proposal undone.", discard: "Proposal discarded." };
 
 const text = (value: unknown) => typeof value === "string" ? value : value == null ? "" : String(value);
@@ -41,7 +42,9 @@ const amountOf = ({ preview }: Item) => typeof preview.amount !== "number" ? ""
   : typeof preview.currency === "string" && preview.currency ? moneyLabel(preview.amount, preview.currency) : preview.amount.toFixed(2);
 const changesOf = (item: Item) => FIELDS.filter(({ key }) => item.preview.before?.[key] !== item.preview.after?.[key]);
 
-export function ProposalCard({ id, onState }: { id: string; onState: (id: string, state: ProposalState) => void }) {
+/** `closed`: the answer the proposal came with was stopped or failed. The server discards such an answer's drafts
+ * itself, and so does the card, best effort, so the card never offers Apply on a batch the server has let go. */
+export function ProposalCard({ id, onState, closed = false }: { id: string; onState: (id: string, state: ProposalState) => void; closed?: boolean }) {
   const [batch, setBatch] = useState<Batch | null>(null);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
@@ -52,12 +55,25 @@ export function ProposalCard({ id, onState }: { id: string; onState: (id: string
   const undoButton = useRef<HTMLButtonElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const moveFocus = useRef<Action | null>(null);
+  // Each request that reads the batch takes a number, and only the latest one's answer is shown: an earlier read
+  // must not put back a draft's buttons after a later one found it decided.
+  const reads = useRef(0);
+  const latest = (request: Promise<Batch>) => {
+    const mine = ++reads.current;
+    return request.then((next) => { if (mine === reads.current) setBatch(next); return next; });
+  };
+  const url = `/api/change-batches/${encodeURIComponent(id)}`;
 
   const load = () => {
     setLoadError("");
-    api<Batch>(`/api/change-batches/${encodeURIComponent(id)}`).then((next) => setBatch(next), (failure: Error) => setLoadError(failure.message));
+    latest(api<Batch>(url)).catch((failure: Error) => setLoadError(failure.message));
   };
   useEffect(load, [id]);
+  // A discard the server refuses (it discarded the draft first, or the person applied it) still ends with the card
+  // showing what the ledger holds.
+  useEffect(() => {
+    if (closed) latest(api<Batch>(`${url}/discard`, { method: "POST" })).catch(() => latest(api<Batch>(url))).catch(() => undefined);
+  }, [closed]);
   useEffect(() => { if (batch) onState(id, { title: batch.title, status: batch.status }); }, [batch]);
   // After a decision its button is gone: keep the keyboard where the next step is.
   useEffect(() => {
@@ -69,14 +85,14 @@ export function ProposalCard({ id, onState }: { id: string; onState: (id: string
   const act = async (action: Action) => {
     setBusy(action); setError(""); setAnnounced("");
     try {
-      const next = await api<Batch>(`/api/change-batches/${encodeURIComponent(id)}/${action}`, { method: "POST" });
-      setBatch(next); setAnnounced(DONE[action]); moveFocus.current = action;
+      await latest(api<Batch>(`${url}/${action}`, { method: "POST" }));
+      setAnnounced(DONE[action]); moveFocus.current = action;
       if (action !== "discard") ledgerChanged();
     } catch (failure) {
       // The server's own words: it says why, such as a transaction that changed after the proposal was made. The
       // proposal may have been decided elsewhere meanwhile, so the card shows what the ledger holds now.
       setError(failure instanceof Error ? failure.message : "The request failed.");
-      api<Batch>(`/api/change-batches/${encodeURIComponent(id)}`).then(setBatch, () => undefined);
+      latest(api<Batch>(url)).catch(() => undefined);
     } finally { setBusy(null); }
   };
 
@@ -86,16 +102,18 @@ export function ProposalCard({ id, onState }: { id: string; onState: (id: string
       : <p className="chat-thinking">Loading the proposal…</p>}
   </section>;
 
+  // A draft is decided here only while its answer is still going or has finished.
+  const open = batch.status === "draft" && !closed;
   // Which categories are new is the server's to say, never this page's: a draft, the ones applying would create; an
   // applied batch, the ones it created.
-  const created = batch.status === "draft" ? batch.pendingCategories : batch.status === "applied" ? batch.createdCategories : [];
+  const created = open ? batch.pendingCategories : batch.status === "applied" ? batch.createdCategories : [];
   const rows = expanded ? batch.items : batch.items.slice(0, FOLDED_ROWS);
   const count = batch.items.length;
   return <section className={`chat-proposal ${batch.status}`} aria-labelledby={heading}>
     <header className="chat-proposal-head">
       <p className="chat-proposal-kicker">Proposed corrections · {count} transaction{count === 1 ? "" : "s"}</p>
       <h3 id={heading} ref={title} tabIndex={-1}>{batch.title}</h3>
-      <p className="chat-proposal-status">{STATUS[batch.status]}</p>
+      <p className="chat-proposal-status">{closed && batch.status === "draft" ? CLOSING : STATUS[batch.status]}</p>
     </header>
     {created.length > 0 && <p className="chat-proposal-new">
       {batch.status === "draft" ? "New categories, created only if you apply: " : "Created the categories "}
@@ -119,7 +137,7 @@ export function ProposalCard({ id, onState }: { id: string; onState: (id: string
     </button>}
     {error && <div className="chat-error" role="alert"><p>{error}</p></div>}
     <div className="chat-proposal-actions">
-      {batch.status === "draft" && <>
+      {open && <>
         <button type="button" className="primary" onClick={() => act("apply")} disabled={busy !== null}>{busy === "apply" ? "Applying…" : "Apply"}</button>
         <button type="button" className="secondary" onClick={() => act("discard")} disabled={busy !== null}>{busy === "discard" ? "Discarding…" : "Discard"}</button>
       </>}

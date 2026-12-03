@@ -357,11 +357,13 @@ neither applied nor discarded is discarded when the chat is cleared; one you
 applied stays applied. So does
 **Disconnect ChatGPT**, or a sign-in that ends, even if you then sign in again
 with the same account: a conversation is never continued under another
-sign-in. Saldo keeps no chat history on disk. Quitting Saldo, or an answer
-stopped at the moment a proposal is being drafted, can leave an undecided
-proposal behind: it changes nothing, and `saldo batch list --status draft`
-lists it and `saldo batch discard <id>` drops it. Press **Stop** to end an answer early; it stays with what
-had arrived and a "Stopped." note.
+sign-in. Saldo keeps no chat history on disk. Press **Stop** to end an answer
+early; it stays with what had arrived and a "Stopped." note. An answer that is
+stopped, or that fails, discards the proposals it made that you had not
+applied, even one that had not reached the window yet; one you applied stays
+applied. Quitting Saldo can leave an undecided proposal behind: it changes
+nothing, and `saldo batch list --status draft` lists it and
+`saldo batch discard <id>` drops it.
 
 When an answer fails, Chat shows what went wrong in the words Saldo's chat
 engine chose for it, with the step that fits: **Try again** when ChatGPT could
@@ -671,7 +673,14 @@ decides the batch through the existing
 `apply`, `discard` and `undo` routes, which need the per-launch API token that
 only the window holds. Later turns resend text only, so the page ends each
 earlier answer with a line such as `[Proposal "<title>": applied by the user]`,
-and it discards the undecided drafts of a conversation it clears.
+and it discards the undecided drafts of a conversation it clears. The bridge
+remembers the drafts it made, and a turn that ends any way but `done` (the
+signal aborted, an error, or the host no longer reading because the stream
+closed) discards those still in `draft` before it reports the end, so a draft
+the page never heard of is not left behind; an applied or discarded batch is
+never touched (the status changes are conditional updates). The page treats
+the cards of a stopped or failed answer the same way: it discards them too and
+no longer offers Apply.
 
 ## The scripts
 

@@ -352,8 +352,9 @@ export function applyChangeBatch(db: SqliteDatabase, id: string) {
       applyReattachment(db, reattach, batch.id, appliedAt);
       requireSnapshot(db, item.transactionId, item.after);
     }
-    db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=? WHERE id=?")
-      .run(appliedAt, JSON.stringify(created), id);
+    // Still a draft as it is marked applied, or nothing is: another connection may have discarded it meanwhile.
+    if (db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=? WHERE id=? AND status='draft'")
+      .run(appliedAt, JSON.stringify(created), id).changes !== 1) throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${requireBatch(db, id).status}.`);
   })();
   return getChangeBatch(db, id)!;
 }
@@ -424,9 +425,11 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
 }
 
 export function discardChangeBatch(db: SqliteDatabase, id: string) {
-  const batch = requireBatch(db, id);
-  if (batch.status !== "draft") throw new SaldoError("CONFLICT", `Only draft batches can be discarded; this batch is ${batch.status}.`);
-  db.prepare("UPDATE change_batches SET status='discarded', discarded_at=? WHERE id=?").run(new Date().toISOString(), id);
+  requireBatch(db, id);
+  // In one statement, so a batch applied meanwhile on another connection is never marked discarded.
+  if (db.prepare("UPDATE change_batches SET status='discarded', discarded_at=? WHERE id=? AND status='draft'").run(new Date().toISOString(), id).changes !== 1) {
+    throw new SaldoError("CONFLICT", `Only draft batches can be discarded; this batch is ${requireBatch(db, id).status}.`);
+  }
   return getChangeBatch(db, id)!;
 }
 

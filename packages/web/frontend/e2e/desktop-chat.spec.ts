@@ -655,6 +655,39 @@ test.describe("desktop chat", () => {
       ]);
     });
 
+    test("Stop discards the stopped answer's undecided proposal and keeps one already applied", async ({ page }) => {
+      await acceptNotice(page);
+      const undecided = await draft(page.request, { title: "Invented: left undecided", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
+      const applied = await draft(page.request, { title: "Invented: applied first", changes: [{ transactionId: "bakery", excludeFromSpending: true }] });
+      const mock = await mockDesktopHost(page, { account: connectedAccount() });
+      const stream = await streamingTurns(page);
+      try {
+        await page.goto("/#chat");
+        await ask(page, "Categorize the corner market?");
+        await stream.opened();
+        stream.send({ type: "proposal", batchId: undecided });
+        stream.send({ type: "proposal", batchId: applied });
+        const first = page.getByRole("region", { name: "Invented: left undecided" }), second = page.getByRole("region", { name: "Invented: applied first" });
+        await expect(first.getByRole("button", { name: "Apply" })).toBeVisible();
+        await second.getByRole("button", { name: "Apply" }).click();
+        await expect(second).toContainText("Applied. You can undo it.");
+        await page.getByRole("button", { name: "Stop the answer" }).click();
+        await expect(page.getByText("Stopped.")).toBeVisible();
+        await expect(first).toContainText("Discarded. Nothing was changed.");
+        await expect(first.getByRole("button")).toHaveCount(0);
+        await expect(second).toContainText("Applied. You can undo it.");
+        expect([await statusOf(page.request, undecided), await statusOf(page.request, applied)]).toEqual(["discarded", "applied"]);
+        // The next question tells the model what became of each.
+        mock.on["POST /api/assistant/turns"] = () => ({ sse: sse([{ type: "text", delta: "Noted." }, { type: "done" }]) });
+        await page.unroute("**/api/assistant/turns");
+        await ask(page, "What now?");
+        await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
+        expect(lastHistory(mock)[1].text).toBe("[Proposal \"Invented: left undecided\": discarded because the answer did not finish]\n\n[Proposal \"Invented: applied first\": applied by the user]");
+        await second.getByRole("button", { name: "Undo" }).click();
+        await expect(second).toContainText("Undone.");
+      } finally { await stream.close(); }
+    });
+
     test("a long proposal folds its rows, and a new chat discards a proposal nobody decided on", async ({ page }) => {
       await acceptNotice(page);
       const ids = [seeded.uncategorized.id, "salary-1", "salary-2", "salary-3", "rent-1", "rent-2", "bakery", "transit"];
