@@ -171,6 +171,16 @@ describe("read tool context", () => {
     assert.equal(schema(), before, "no migration, no view re-created, no batch");
   });
 
+  it("refuses to draft on a ledger a newer build migrated, with views this build would leave alone", () => {
+    const file = ledger("newer.db", (db) => {
+      db.prepare("INSERT INTO schema_migrations (owner, version, name, applied_at) VALUES ('engine', 999, 'from_a_newer_build', '2026-08-20')").run();
+    });
+    assert.throws(() => openLedgerForWriting(file, { migrations: [engineMigrations] }),
+      (error: { code?: string } & Error) => error.code === "CONFLICT" && /nothing was written/.test(error.message));
+    // Reading it is not writing into it: the read tools still work.
+    openForReadTool(file, [engineMigrations]).close();
+  });
+
   it("refuses a ledger whose engine tables are behind, without migrating it", async () => {
     const file = path.join(scratch, "behind.db");
     openDatabase(file).close();

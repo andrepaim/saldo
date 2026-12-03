@@ -661,9 +661,11 @@ writable connection per call (`proposalToolContext` in
 `openLedgerForWriting`); the read tools keep their read-only one. Unlike the
 MCP server's write tools that open never migrates or re-creates the views,
 since that could change what the ledger shows without Apply (an older command
-line may have put its own views back while the app was open). A ledger whose
-migrations or views are not this build's is refused, so the draft fails with a
-`CONFLICT` tool error and nothing is written. The backend passes that context only when
+line may have put its own views back while the app was open). A ledger that
+is behind (a core or engine migration pending, or views recorded under another
+hash) or ahead (a core or engine migration recorded that this build does not
+ship) is refused, so the draft fails with a `CONFLICT` tool error and nothing
+is written. The backend passes that context only when
 `SALDO_READ_ONLY` is off, and without it the tool is not offered and the
 standing instructions say the assistant cannot change anything. The result
 goes back to the model sanitised and capped like any other, unredacted; the turn

@@ -4,7 +4,7 @@ import Database from "better-sqlite3";
 import { config } from "./config.js";
 import { SaldoError } from "./errors.js";
 import { ensurePrivateDirectory, ensurePrivateFile } from "./private-files.js";
-import { coreMigrations, migrateDatabase, pendingMigrations, recordedViewsHash, viewsHash, type MigrationSet } from "./migrations.js";
+import { coreMigrations, listMigrations, migrateDatabase, pendingMigrations, recordedVersions, recordedViewsHash, viewsHash, type MigrationSet } from "./migrations.js";
 
 export type SqliteDatabase = Database.Database;
 
@@ -78,10 +78,13 @@ export function openLedgerForReading(databasePath = config.databasePath, options
 }
 
 /** Open an existing ledger for writing rows only: never creating, migrating
- * or re-creating its views. A ledger whose schema or views are not the ones
- * this build expects is refused, so a write that must not change what the
- * ledger shows (a draft change batch, say) cannot do so by bringing the
- * schema up to date as a side effect. */
+ * or re-creating its views. A ledger whose schema or views are not exactly the
+ * ones this build expects is refused: one that is behind (a pending migration
+ * of core or of a further owner, or views recorded under another hash), and
+ * one that is ahead (a migration of those owners recorded that this build does
+ * not ship). So a write that must not change what the ledger shows (a draft
+ * change batch, say) cannot do so by bringing the schema up to date as a side
+ * effect, nor write into a schema it does not know. */
 export function openLedgerForWriting(databasePath = config.databasePath, options: OpenDatabaseOptions = {}): SqliteDatabase {
   if (databasePath === ":memory:" || !fs.existsSync(databasePath)) {
     throw Object.assign(new SaldoError("NOT_FOUND", "No Saldo database was found. Run saldo sync to import one, or saldo migrate to create an empty one."), { localPath: databasePath });
@@ -89,13 +92,24 @@ export function openLedgerForWriting(databasePath = config.databasePath, options
   const db = new Database(databasePath, { fileMustExist: true });
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
-  return checkedSchema(db, options, "The database schema is not the one this version of Saldo expects, so nothing was written. Restart Saldo or run saldo migrate, then retry.");
+  return checkedSchema(db, options, "The database schema is not the one this version of Saldo expects, so nothing was written. Restart Saldo or run saldo migrate, then retry.", true);
 }
 
-function checkedSchema(db: SqliteDatabase, options: OpenDatabaseOptions, message: string): SqliteDatabase {
+/** Migrations of core and of each further owner that the ledger records and this build does not ship. */
+function unknownMigrations(db: SqliteDatabase, owners: MigrationSet[] = []): Record<string, number[]> {
+  const unknown: Record<string, number[]> = {};
+  for (const set of [coreMigrations, ...owners.filter((owner) => owner.owner !== coreMigrations.owner)]) {
+    const shipped = new Set(listMigrations(set).map((migration) => migration.version));
+    const extra = [...recordedVersions(db, set.owner)].filter((version) => !shipped.has(version)).sort((a, b) => a - b);
+    if (extra.length) unknown[set.owner] = extra;
+  }
+  return unknown;
+}
+
+function checkedSchema(db: SqliteDatabase, options: OpenDatabaseOptions, message: string, exact = false): SqliteDatabase {
   try {
-    const lag = schemaLag(db, options.migrations);
-    if (Object.keys(lag.missingMigrations).length || !lag.viewsCurrent) throw new SaldoError("CONFLICT", message, 4, 409, lag);
+    const lag = { ...schemaLag(db, options.migrations), ...(exact ? { unknownMigrations: unknownMigrations(db, options.migrations) } : {}) };
+    if (Object.keys(lag.missingMigrations).length || !lag.viewsCurrent || Object.keys(lag.unknownMigrations ?? {}).length) throw new SaldoError("CONFLICT", message, 4, 409, lag);
   } catch (error) {
     db.close();
     throw error;
