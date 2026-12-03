@@ -308,26 +308,32 @@ describe("host routes: chat turns", () => {
     assert.equal(category(), "Uncategorized");
   });
 
-  it("hands the proposals the page shows to the assistant, as batch IDs only, and sweeps on request with the same rules", async () => {
+  it("hands the proposals the page shows and the turn's number to the assistant, and sweeps up to a turn on request with the same rules", async () => {
     const shown = ["0b7e1c2a-1111-4c3d-8e9f-000000000001", "0b7e1c2a-1111-4c3d-8e9f-000000000002"];
-    assert.equal((await turn({ history: [], question: "Invented?", openProposals: shown })).statusCode, 200);
-    assert.deepEqual(fakes.assistant.turns.at(-1)?.openProposals, shown);
+    assert.equal((await turn({ history: [], question: "Invented?", turn: 7, openProposals: shown })).statusCode, 200);
+    assert.deepEqual([fakes.assistant.turns.at(-1)?.turn, fakes.assistant.turns.at(-1)?.openProposals], [7, shown]);
     assert.equal((await turn({ history: [], question: "Invented?" })).statusCode, 200);
-    assert.equal(fakes.assistant.turns.at(-1)?.openProposals, undefined);
+    assert.deepEqual([fakes.assistant.turns.at(-1)?.turn, fakes.assistant.turns.at(-1)?.openProposals], [undefined, undefined]);
     const sweep = (payload: unknown, headers?: Record<string, string>) => request(app, "POST", "/api/assistant/proposals/sweep", payload as InjectOptions["payload"], headers);
-    const response = await sweep({ openProposals: shown });
+    const response = await sweep({ openProposals: shown, through: 7 });
     assert.deepEqual([response.statusCode, response.json()], [200, { ok: true }]);
-    assert.equal((await sweep({ openProposals: [] })).statusCode, 200);
-    assert.deepEqual(fakes.assistant.sweeps, [shown, []]);
+    assert.equal((await sweep({ openProposals: [], through: Number.MAX_SAFE_INTEGER })).statusCode, 200);
+    assert.deepEqual(fakes.assistant.sweeps, [{ openProposals: shown, through: 7 }, { openProposals: [], through: Number.MAX_SAFE_INTEGER }]);
     const turnsBefore = fakes.assistant.turns.length;
     for (const openProposals of ["0b7e1c2a", [7], [""], ["../batch"], ["x".repeat(65)], Array.from({ length: 101 }, (_, index) => `invented-${index}`), null]) {
-      assert.equal((await turn({ history: [], question: "Invented?", openProposals })).statusCode, 400, JSON.stringify(openProposals)?.slice(0, 30));
-      assert.equal((await sweep({ openProposals })).statusCode, 400, JSON.stringify(openProposals)?.slice(0, 30));
+      assert.equal((await turn({ history: [], question: "Invented?", turn: 8, openProposals })).statusCode, 400, JSON.stringify(openProposals)?.slice(0, 30));
+      assert.equal((await sweep({ openProposals, through: 8 })).statusCode, 400, JSON.stringify(openProposals)?.slice(0, 30));
+    }
+    // A turn number, and a sweep's `through`, is a positive safe integer and nothing else.
+    for (const number of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "8", null, [8]]) {
+      assert.equal((await turn({ history: [], question: "Invented?", turn: number, openProposals: [] })).statusCode, 400, String(number));
+      assert.equal((await sweep({ openProposals: [], through: number })).statusCode, 400, String(number));
     }
     assert.equal((await sweep({})).statusCode, 400);
-    assert.equal((await sweep({ openProposals: [], apply: true })).statusCode, 400);
+    assert.equal((await sweep({ openProposals: [] })).statusCode, 400);
+    assert.equal((await sweep({ openProposals: [], through: 8, apply: true })).statusCode, 400);
     // A state change like any other: refused without the page's marker.
-    assert.equal((await app.inject({ method: "POST", url: "/api/assistant/proposals/sweep", headers: { "x-saldo-token": INVENTED_TOKEN }, payload: { openProposals: [] } })).statusCode, 403);
+    assert.equal((await app.inject({ method: "POST", url: "/api/assistant/proposals/sweep", headers: { "x-saldo-token": INVENTED_TOKEN }, payload: { openProposals: [], through: 8 } })).statusCode, 403);
     assert.equal(fakes.assistant.turns.length, turnsBefore);
     assert.equal(fakes.assistant.sweeps.length, 2);
   });

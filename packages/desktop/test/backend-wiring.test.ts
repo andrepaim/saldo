@@ -204,8 +204,8 @@ describe("read tool context", () => {
     const on = chatLedger(file, opener, false);
     assert.throws(() => on.proposals!().db(), /nothing was written/);
     const drafts = createOpenDrafts(on.cleanup!);
-    drafts.add(ids.unseen);
-    drafts.sweep([]);
+    drafts.add(ids.unseen, 1);
+    drafts.sweep([], 1);
     assert.equal(status(ids.unseen), "discarded");
     assert.deepEqual(drafts.list(), []);
     // At the next start, the drafts the chat left behind go; nothing else does. Read-only mode writes nothing.

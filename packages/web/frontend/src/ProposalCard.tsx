@@ -33,7 +33,13 @@ const STATUS: Record<ProposalStatus, string> = {
   undone: "Undone. These transactions are back as they were.",
   discarded: "Discarded. Nothing was changed.",
 };
-const CLOSING = "The answer stopped, so this proposal is being discarded. Nothing has changed.";
+// Why a card the page closed is discarded: its answer stopped or failed, or too many proposals were waiting at once.
+type Closed = "stopped" | "crowded";
+const CLOSING: Record<Closed, string> = {
+  stopped: "The answer stopped, so this proposal is being discarded. Nothing has changed.",
+  crowded: "Too many proposals are waiting for a decision, so this older one is being discarded. Nothing has changed.",
+};
+const CROWDED = "Discarded, because too many proposals were waiting for a decision. Nothing was changed.";
 const DONE: Record<Action, string> = { apply: "Proposal applied.", undo: "Proposal undone.", discard: "Proposal discarded." };
 
 const text = (value: unknown) => typeof value === "string" ? value : value == null ? "" : String(value);
@@ -42,9 +48,11 @@ const amountOf = ({ preview }: Item) => typeof preview.amount !== "number" ? ""
   : typeof preview.currency === "string" && preview.currency ? moneyLabel(preview.amount, preview.currency) : preview.amount.toFixed(2);
 const changesOf = (item: Item) => FIELDS.filter(({ key }) => item.preview.before?.[key] !== item.preview.after?.[key]);
 
-/** `closed`: the answer the proposal came with was stopped or failed. The server discards such an answer's drafts
- * itself, and so does the card, best effort, so the card never offers Apply on a batch the server has let go. */
-export function ProposalCard({ id, onState, closed = false }: { id: string; onState: (id: string, state: ProposalState) => void; closed?: boolean }) {
+/** `closed`: the page no longer offers a decision on this proposal, because the answer it came with was stopped or
+ * failed ("stopped"; the server discards such an answer's drafts itself), or to keep the cards waiting for a decision
+ * within the number the server takes ("crowded"). The card discards it, best effort, so it never offers Apply on a batch
+ * the server has let go or the page no longer names. */
+export function ProposalCard({ id, onState, closed }: { id: string; onState: (id: string, state: ProposalState) => void; closed?: Closed }) {
   const [batch, setBatch] = useState<Batch | null>(null);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
@@ -113,7 +121,7 @@ export function ProposalCard({ id, onState, closed = false }: { id: string; onSt
     <header className="chat-proposal-head">
       <p className="chat-proposal-kicker">Proposed corrections · {count} transaction{count === 1 ? "" : "s"}</p>
       <h3 id={heading} ref={title} tabIndex={-1}>{batch.title}</h3>
-      <p className="chat-proposal-status">{closed && batch.status === "draft" ? CLOSING : STATUS[batch.status]}</p>
+      <p className="chat-proposal-status">{closed && batch.status === "draft" ? CLOSING[closed] : closed === "crowded" && batch.status === "discarded" ? CROWDED : STATUS[batch.status]}</p>
     </header>
     {created.length > 0 && <p className="chat-proposal-new">
       {batch.status === "draft" ? "New categories, created only if you apply: " : "Created the categories "}

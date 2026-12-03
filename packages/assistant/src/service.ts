@@ -61,7 +61,7 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
     void ended.then(done);
   });
 
-  async function* turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string; openProposals?: string[] }): AsyncGenerator<TurnEvent> {
+  async function* turn(input: { history: ChatMessage[]; question: string; signal: AbortSignal; connectionId?: string; turn?: number; openProposals?: string[] }): AsyncGenerator<TurnEvent> {
     // A turn just stopped may still be ending when the next question arrives (a question handed over from another
     // page is sent as soon as the page has stopped the answer before it, and the server may not even have seen that
     // request close yet). Waiting a moment for it means such a question is answered instead of refused as busy.
@@ -78,9 +78,9 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
     const controller = new AbortController(), signal = AbortSignal.any([input.signal, controller.signal]);
     const mine = active = { controller, ended: new Promise<void>((resolve) => { end = resolve; }) };
     try {
-      // The page names the undecided proposals it shows; any other open draft (one whose event never reached it, or
-      // from a conversation it has cleared) is discarded before this question is asked.
-      if (input.openProposals) drafts?.sweep(input.openProposals);
+      // The page names the undecided proposals it shows; any other open draft of an earlier turn (one whose event never
+      // reached it, or from a conversation it has cleared) is discarded before this question is asked.
+      if (input.openProposals && input.turn !== undefined) drafts?.start(input.turn, input.openProposals);
       let model: string, instructions: string, connectionId: string;
       const history = Array.isArray(input.history) ? input.history : [];
       try {
@@ -94,7 +94,7 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
         instructions = buildInstructions({ now: now(), currency: await ledgerCurrency(options.context), proposals: Boolean(options.proposals) });
       } catch (error) { yield errorEvent(error, signal); return; }
       // A bridge per turn, since it counts the proposals one question drafts.
-      const tools = createToolBridge(options.capabilities, options.context, proposals && drafts ? { proposals, drafts } : {});
+      const tools = createToolBridge(options.capabilities, options.context, proposals && drafts ? { proposals, drafts, ...(input.turn === undefined ? {} : { turn: input.turn }) } : {});
       yield* runTurn({ provider, tools, model, instructions, history, question: String(input.question ?? ""), signal, connectionId });
     } finally {
       if (active === mine) active = null;
@@ -111,6 +111,6 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
     turn,
     // Not waiting for a turn still active: only drafts already made can be swept, and a turn the page stopped
     // discards its own as it ends.
-    sweepProposals: async (openProposals) => { drafts?.sweep(openProposals); },
+    sweepProposals: async (openProposals, through) => { drafts?.sweep(openProposals, through); },
   };
 }

@@ -10,18 +10,24 @@ const HEARTBEAT_MS = 15_000;
 // The host's own opaque ID of a ChatGPT sign-in; far shorter than this in practice.
 const MAX_CONNECTION_ID = 200;
 // The undecided proposals the page shows, by batch ID: each one keeps its draft from the cleanup a turn or a sweep
-// makes, and that is all it can do. Bounded like any input; only the shape of an ID gets through.
+// makes, and that is all it can do. Bounded like any input; only the shape of an ID gets through. The page keeps the
+// undecided cards it shows within the same number (MAX_SHOWN_PROPOSALS in frontend/src/ChatPage.tsx, which is built on
+// its own and cannot import this): change both together.
 const MAX_OPEN_PROPOSALS = 100;
 const openProposals = z.array(z.string().regex(/^[A-Za-z0-9-]{1,64}$/)).max(MAX_OPEN_PROPOSALS);
+// The page numbers its turn requests, each higher than the last (see the assistant's OpenDrafts): a turn's drafts carry
+// its number, and a sweep names the last one the page had asked, so it never reaches a later question's drafts.
+const turnNumber = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const turnInput = z.object({
   question: z.string().trim().min(1).max(MAX_QUESTION),
   history: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(MAX_HISTORY_TEXT) })).default([]),
   // The account the conversation began under, so a turn is never answered under another. Only a first question may
   // leave it out; the assistant then pins the turn to the account signed in when it starts.
   connectionId: z.string().min(1).max(MAX_CONNECTION_ID).optional(),
+  turn: turnNumber.optional(),
   openProposals: openProposals.optional(),
 });
-const sweepInput = z.object({ openProposals }).strict();
+const sweepInput = z.object({ openProposals, through: turnNumber }).strict();
 const ENDED_EARLY: TurnEvent = { type: "error", code: "internal", message: "The answer stopped before it was finished. Try again." };
 const FAILED: TurnEvent = { type: "error", code: "internal", message: "Something went wrong while answering. Try again." };
 const frame = (event: TurnEvent) => `data: ${JSON.stringify(event)}\n\n`;
@@ -42,7 +48,7 @@ function parseTurn(body: unknown) {
  * the model's text must not reach the log. */
 export function registerTurnRoute(app: FastifyInstance, assistant: AssistantService) {
   app.post("/api/assistant/turns", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply) => {
-    const { question, history, connectionId, openProposals: shown } = parseTurn(request.body);
+    const { question, history, connectionId, turn, openProposals: shown } = parseTurn(request.body);
     const controller = new AbortController();
     reply.hijack();
     const res = reply.raw;
@@ -57,7 +63,7 @@ export function registerTurnRoute(app: FastifyInstance, assistant: AssistantServ
     const heartbeat = setInterval(() => write(": keep-alive\n\n"), HEARTBEAT_MS);
     try {
       let ended = false;
-      for await (const event of assistant.turn({ history, question, signal: controller.signal, ...(connectionId === undefined ? {} : { connectionId }), ...(shown ? { openProposals: shown } : {}) })) {
+      for await (const event of assistant.turn({ history, question, signal: controller.signal, ...(connectionId === undefined ? {} : { connectionId }), ...(turn === undefined ? {} : { turn }), ...(shown ? { openProposals: shown } : {}) })) {
         if (controller.signal.aborted) break;
         write(frame(event));
         if (event.type === "done" || event.type === "error") { ended = true; break; }
@@ -74,9 +80,10 @@ export function registerTurnRoute(app: FastifyInstance, assistant: AssistantServ
     }
   });
   // `POST /api/assistant/proposals/sweep`: the page stopped an answer or cleared the conversation, and names the
-  // undecided proposals it still shows; every other draft the chat made in this run is discarded.
+  // undecided proposals it still shows and the last turn it had asked; every other draft those turns made is discarded.
   app.post("/api/assistant/proposals/sweep", async (request) => {
-    await assistant.sweepProposals(sweepInput.parse(request.body).openProposals);
+    const { openProposals: shown, through } = sweepInput.parse(request.body);
+    await assistant.sweepProposals(shown, through);
     return { ok: true };
   });
 }
