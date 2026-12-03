@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { validationError } from "./errors.js";
 import { isOwnerNameSql } from "./local-rules.js";
@@ -836,14 +837,23 @@ type Tally = { amount: number; count: number };
 
 const collapseSpaces = (value: string) => value.trim().replace(/\s+/g, " ");
 const NO_DESCRIPTION = "No description";
-// A name as a drill-down key, and as the label shown with it: whole when it fits, else cut to fit and marked with an
-// ellipsis, never inside a character. Names that agree up to the cut are one key.
-function fitKey(name: string, max: number) {
+// The first `length` UTF-16 units of a name, never ending inside a character.
+const cutTo = (name: string, length: number) => {
+  const code = name.charCodeAt(length - 1);
+  return name.slice(0, code >= 0xd800 && code <= 0xdbff ? length - 1 : length);
+};
+// A name as the label shown for it: whole when it fits, else cut to fit and marked with an ellipsis.
+const fitLabel = (name: string, max: number) => name.length <= max ? name : `${cutTo(name, max - 1)}…`;
+// A name as a drill-down key that fits the route: whole when it fits, else its start, an ellipsis and a short hash of
+// the whole name (as `fold` normalizes it), so long names that share their start are still told apart.
+function boundedKey(name: string, max: number, fold = (value: string) => value) {
   if (name.length <= max) return name;
-  const cut = max - 1;
-  const code = name.charCodeAt(cut - 1);
-  return `${name.slice(0, code >= 0xd800 && code <= 0xdbff ? cut - 1 : cut)}…`;
+  const hash = createHash("sha256").update(fold(name)).digest("hex").slice(0, 8);
+  return `${cutTo(name, max - hash.length - 2)}… ${hash}`;
 }
+const foldMerchant = (name: string) => name.toLocaleLowerCase();
+const categoryKey = (category: string) => boundedKey(category, FLOW_CATEGORY_MAX);
+const merchantKey = (merchant: string) => boundedKey(merchant, FLOW_MERCHANT_MAX, foldMerchant);
 
 function flowRows(db: SqliteDatabase, direction: FlowDirection, from: string, to: string) {
   // The same rows and the same amounts as the overview's spending and income totals, never a forecast.
@@ -866,12 +876,12 @@ const flowSource = (row: FlowRow) => {
 };
 
 // Uncategorized by the one test a transaction search and the spending audit use too (uncategorizedSql).
-const flowCategory = (row: FlowRow) => row.uncategorized ? UNCATEGORIZED : fitKey(row.category as string, FLOW_CATEGORY_MAX);
+const flowCategory = (row: FlowRow) => row.uncategorized ? UNCATEGORIZED : row.category as string;
 
 // Who was paid, or who paid: the counterparty a PIX or transfer names (or Magie found), else the description without
 // its installment marker, so the instalments of one purchase and the payments to one person group together.
 // A row with neither has a fixed name, so it can still be opened.
-const flowMerchant = (row: FlowRow) => fitKey((row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description)) || NO_DESCRIPTION, FLOW_MERCHANT_MAX);
+const flowMerchant = (row: FlowRow) => (row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description)) || NO_DESCRIPTION;
 
 // What a request's filters select, and the ledger facts every flow read shares: the main currency (the one most
 // accounts use, so amounts are only ever added within one currency) and the card accounts that can be sources.
@@ -885,10 +895,10 @@ function flowScope(db: SqliteDatabase, filters: FlowFilters) {
   const label = (key: string) => key.startsWith("method:") ? FLOW_METHODS[key.slice(7) as keyof typeof FLOW_METHODS] : cards.get(key.slice(8));
   const sources = new Set(filters.source ?? []);
   for (const key of sources) if (!FLOW_SOURCE_PATTERN.test(key) || !label(key)) throw validationError("A source must be one of the credit cards or PIX, Boleto, Transfer or Other.");
-  const merchant = filters.merchant?.trim().toLocaleLowerCase();
+  const merchant = filters.merchant === undefined ? undefined : foldMerchant(filters.merchant.trim());
   const matches = (row: FlowRow, ignoreSources = false) => (ignoreSources || !sources.size || sources.has(flowSource(row)))
-    && (!filters.category || flowCategory(row) === filters.category)
-    && (!merchant || flowMerchant(row).toLocaleLowerCase() === merchant);
+    && (!filters.category || categoryKey(flowCategory(row)) === filters.category)
+    && (!merchant || foldMerchant(merchantKey(flowMerchant(row))) === merchant);
   return { currency, sources, label, matches };
 }
 
@@ -926,23 +936,25 @@ export function getFlows(db: SqliteDatabase, filters: FlowFilters) {
       : a.kind === "card" ? b.amount - a.amount || a.label.localeCompare(b.label) : methodOrder.indexOf(a.key) - methodOrder.indexOf(b.key));
 
   const by = filters.merchant ? null : filters.category ? "merchant" as const : "category" as const;
-  const groups = new Map<string, Tally & { label: string }>();
+  const groups = new Map<string, Tally & { key: string; label: string }>();
   const uncategorized = { amount: 0, count: 0 };
   for (const row of local) {
     const category = flowCategory(row);
     if (category === UNCATEGORIZED) { uncategorized.amount += row.amount; uncategorized.count += 1; }
     if (!by || (by === "category" && category === UNCATEGORIZED)) continue;
-    const label = by === "category" ? category : flowMerchant(row);
-    const key = by === "category" ? label : label.toLocaleLowerCase();
-    const group = groups.get(key) ?? { label, amount: 0, count: 0 };
+    // The first spelling met names a merchant; its others are the same merchant in another case.
+    const name = by === "category" ? category : flowMerchant(row);
+    const key = by === "category" ? categoryKey(name) : merchantKey(name);
+    const id = by === "category" ? key : foldMerchant(key);
+    const group = groups.get(id) ?? { key, label: fitLabel(name, by === "category" ? FLOW_CATEGORY_MAX : FLOW_MERCHANT_MAX), amount: 0, count: 0 };
     group.amount += row.amount;
     group.count += 1;
-    groups.set(key, group);
+    groups.set(id, group);
   }
   const share = (value: number) => amount > 0 ? Number(((value / amount) * 100).toFixed(1)) : 0;
   const breakdown = by ? {
     by,
-    rows: [...groups.values()].map((group) => ({ key: group.label, label: group.label, amount: money(group.amount), count: group.count, share: share(group.amount) }))
+    rows: [...groups.values()].map((group) => ({ key: group.key, label: group.label, amount: money(group.amount), count: group.count, share: share(group.amount) }))
       .sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label)),
   } : undefined;
 

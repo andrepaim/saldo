@@ -69,8 +69,10 @@ own is in its account's, in the totals, the list and its details alike. A
 merchant is the person or business a PIX or transfer names, and otherwise the
 description without its installment marker; a transaction with neither is
 under **No description**. A category or merchant name longer than a
-drill-down takes (80 and 200 characters) is cut and marked with an ellipsis,
-so that it can still be opened.
+drill-down takes (80 and 200 characters) is shown cut, marked with an
+ellipsis; its place in the address is the cut start and a short code made
+from the whole name, so it can still be opened, and two long names that start
+alike stay apart.
 
 The other pages have no sidebar button for now. They still open from their
 address: `#plan`, `#flexible`, `#cards`, `#activity` and `#review`.

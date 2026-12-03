@@ -222,3 +222,38 @@ describe("flows read a transaction with no currency of its own in its account's 
     assert.deepEqual(list.rows.map((row) => [row.id, (row as Record<string, unknown>).currency]), [["blank", "USD"], ["missing", "USD"]]);
   });
 });
+
+describe("flows keep apart long names that share their start", () => {
+  let db: Database.Database;
+  const stem = "Invented Market ".repeat(13);
+  const category = "Invented Category ".repeat(5);
+  before(() => {
+    const built = ledger();
+    db = built.db;
+    built.add({ id: "long-a", account: "bank", date: "2026-07-21", description: `${stem}North`, amount: -11, category: "Shopping", type: "DEBIT" });
+    built.add({ id: "long-a2", account: "bank", date: "2026-07-22", description: `${stem.toUpperCase()}NORTH`, amount: -12, category: "Shopping", type: "DEBIT" });
+    built.add({ id: "long-b", account: "bank", date: "2026-07-23", description: `${stem}South`, amount: -13, category: "Shopping", type: "DEBIT" });
+    built.add({ id: "cat-a", account: "bank", date: "2026-07-24", description: "Invented Stall", amount: -14, category: `${category}One`, type: "DEBIT" });
+    built.add({ id: "cat-b", account: "bank", date: "2026-07-25", description: "Invented Stall", amount: -15, category: `${category}Two`, type: "DEBIT" });
+  });
+  after(() => db.close());
+
+  it("gives each its own bounded key, a cut label, and a scope of its own", () => {
+    const merchants = getFlows(db, { ...period, direction: "spending", category: "Shopping" }).breakdown?.rows ?? [];
+    assert.equal(merchants.length, 2, "North in either case is one merchant, South another");
+    for (const row of merchants) {
+      assert.ok(row.key.length <= 200 && row.label.length <= 200 && row.label.endsWith("…"), row.key);
+      const list = getFlowTransactions(db, { ...period, direction: "spending", category: "Shopping", merchant: row.key });
+      assert.equal(list.total, row.count, row.key);
+    }
+    assert.deepEqual(merchants.map((row) => row.count).sort(), [1, 2]);
+    assert.equal(getFlowTransactions(db, { ...period, direction: "spending", category: "Shopping", merchant: merchants.find((row) => row.count === 1)?.key }).rows[0]?.id, "long-b");
+
+    const categories = (getFlows(db, { ...period, direction: "spending" }).breakdown?.rows ?? []).filter((row) => row.label.startsWith("Invented Category"));
+    assert.equal(categories.length, 2);
+    for (const row of categories) {
+      assert.ok(row.key.length <= 80 && row.label.length <= 80, row.key);
+      assert.deepEqual(getFlowTransactions(db, { ...period, direction: "spending", category: row.key }).rows.map((item) => item.id), [row.amount === 14 ? "cat-a" : "cat-b"]);
+    }
+  });
+});
