@@ -10,6 +10,7 @@ import type { TurnEvent } from "@saldo/assistant/types";
 import { openDatabase, openExistingLedger, openLedgerForWriting, openReadOnlyDatabase, type SqliteDatabase } from "@saldo/core/database";
 import { VIEWS_HASH_KEY } from "@saldo/core/migrations";
 import { applyChangeBatch, createChangeBatch, discardAdvisorDrafts, getChangeBatch } from "@saldo/core/changes";
+import { cnpjCheckDigits } from "@saldo/core/company-registry";
 import { createOpenDrafts } from "@saldo/assistant/drafts";
 import { coreCapabilities } from "@saldo/core/mcp/registry";
 import { openForReadTool } from "@saldo/core/mcp/server";
@@ -142,6 +143,44 @@ describe("read tool context", () => {
     assert.equal(writes[0].readonly, false);
     assert.equal(writes[0].open, false, "the bridge closed the writable connection");
     assert.equal(createToolBridge(capabilities, off.context, {}).resolve({ name: "propose_corrections", namespace: "saldo" }), null);
+  });
+
+  it("saves company lookups through a writable connection of their own, never on a ledger of another schema, and none in read-only mode", async () => {
+    const company = `112223330001${cnpjCheckDigits("112223330001")}`;
+    const file = ledger("companies.db", (db) => {
+      db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+      db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 100, 'BRL', '{}', '2026-08-20')").run();
+      db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, status, payment_data_json, raw_json, synced_at)
+        VALUES ('t-1', 'bank', '2026-08-09T12:00:00.000Z', 'Pix enviado Padaria Inventada', -12.5, 'BRL', 'DEBIT', 'POSTED', ?, '{}', '2026-08-20')`)
+        .run(JSON.stringify({ receiver: { name: "PADARIA INVENTADA LTDA", documentNumber: { type: "CNPJ", value: company } } }));
+    });
+    const sent: string[] = [];
+    const fetch = async (url: string) => { sent.push(url); return new Response(JSON.stringify({ cnpj: company, razao_social: "PADARIA INVENTADA LTDA", cnae_fiscal: 1091102, cnae_fiscal_descricao: "Padaria inventada" }), { status: 200 }); };
+    const rows = () => { const db = openReadOnlyDatabase(file); try { return db.prepare("SELECT cnpj FROM company_registry").all(); } finally { db.close(); } };
+    const writes: SqliteDatabase[] = [];
+    const opener = { ...recording().opener, openExistingLedger, openLedgerForWriting: (path: string, options: Parameters<typeof openLedgerForWriting>[1]) => { const db = openLedgerForWriting(path, options); writes.push(db); return db; } };
+    const lookup = (contexts: ReturnType<typeof chatLedger>) => createToolBridge(capabilities, contexts.context, { companies: { fetch, spacingMs: 0, ...(contexts.companyCache ? { cache: contexts.companyCache } : {}) } })
+      .run({ callId: "call-1", name: "company_lookup", namespace: "saldo", arguments: JSON.stringify({ transactionIds: ["t-1"] }) });
+
+    const off = chatLedger(file, opener, true);
+    assert.equal(off.companyCache, undefined, "read-only mode gives no cache connection");
+    assert.match((await lookup(off)).output, /PADARIA INVENTADA LTDA/);
+    assert.deepEqual([rows(), writes.length], [[], 0], "and nothing is written");
+
+    assert.match((await lookup(chatLedger(file, opener, false))).output, /PADARIA INVENTADA LTDA/);
+    assert.deepEqual(rows(), [{ cnpj: company }]);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].readonly, false);
+    assert.equal(writes[0].open, false, "the tool closed its cache connection");
+
+    // A ledger a newer build migrated: the cache is not written, and the answer still comes back.
+    const edit = openDatabase(file);
+    try { edit.exec("DELETE FROM company_registry; INSERT INTO schema_migrations (owner, version, name, applied_at) VALUES ('engine', 999, 'from_a_newer_build', '2026-08-20')"); } finally { edit.close(); }
+    const stale = chatLedger(file, opener, false);
+    assert.throws(() => stale.companyCache!(), /nothing was written/);
+    assert.match((await lookup(stale)).output, /PADARIA INVENTADA LTDA/);
+    assert.deepEqual(rows(), []);
+    assert.deepEqual(sent, Array(3).fill(`https://minhareceita.org/${company}`));
   });
 
   it("drafts on a ledger it never migrates: views another version put back stay as they are, and the draft is refused", async () => {

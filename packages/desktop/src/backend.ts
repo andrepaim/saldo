@@ -75,10 +75,11 @@ async function init(params: InitParams): Promise<{ port: number }> {
   runNow = () => sync.runNow();
   const capabilities = [...coreCapabilities, ...engineCapabilities.filter((capability) => !coreCapabilities.includes(capability))];
   // Chat may draft proposals for the person to apply, unless the ledger is in read-only mode (SALDO_READ_ONLY).
-  const assistant = createAssistantService({
-    secrets, capabilities, openExternal: remoteOpenExternal(call),
-    ...chatLedger(ledger, { openForReadTool, openLedgerForWriting, openExistingLedger, engineMigrations }, readOnlyFromEnvironment()),
-  });
+  const { companyCache, ...chat } = chatLedger(ledger, { openForReadTool, openLedgerForWriting, openExistingLedger, engineMigrations }, readOnlyFromEnvironment());
+  // company_lookup's requests go out from here, the backend's Node process, with Node's own fetch: no window, and so
+  // none of the renderer's request filters, sees them. Its cache is saved only outside read-only mode.
+  const companies = { fetch: (url: string, init: RequestInit) => fetch(url, init), version: params.version, ...(companyCache ? { cache: companyCache } : {}) };
+  const assistant = createAssistantService({ secrets, capabilities, openExternal: remoteOpenExternal(call), ...chat, companies });
   // The status from before this launch is the baseline, taken before anything can start a run: a failure left over
   // from last time is not a new one.
   previous = await sync.status().catch(() => null);
