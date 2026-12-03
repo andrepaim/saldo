@@ -270,6 +270,18 @@ make a preview stale. A draft made before fingerprints carried
 fresh draft. A batch applied by a classification review can be undone only
 through that review.
 
+A batch the desktop chat drafts may also carry rules to add
+([below](#local-rules-and-owner-names)); `batch create` and MCP's
+`batch_draft` do not take them. Such a batch may hold only rules, and
+`batch list` reports `ruleCount` beside `changeCount`. `batch show` lists the
+`rules`: for a draft, each with a `preview` of the transactions it matches now
+and how many would change; once applied, with the `ruleId` it added; once
+undone, with `undo` saying whether that rule was `removed`, or left because it
+was `changed` or `deleted` meanwhile. Apply adds the rules in the same
+transaction as the changes and refuses, with `CONFLICT`, a rule that a stored
+rule already decides for the same transactions; undo removes only the rules
+the batch added, and only while they are as it added them.
+
 Categories: `category create <name>` adds one; `category delete <name> --yes`
 refuses imported categories and categories still in use. To rename a category,
 move its transactions with a batch, then delete the old name.
@@ -301,7 +313,9 @@ classification applies after the credit-card-payment rule and before the PIX
 and category rules; its category applies before every other inferred category.
 Your corrections still win over both. The category must already exist. A rule
 takes effect on every matching transaction as soon as it is added; it is not a
-batch, and `rule delete` reverts it.
+batch, and `rule delete` reverts it. A rule an applied chat proposal added
+shows in `rule list` like any other; undoing that proposal removes it, and
+`rule delete` removes it too.
 
 ## Monthly plans
 

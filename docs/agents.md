@@ -11,7 +11,8 @@ model the read tools of this MCP server, never redacted (the chat sends names
 and descriptions as the ledger stores them, see
 [privacy-and-security.md](privacy-and-security.md#what-the-chat-sends)), none
 of its write tools, and one tool of its own, `propose_corrections`, that only
-drafts a batch of category corrections. The person applies or discards the
+drafts a batch of category corrections, and of rules for transactions that
+recur. The person applies or discards the
 draft in the app; the model cannot
 ([desktop.md](desktop.md#what-the-assistant-can-do)). `saldo mcp` does not
 serve that tool.
@@ -88,8 +89,8 @@ client's configuration:
 or, in Claude Code, `claude mcp add saldo -- saldo mcp`. Put
 `--database <path>` before `mcp` to serve another ledger.
 
-The core `saldo mcp` serves 21 tools. `saldo-engine mcp` and the full
-`saldo mcp` add two plan tools, for 23: 19 read-only and 4 that write.
+The core `saldo mcp` serves 22 tools. `saldo-engine mcp` and the full
+`saldo mcp` add two plan tools, for 24: 20 read-only and 4 that write.
 
 | Tool | Access | CLI equivalent |
 | --- | --- | --- |
@@ -108,6 +109,7 @@ The core `saldo mcp` serves 21 tools. `saldo-engine mcp` and the full
 | `portfolio` | read | `portfolio` |
 | `query_schema` | read | `query schema` |
 | `query_run` | read | `query run` |
+| `rule_list` | read | `rule list` |
 | `batch_list` | read | `batch list` |
 | `batch_show` | read | `batch show` |
 | `plan_summary` (engine) | read | `plan summary` |
@@ -122,8 +124,9 @@ Read tools are annotated `readOnlyHint: true`; write tools
 reaches the network.
 
 What the MCP server does not expose: sync, doctor, transaction edit and reset,
-categories, rules, owner aliases, enrichment, plan editing and the
-classification review queue. Corrections go through `batch_draft`, a preview,
+categories, adding or deleting rules (`rule_list` only reads them, with how
+many transactions each matches now), owner aliases, enrichment, plan editing
+and the classification review queue. Corrections go through `batch_draft`, a preview,
 and `batch_apply`. The plan tools read only a month that already exists; for a
 month never opened, they return `NOT_FOUND` and ask you to run
 `saldo plan show --month <month>` once.
@@ -152,7 +155,7 @@ Start the server in read-only mode to give a client read access only:
 or set `"env": { "SALDO_READ_ONLY": "1" }` in the same entry, or, in Claude
 Code, `claude mcp add saldo -- saldo --read-only mcp`. The server then does
 not register `batch_draft`, `batch_apply`, `batch_undo` or `batch_discard`,
-so `tools/list` shows only the read tools (17 from the core `saldo mcp`, 19
+so `tools/list` shows only the read tools (18 from the core `saldo mcp`, 20
 from `saldo-engine mcp` and the full `saldo mcp`), and a call to a write tool
 fails as an unknown tool. The server's instructions tell the client it is
 read-only, and the `status` tool reports

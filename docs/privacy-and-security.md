@@ -277,6 +277,16 @@ changes nothing:
   changes and 10 new categories, and three drafts a question. Categories it
   declares are created only when it is applied, and only ones its changes use;
   the card lists the ones applying would create as the ledger finds them.
+- A draft may also carry up to 20 rules, each giving every transaction with
+  one exact description a category or classification, future ones included.
+  Rules too are added only when the person presses Apply, and Undo removes
+  them. A rule must use a description that a transaction in the ledger already
+  has, so a description an attacker merely wrote into a tool argument cannot
+  become one, and the model cannot change or delete a stored rule. The card
+  lists each rule with how many transactions it matches now and how many will
+  change, as the ledger computes it. A bank description an attacker controls
+  can still be the one a proposed rule names, so the person should read the
+  rule as carefully as the changes.
 - No tool applies, undoes or discards a batch. Those are the dashboard's
   routes, which need the per-launch API token that only the app's window holds.
   The person decides on a card that shows what the ledger holds for the draft,
@@ -289,8 +299,8 @@ changes nothing:
   it.
 - With `SALDO_READ_ONLY` set, the app offers no drafting tool at all.
 
-A steered model can therefore propose a wrong category, or a misleading title,
-for the person to reject; it cannot apply one.
+A steered model can therefore propose a wrong category, a wrong rule, or a
+misleading title, for the person to reject; it cannot apply one.
 
 Conversations are not saved by Saldo: they are kept in memory while the app
 runs, survive a visit to another page and are cleared by **New chat**, by

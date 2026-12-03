@@ -276,7 +276,8 @@ Each question sends OpenAI, from your computer:
 - **What the tools return** when the assistant asks for figures: the same data
   the read tools of [Saldo's MCP server](agents.md#mcp-server) return, for
   the period it asked about, and, for a proposal, the draft's transactions
-  with their categories before and after. Each result is cut at 24,000
+  with their categories before and after, and its rules with how many
+  transactions each matches. Each result is cut at 24,000
   characters, and one question gets at most 96,000 characters of results in
   all; after that the assistant is told to answer with what it has.
 
@@ -322,18 +323,38 @@ income, transfer and so on) and whether it counts as spending, and can add new
 categories; nothing else, and never a note. It holds at most 100 transactions and 10 new categories, and one
 question drafts at most three proposals.
 
+A proposal can also remember something for next time. When you tell the
+assistant what a payee or merchant is ("that PIX is my cleaner"), or confirm a
+category for something that recurs, it adds a rule to the proposal besides
+the corrections: every transaction with exactly that description gets the
+category (or the type), the ones already in your ledger and the ones that
+arrive later, unless you set that transaction's category yourself. It can
+narrow a rule to money going out or coming in, one payment rail such as PIX,
+or one kind of account. A rule only uses a description your ledger already
+has, at most 20 rules go in a proposal, and the assistant cannot change or
+delete a rule Saldo already has: a proposal that repeats or contradicts one is
+refused. Ask it "what do you remember?" and it lists the rules Saldo has.
+
 The proposal appears in the answer as a card. Apart from its title, which the
 assistant wrote, everything on the card comes from your ledger on this
 computer, unmasked, and not from the assistant's words: each transaction's
 date, description and amount (in the transaction's own currency), every change
 from before to after, and the new categories applying would create. Nothing has changed yet.
+Rules are listed under **Remember for next time**, each in plain words, such
+as **Always** "Pix enviado Example Person" → Health, with how many
+transactions it matches now and how many of those will change (one whose
+category you set yourself, or that the proposal itself changes, keeps that
+category), and the latest of them, folded.
 
-- **Apply** makes the changes. If a transaction changed after the proposal was
-  made, Saldo refuses and says which, and nothing is applied.
+- **Apply** makes the changes and adds the rules. If a transaction changed
+  after the proposal was made, or Saldo got a rule for the same description
+  meanwhile, Saldo refuses and says why, and nothing is applied.
 - **Discard** drops the proposal; nothing changes.
-- **Undo**, after Apply, puts the transactions back as they were and removes
-  the new categories nothing else uses. If one of them was changed again since,
-  Saldo refuses and says which.
+- **Undo**, after Apply, puts the transactions back as they were, removes the
+  rules it added and the new categories nothing else uses. If one of the
+  transactions was changed again since, Saldo refuses and says which. A rule
+  that was changed since (from the command line) is left as it is, and the
+  card says so.
 
 Other pages show the change as soon as you apply or undo it. Your next
 question tells the assistant what you decided. When Saldo is started in read-only mode (`SALDO_READ_ONLY=1`) the
@@ -654,10 +675,21 @@ of forwarding the token.
 all it writes is a draft change batch (`createChangeBatch` in
 `packages/core/src/changes.ts`, source `advisor`). Its schema is strict: per
 change a `transactionId` and at least one of `category`, `classification` and
-`excludeFromSpending`, none of them null, plus `title` and `createCategories`;
-no `note`, no batch ID, no other key. A new category is declared once and only
-for a change that uses it. At most 100 changes and 10 new categories per draft, and a bridge drafts at most three, which is why the service builds
-a new bridge for each turn. It is not a registry capability, so `saldo mcp`
+`excludeFromSpending`, none of them null; per rule a `description` (at most
+200 characters) and at least one of `category` and `classification`, with an
+optional `accountType`, `direction` (`debit` or `credit`) and `rail`; plus
+`title` and `createCategories`; no `note`, no batch ID, no other key. A
+proposal has at least one change or rule. A new category is declared once and
+only for a change or rule that uses it. At most 100 changes, 20 rules and 10 new categories per draft, and a bridge drafts at most three, which is why the service builds
+a new bridge for each turn. A rule is a local rule (see
+[cli.md](cli.md#local-rules-and-owner-names)) that the batch adds on Apply:
+the draft stores it in `change_batches.rules_json` and `local_rules` is not
+touched. The tool drafts with `rulesMustMatch`, so a rule whose description
+and scope match no transaction now is refused, and core refuses one that a
+stored rule already decides for the same transactions (same description key
+and compatible scope, setting the same field), naming that rule; Apply checks
+that again. The read capability `rule_list` lets the model see the stored
+rules first. It is not a registry capability, so `saldo mcp`
 never lists it. The draft runs in the host's `proposals` context, a fresh
 writable connection per call (`proposalToolContext` in
 `packages/desktop/src/read-context.ts`, opened with core's
@@ -676,11 +708,20 @@ then emits `{ type: "proposal", batchId }`, with the ID the ledger returned,
 never one from the model. The Chat page (`ProposalCard.tsx`) reads the batch
 through `GET /api/change-batches/:id`, whose `pendingCategories` lists the
 categories applying would create now, found by core with the same lookup Apply
-uses (SQLite's `NOCASE`), so the page never decides itself which are new; it
+uses (SQLite's `NOCASE`), so the page never decides itself which are new. For
+a draft each of its `rules` carries a `preview` that core computes on every
+read with the view's own predicate and precedence: the transactions the rule
+matches now, how many would change, how many keep their own override or the
+draft's own change, a sample of the latest, and whether Apply would refuse the
+rule (`conflict`). Once applied, each rule records the `ruleId` it added; once
+undone, `undo` says whether it was `removed`, or left because it had
+`changed` or been `deleted`. The page
 decides the batch through the existing
 `apply`, `discard` and `undo` routes, which need the per-launch API token that
 only the window holds. Later turns resend text only, so the page ends each
-earlier answer with a line such as `[Proposal "<title>": applied by the user]`,
+earlier answer with a line such as `[Proposal "<title>": applied by the user]`
+(followed, for a proposal with rules, by the rules it added, would add, or
+that undo removed or left),
 and it discards the undecided drafts of a conversation it clears. The bridge
 remembers the drafts it made, and a turn that ends any way but `done` (the
 signal aborted, an error, or the host no longer reading because the stream
@@ -926,8 +967,9 @@ scripted server and needs no ChatGPT account.
 - Installers for macOS and Linux. The shell runs on Linux for development and
   the smoke test only.
 - Connecting banks inside the app. Item IDs are copied by hand from Pluggy.
-- Write actions from chat beyond proposing category corrections, and saved
-  chat history.
+- Write actions from chat beyond proposing category corrections and rules,
+  and saved chat history. Rules are listed with `saldo rule list` and deleted
+  with `saldo rule delete`; the app has no page for them yet.
 - A full sync, `doctor` and the drift check in the app: it runs incremental
   syncs only, so changes a bank makes to older transactions never arrive. Run
   the command-line tool against the same `~/.saldo` for that, `saldo sync
