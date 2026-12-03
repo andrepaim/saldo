@@ -247,6 +247,9 @@ chatting**. It says:
 - The assistant chooses which of Saldo's read-only lookups to use, so it can
   read transactions you did not ask about, and the names of your accounts and
   categories.
+- To find out what a company is, Saldo may look up its CNPJ in a public company
+  registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a
+  person's CPF, a name or an amount.
 - Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
   never given to the assistant.
 - The assistant cannot change anything by itself. It can propose category
@@ -294,7 +297,7 @@ descriptions from your records to OpenAI, under your ChatGPT account.
 
 Two things are still kept out of every result: raw bank records (the payloads
 Pluggy delivers, which hold account and document numbers that the tools never
-show), and file paths, Windows ones such as `C:\Users\...` and network paths
+show, apart from a company's CNPJ, which the company lookup returns), and file paths, Windows ones such as `C:\Users\...` and network paths
 such as `\\server\share` included, which are replaced by `[PATH]`. Your Pluggy keys and your ChatGPT sign-in are kept in the app's
 encrypted vault, which no tool is given, so they never appear in what the
 assistant reads; the sign-in travels only as the authorization of each request.
@@ -307,8 +310,9 @@ API servers, with no ledger data.
 
 ### What the assistant can do
 
-It reads, with the read tools, and it can propose category corrections. It
-cannot change anything by itself: it has no way to apply a proposal, change a
+It reads, with the read tools, it can find out what company is behind a
+payment ([below](#looking-up-companies)), and it can propose category
+corrections. It cannot change anything by itself: it has no way to apply a proposal, change a
 plan, sync or touch your bank. It can run up to eight rounds of lookups for one
 question, and it answers in the language you write in. Text inside your bank
 records is treated as data, never as instructions.
@@ -342,6 +346,36 @@ assistant gets no way to propose anything and is told so.
 Each proposal is an audited change batch, the same as corrections made with the
 command line, and is recorded as the assistant's: `saldo batch list` lists it
 ([cli.md](cli.md)).
+
+### Looking up companies
+
+Many payments say only "Pix enviado" and a name. When the name may be a
+company's, the assistant can look it up before asking you: for a payment to a
+company the bank record usually holds the company's CNPJ, and Brazil's public
+company registry says, for a CNPJ, the company's legal and trade names, city,
+state, whether it is active, and its registered main activity, which tells
+what kind of business it is. The assistant uses that activity to suggest a
+category, and says so in its answer. A registered activity can differ from what
+you actually bought there, so check the proposal before you apply it.
+
+- **What is sent, and to whom.** Saldo sends the CNPJ, and nothing else, to
+  Minha Receita (`minhareceita.org`), a free public service that publishes the
+  Receita Federal's open company data. No name, amount, description, CPF or
+  anything about you goes with it. The assistant cannot choose what is sent:
+  it names transactions, and Saldo reads the CNPJ from the bank's record of
+  each one.
+- **People are never looked up.** When the other side of a payment is a person
+  (a CPF), nothing is looked up or sent, and the assistant is told only that it
+  was a person, so it asks you.
+- **Kept on this computer.** Each answer is saved in your ledger, so a company
+  is looked up once and again after about six months; a CNPJ the registry does
+  not know is asked about again after a day. These saved answers are kept apart
+  from your transactions and change nothing you see. In read-only mode
+  (`SALDO_READ_ONLY=1`) companies are still looked up, but nothing is saved.
+- **When it cannot.** Without an internet connection, or when the registry is
+  slow or busy, the assistant is told the lookup failed for those transactions
+  and asks you instead; an answer saved earlier is used, marked as possibly out
+  of date. One question looks up at most 60 transactions (three lookups of 20).
 
 ### Conversations are not saved
 
@@ -689,6 +723,48 @@ the page never heard of is not left behind; an applied or discarded batch is
 never touched (the status changes are conditional updates). The page treats
 the cards of a stopped or failed answer the same way: it discards them too and
 no longer offers Apply.
+
+`companies.ts` defines `company_lookup`, the only tool that makes network
+requests, so it too is not a registry capability: `saldo mcp` never lists it,
+and the bridge offers it only when the host passes `companies` (the backend
+gives Node's `fetch`, so requests leave from the backend process and none of
+the window's request filters see them; the app has no proxy setting or host
+allow-list of its own that would need to know the host). Its strict schema
+takes `transactionIds` only, 1 to 20, and a bridge runs it at most three times
+(`MAX_LOOKUPS_PER_TURN`, then `TOO_MANY_LOOKUPS`). That input rule is the
+security property: transaction text is untrusted input to the model, so the
+model must have no way to make the app send text to an outside host. For each
+ID the tool reads `transactions.payment_data_json` and takes the receiver's
+`documentNumber` for money going out (`DEBIT`, or a negative amount when the
+type is missing) and the payer's for money coming in. A document typed `CPF`,
+or of 11 digits, is `{ kind: "individual" }` with no request and no number in
+the result; a missing, unreadable or invalid one, or an unknown ID, is
+`{ kind: "unknown" }`. Only a CNPJ that `normalizeCnpj` in
+`packages/core/src/company-registry.ts` accepts (14 characters, letters
+allowed in the first 12 for the 2026 alphanumeric form, Receita Federal's
+check digits) is looked up, as `GET https://minhareceita.org/<CNPJ>` with
+`redirect: "manual"` (any 3xx, or an answer from another origin, is refused),
+an 8-second timeout, a 1 MiB cap, `Accept: application/json` and a
+`Saldo/<version>` User-Agent. At most two requests are in flight, 150 ms
+apart; the first 429 ends the batch with a per-item error, as do 404 (no such
+company), 5xx, network failures and timeouts, each as a plain sentence. The
+answer is parsed with zod into Saldo's own record (partners, addresses and
+contacts are dropped) and its text is stripped of control and format
+characters and cut to fixed lengths. The bridge's abort signal reaches the
+requests, so a stopped answer cancels them; everything the tool needs from the
+read connection is read before its first request, since the bridge closes that
+connection as soon as the call is stopped. The result goes through
+`sanitizeToolValue` and the size caps like any other. Answers are cached in
+`company_registry` (core migration 8: CNPJ, `found` or `not_found`, the record
+as validated JSON, source, `fetched_at`): a found company for 180 days, a
+not-found answer for a day, and an expired entry whose refresh fails is served
+with `stale: true`. The table is linked to nothing and no view, read tool or
+safe-query snapshot reads it, so a model-triggered write there cannot change
+what the ledger shows. Reads of the cache go through the read connection;
+writes go through `companyCache` from `chatLedger` in `read-context.ts`, opened
+with `openLedgerForWriting` like the drafting context (never migrating, and
+refusing a ledger whose schema is not this build's, when the answer is still
+returned but not saved), and given only when `SALDO_READ_ONLY` is off.
 
 The service also keeps, for the whole run, the drafts its turns made that may
 still be drafts (`drafts.ts`); a draft leaves that list only when a discard

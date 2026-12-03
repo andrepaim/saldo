@@ -22,10 +22,23 @@ allow. Redaction rules are in
 - **Your agent's model.** Whatever a `saldo` command or MCP tool returns goes
   to the agent you connected, and from there to its model provider.
 - **OpenAI, only if you use the desktop app's chat.** Your questions, exactly
-  as typed, and the results of read tools and of the tool that drafts
-  proposals go to OpenAI under your own ChatGPT account. The chat anonymizes
+  as typed, and the results of read tools, of the tool that drafts proposals
+  and of the company lookup go to OpenAI under your own ChatGPT account. The chat anonymizes
   nothing: names of people and companies, descriptions and amounts are sent
   as the ledger stores them ([below](#what-the-chat-sends)).
+- **Minha Receita, only when the desktop app's chat looks up a company.**
+  When the assistant asks what company is behind a transaction (the
+  `company_lookup` tool), the app sends one `GET https://minhareceita.org/<CNPJ>`
+  per company, from its backend process, with a generic `Saldo/<version>`
+  User-Agent. The CNPJ is read from the transaction's stored payment data, never
+  taken from the model, and it is the only thing sent: never a CPF, a name, an
+  amount, a description or anything the model wrote. A private person's CPF is
+  never looked up. Minha Receita publishes the Receita Federal's open company
+  data and says it logs neither the caller's address nor the CNPJ asked for;
+  beyond that its own terms apply. Each answer is kept on this computer in the
+  ledger's `company_registry` table, so a company is asked about once (again
+  after 180 days, or after a day for a CNPJ it does not know), and in read-only
+  mode nothing is kept ([below](#what-the-chat-sends)).
 
 Nothing else is uploaded. The dashboard and its API listen on `127.0.0.1` by
 default.
@@ -251,7 +264,8 @@ arguments, so it can read transactions you did not ask about.
 
 What is still removed from every tool result: raw provider payloads (the
 records Pluggy delivers, with the account and document numbers that no tool
-shows), and file paths, POSIX ones as well as Windows drive and network (UNC)
+shows, apart from a company's CNPJ, which `company_lookup` returns with what
+the registry says about it), and file paths, POSIX ones as well as Windows drive and network (UNC)
 paths, which become `[PATH]`. Credentials cannot appear in a result at all:
 the Pluggy keys and the ChatGPT tokens are kept in the encrypted vault, which
 no tool is given, and the ledger the tools read holds none. Each
@@ -264,12 +278,12 @@ request to OpenAI carries a token or leads to one, so none follows a redirect:
 one that points elsewhere fails instead of forwarding the token, the question
 or the tool results.
 
-The assistant is offered the read tools and one tool that drafts a proposal of
-category corrections: none of the MCP server's write tools, no sync, no network
-tool. Text in transaction descriptions can still try to steer the model, and
-the standing instructions tell it to treat that text as data. What it can do as
-a result is read the same ledger, answer, and draft a proposal, which
-changes nothing:
+The assistant is offered the read tools, one tool that drafts a proposal of
+category corrections, and `company_lookup`: none of the MCP server's write
+tools, no sync. Text in transaction descriptions can still try to steer the
+model, and the standing instructions tell it to treat that text as data. What
+it can do as a result is read the same ledger, answer, look up companies the
+ledger already names, and draft a proposal, which changes nothing:
 
 - A draft is a change batch, and its schema allows only a category, a
   classification and whether a transaction counts as spending, plus new
@@ -288,6 +302,22 @@ changes nothing:
   drafted. The turn tells the page only the draft's ID, as the ledger returned
   it.
 - With `SALDO_READ_ONLY` set, the app offers no drafting tool at all.
+- `company_lookup` takes transaction IDs only (1 to 20 a call, three calls a
+  question). For each it reads the counterparty's document from the stored
+  payment data, the receiver of money going out and the payer of money coming
+  in, and only a CNPJ with valid check digits is sent, to the one fixed host
+  above. So no tool argument can make the app send text of the model's choosing
+  anywhere: a CNPJ in a description, a name or the model's own words is never
+  sent. A document the bank marks as a CPF, or one of 11 digits, is answered
+  `individual` with no request and the number is not returned. The registry's
+  answer is read strictly: partners, addresses and contacts are dropped, and
+  what is kept (names, main and up to five secondary activities, city, state,
+  status) is cleaned of control characters and cut to a fixed length. Requests
+  use HTTPS, follow no redirect, time out after 8 seconds and accept at most
+  1 MiB. The cache it writes, `company_registry`, is a table of its own that no
+  view or read tool reads, so it cannot change what the ledger shows; it is
+  written through its own connection, which never migrates, and not at all in
+  read-only mode.
 
 A steered model can therefore propose a wrong category, or a misleading title,
 for the person to reject; it cannot apply one.
@@ -319,6 +349,10 @@ short:
 > The assistant chooses which of Saldo's read-only lookups to use, so it can
 > read transactions you did not ask about, and the names of your accounts and
 > categories.
+>
+> To find out what a company is, Saldo may look up its CNPJ in a public company
+> registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a
+> person's CPF, a name or an amount.
 >
 > Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
 > never given to the assistant.
