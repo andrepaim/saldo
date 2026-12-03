@@ -327,8 +327,8 @@ question drafts at most three proposals.
 The proposal appears in the answer as a card. Apart from its title, which the
 assistant wrote, everything on the card comes from your ledger on this
 computer, unmasked, and not from the assistant's words: each transaction's
-date, description and amount, every change from before to after, and the new
-categories applying would create. Nothing has changed yet.
+date, description and amount (in the transaction's own currency), every change
+from before to after, and the new categories applying would create. Nothing has changed yet.
 
 - **Apply** makes the changes. If a transaction changed after the proposal was
   made, Saldo refuses and says which, and nothing is applied.

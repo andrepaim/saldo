@@ -49,7 +49,7 @@ function summary(batch: ChangeBatch) {
     proposal: { id: batch.id, title: batch.title, status: batch.status, changes: batch.items.length, createCategories: batch.pendingCategories },
     note: "This is a draft. Nothing has changed: the person sees the proposal in Saldo and decides whether to apply it.",
     items: batch.items.map((item) => ({ transactionId: item.transactionId, date: item.preview.date, description: item.preview.description, amount: item.preview.amount,
-      before: decision(item.preview.before), after: decision(item.preview.after) })),
+      currency: item.preview.currency, before: decision(item.preview.before), after: decision(item.preview.after) })),
   };
 }
 

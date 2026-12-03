@@ -68,10 +68,13 @@ function currentSnapshot(db: SqliteDatabase, transactionId: string): OverrideSna
 function transactionPreview(db: SqliteDatabase, transactionId: string) {
   const columns = db.prepare("PRAGMA table_info(classified_transactions)").all() as Array<{ name: string }>;
   const modern = columns.some((column) => column.name === "inferred_category");
+  // The amount's currency is the transaction's own, else its account's, as analytics derives it for the flows.
   const preview = db.prepare(`
     SELECT id, substr(transaction_date, 1, 10) AS date,
       effective_description AS description,
-      ROUND(ABS(amount), 2) AS amount, account_name AS account,
+      ROUND(ABS(amount), 2) AS amount,
+      COALESCE(NULLIF(currency_code, ''), (SELECT a.currency_code FROM accounts a WHERE a.id = classified_transactions.account_id), 'BRL') AS currency,
+      account_name AS account,
       category_name AS importedCategory, inferred_classification AS inferredClassification, ${modern ? "inferred_category" : "NULL"} AS inferredCategory,
       effective_category AS category, classification, excluded_from_spending AS excludeFromSpending,
       has_override AS hasOverride

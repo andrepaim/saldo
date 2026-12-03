@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "./api";
-import { brlPrecise, day } from "./format";
+import { day, moneyLabel } from "./format";
 import { ledgerChanged } from "./ledger-version";
 
 // A proposal the assistant drafted, as the ledger holds it. Everything shown comes from the change batch this window
@@ -10,7 +10,8 @@ export type ProposalStatus = "draft" | "applied" | "undone" | "discarded";
 export type ProposalState = { title: string; status: ProposalStatus };
 
 type Decision = { category?: unknown; classification?: unknown; excludeFromSpending?: unknown };
-type Item = { transactionId: string; preview: { date?: unknown; description?: unknown; amount?: unknown; before?: Decision; after?: Decision } };
+// `currency`: the amount's own, as the server stored it with the draft (the transaction's, else its account's).
+type Item = { transactionId: string; preview: { date?: unknown; description?: unknown; amount?: unknown; currency?: unknown; before?: Decision; after?: Decision } };
 // `pendingCategories`: the categories applying this draft would create now, as the server finds them with the lookup
 // Apply itself uses. `createdCategories`: once applied, the ones it created.
 type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; pendingCategories: string[]; items: Item[] };
@@ -35,6 +36,9 @@ const STATUS: Record<ProposalStatus, string> = {
 const DONE: Record<Action, string> = { apply: "Proposal applied.", undo: "Proposal undone.", discard: "Proposal discarded." };
 
 const text = (value: unknown) => typeof value === "string" ? value : value == null ? "" : String(value);
+// An amount in its own currency; a preview that names none gets no symbol rather than a guessed one.
+const amountOf = ({ preview }: Item) => typeof preview.amount !== "number" ? ""
+  : typeof preview.currency === "string" && preview.currency ? moneyLabel(preview.amount, preview.currency) : preview.amount.toFixed(2);
 const changesOf = (item: Item) => FIELDS.filter(({ key }) => item.preview.before?.[key] !== item.preview.after?.[key]);
 
 export function ProposalCard({ id, onState }: { id: string; onState: (id: string, state: ProposalState) => void }) {
@@ -103,7 +107,7 @@ export function ProposalCard({ id, onState }: { id: string; onState: (id: string
         <tbody>{rows.map((item) => <tr key={item.transactionId}>
           <td className="chat-proposal-date">{text(item.preview.date) ? day(text(item.preview.date)) : ""}</td>
           <td>{text(item.preview.description) || "Transaction"}</td>
-          <td className="amount">{typeof item.preview.amount === "number" ? brlPrecise.format(item.preview.amount) : ""}</td>
+          <td className="amount">{amountOf(item)}</td>
           <td><ul className="chat-proposal-changes">{changesOf(item).map(({ key, label, show }) => <li key={key}>
             <span className="chat-proposal-field">{label}:</span> {show(item.preview.before?.[key])} <span aria-hidden="true">→</span><span className="sr-only"> becomes </span> <strong>{show(item.preview.after?.[key])}</strong>
           </li>)}</ul></td>

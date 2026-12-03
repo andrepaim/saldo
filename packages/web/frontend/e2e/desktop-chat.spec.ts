@@ -597,6 +597,28 @@ test.describe("desktop chat", () => {
       await expect(card.locator(".chat-proposal-new")).toHaveCount(0);
     });
 
+    test("shows each amount in the currency the draft stored for it", async ({ page }) => {
+      await acceptNotice(page);
+      const id = await draft(page.request, { title: "Invented: two currencies", changes: [seeded.uncategorized.id, "bakery"].map((transactionId) => ({ transactionId, classification: "other" })) });
+      const stored = (await (await page.request.get(`/api/change-batches/${id}`)).json()).items as Array<{ preview: { amount: number; currency: string } }>;
+      expect(stored.map((item) => item.preview.currency)).toEqual(["BRL", "BRL"]);
+      // A purchase abroad keeps its own currency: here the server says the first one was in dollars.
+      await page.route(`**/api/change-batches/${id}`, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        body.items[0].preview.currency = "USD";
+        await route.fulfill({ response, json: body });
+      });
+      await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "Here it is.") }) } });
+      await page.goto("/#chat");
+      await ask(page, "Categorize these?");
+      const card = page.getByRole("region", { name: "Invented: two currencies" });
+      const amounts = card.locator("tbody td.amount");
+      await expect(amounts.nth(0)).toHaveText(`$${stored[0].preview.amount.toFixed(2)}`);
+      await expect(amounts.nth(1)).toHaveText(`R$${stored[1].preview.amount.toFixed(2)}`);
+      await card.getByRole("button", { name: "Discard" }).click();
+      await expect(card).toContainText("Discarded. Nothing was changed.");
+    });
+
     test("Discard leaves the ledger as it was, and a refused decision shows the server's reason", async ({ page }) => {
       await acceptNotice(page);
       const first = await draft(page.request, { title: "Invented: first proposal", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });

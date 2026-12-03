@@ -184,6 +184,15 @@ describe("audited transaction changes", () => {
     assert.ok(names().includes("Transport"));
   });
 
+  it("previews each amount in its transaction's own currency, else its account's", () => {
+    const currencies = () => createChangeBatch(db, { title: "Currencies", source: "cli", changes: [{ transactionId: "one", classification: "other" }, { transactionId: "two", classification: "other" }] })
+      .items.map((item) => [item.preview.amount, item.preview.currency]);
+    assert.deepEqual(currencies(), [[25, "BRL"], [40, "BRL"]]);
+    db.prepare("UPDATE accounts SET currency_code = 'EUR' WHERE id = 'bank'").run();
+    db.prepare("UPDATE transactions SET currency_code = CASE id WHEN 'one' THEN 'USD' ELSE '' END").run();
+    assert.deepEqual(currencies(), [[25, "USD"], [40, "EUR"]]);
+  });
+
   it("reports the categories a draft would create exactly as apply finds them", () => {
     createCategory(db, "Économies");
     // SQLite's NOCASE folds only A to Z: "économies" is a category of its own, though JavaScript lowercases both alike.
