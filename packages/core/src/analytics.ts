@@ -203,7 +203,9 @@ const ACTIVITY_RAILS = new Set(["PIX", "TED", "BOLETO", "DOC"]);
 // Uncategorized is one class: no category, a blank one, or any spelling of "uncategorized". Spending and Income,
 // the spending audit and a search for the category "Uncategorized" all use this one test, so they agree on the rows.
 const UNCATEGORIZED = "Uncategorized";
-const BLANKS = "' ' || char(9, 10, 13)";
+// What JavaScript's trim() strips (ECMAScript WhiteSpace and LineTerminator), so the SQL and the filter input agree.
+const TRIMMED = [9, 10, 11, 12, 13, 32, 160, 5760, ...Array.from({ length: 11 }, (_, i) => 8192 + i), 8232, 8233, 8239, 8287, 12288, 65279];
+const BLANKS = `char(${TRIMMED.join(", ")})`;
 const uncategorizedSql = (column: string) => `(${column} IS NULL OR trim(${column}, ${BLANKS}) = '' OR lower(trim(${column}, ${BLANKS})) = 'uncategorized')`;
 const namesUncategorized = (category: string) => category.trim().toLowerCase() === "uncategorized";
 

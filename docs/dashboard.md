@@ -53,8 +53,8 @@ range in the top bar:
   page. Opening a transaction shows its details; nothing on these pages changes
   the ledger.
 - **Uncategorized** sits apart from the ranked categories with its amount and
-  count. A transaction with no category, a blank one or one named
-  Uncategorized in any case is uncategorized, as a search for the category
+  count. A transaction with no category, a blank one (spaces of any kind
+  only) or one named Uncategorized in any case is uncategorized, as a search for the category
   Uncategorized counts it. In the desktop app, **Categorize in chat** opens Chat
   with a request to categorize those transactions, for the period and the
   sources that are on and, inside one of Uncategorized's merchants, for that

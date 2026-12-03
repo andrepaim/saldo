@@ -257,3 +257,25 @@ describe("flows keep apart long names that share their start", () => {
     }
   });
 });
+
+describe("uncategorized ignores the same whitespace JavaScript trims", () => {
+  let db: Database.Database;
+  before(() => {
+    const built = ledger();
+    db = built.db;
+    built.add({ id: "nbsp", account: "bank", date: "2026-07-26", description: "Invented Kiosk", amount: -16, category: " ", type: "DEBIT" });
+    built.add({ id: "spaced", account: "bank", date: "2026-07-27", description: "Invented Kiosk", amount: -17, category: " uncategorized　﻿", type: "DEBIT" });
+  });
+  after(() => db.close());
+
+  it("counts a category of Unicode spaces, or uncategorized wrapped in them, as uncategorized everywhere", () => {
+    const spending = getFlows(db, { ...period, direction: "spending" });
+    assert.deepEqual(spending.uncategorized, { amount: 273, count: 4 });
+    assert.ok(!spending.breakdown?.rows.some((row) => !row.key.trim() || row.key.trim().toLowerCase() === "uncategorized"), "no blank ranked category");
+    const ids = ["builder", "corner", "nbsp", "spaced"];
+    assert.deepEqual(getFlowTransactions(db, { ...period, direction: "spending", category: "Uncategorized" }).rows.map((row) => row.id).sort(), ids);
+    assert.deepEqual((getActivity(db, { ...period, category: ["Uncategorized"] }).rows as Array<{ id: string }>).map((row) => row.id).sort(), ids);
+    assert.deepEqual((getActivity(db, { ...period, category: [" Uncategorized "] }).rows as Array<{ id: string }>).map((row) => row.id).sort(), ids);
+    assert.equal(getSpendingAudit(db, period).issues.uncategorized.count, 4);
+  });
+});
