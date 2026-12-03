@@ -22,8 +22,8 @@ function ledger() {
   add({ id: "grocer-2", account: "card-a", date: "2026-07-10", description: "Green Grocer 02/02", amount: 100, category: "Groceries", type: "DEBIT" });
   add({ id: "diner", account: "card-b", date: "2026-07-12", description: "Night Diner", amount: 60, category: "Restaurants", type: "DEBIT" });
   add({ id: "pix-meal", account: "bank", date: "2026-07-14", description: "Pix enviado", amount: -80, category: "Restaurants", type: "DEBIT", rail: "PIX", payment: JSON.stringify({ receiver: { name: "Ana  Example" } }) });
-  add({ id: "power", account: "bank", date: "2026-05-20", description: "Power Utility", amount: -150, category: "Utilities", type: "DEBIT", rail: "BOLETO" });
-  add({ id: "builder", account: "bank", date: "2026-07-02", description: "TED enviada", amount: -200, category: "Uncategorized", type: "DEBIT", rail: "TED", payment: JSON.stringify({ receiver: { name: "Builder Example" } }) });
+  add({ id: "power", account: "bank", date: "2026-05-18", description: "Power Utility", amount: -150, category: "Utilities", type: "DEBIT", rail: "BOLETO" });
+  add({ id: "builder", account: "bank", date: "2026-07-01", description: "TED enviada", amount: -200, category: "Uncategorized", type: "DEBIT", rail: "TED", payment: JSON.stringify({ receiver: { name: "Builder Example" } }) });
   add({ id: "corner", account: "bank", date: "2026-07-03", description: "Corner Shop", amount: -40, category: "", type: "DEBIT" });
   add({ id: "water", account: "bank", date: "2026-07-04", description: "Water Utility", amount: -25, category: "Utilities", type: "DEBIT", rail: "DOC" });
   add({ id: "gift", account: "bank", date: "2026-07-05", description: "Gift", amount: -500, category: "Gifts", type: "DEBIT" });
