@@ -250,6 +250,50 @@ td em.enriched-badge { background: var(--accent-wash); color: var(--accent-ink);
 .error-inline { color: var(--crit); background: var(--crit-wash); border-radius: 8px; padding: 10px; font-size: 10px; }
 .loading { min-height: 400px; display: grid; place-content: center; justify-items: center; color: var(--muted); font-size: 11px; }.loading span { width: 25px; height: 25px; border: 2px solid var(--inset); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 
+/* ---- Spending and income ------------------------------------------------ */
+.flow-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.flow-sources > span { margin-right: 4px; color: var(--muted); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .8px; }
+.flow-chip { border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; background: var(--surface); color: var(--ink-2); font-size: 11px; font-weight: 550; transition: border-color .12s, color .12s, background .12s; }
+.flow-chip:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); }
+.flow-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.flow-crumbs ol { list-style: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding: 0; font-size: 13px; }
+.flow-crumbs li + li::before { content: "›"; margin-right: 6px; color: var(--muted); }
+.flow-crumbs button { border: 0; background: transparent; padding: 2px 0; color: var(--accent-ink); font-weight: 600; }
+.flow-crumbs button:hover { text-decoration: underline; }
+.flow-crumbs [aria-current] { color: var(--ink); font-weight: 650; }
+.flow-head { display: grid; grid-template-columns: minmax(220px, 1fr) 2.6fr; gap: 17px; align-items: stretch; }
+.flow-head .metric { align-content: center; }.flow-head .metric strong { font-size: 30px; }
+.flow-month { cursor: pointer; outline: none; }
+.flow-month:hover text, .flow-month:focus-visible text { fill: var(--accent); font-weight: 700; text-decoration: underline; }
+.flow-note { margin: 0; padding: 10px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--muted); font-size: 11px; }
+.flow-list { list-style: none; display: grid; margin: 0; padding: 0; }
+.flow-list > li { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line-2); }
+.flow-list > li:last-child { border-bottom: 0; }
+.flow-row { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(120px, 1.2fr) 2fr minmax(90px, auto) minmax(64px, auto) 12px; align-items: center; gap: 14px; padding: 12px 8px; border: 0; border-radius: 9px; background: transparent; color: var(--ink-2); font-size: 12px; text-align: left; }
+.flow-row:hover { background: var(--surface-2); }
+.flow-row-label { overflow: hidden; color: var(--ink); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.flow-row .bar-track span { background: var(--accent); }
+.flow-row b { color: var(--ink); font-weight: 650; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.flow-row small { color: var(--muted); font-size: 10px; text-align: right; white-space: nowrap; }
+.flow-row i { color: var(--muted); font-style: normal; }
+.flow-list > .flow-uncategorized { margin-top: 8px; padding-right: 10px; border: 1px dashed color-mix(in srgb, var(--warn) 45%, var(--line)); border-radius: 10px; background: var(--warn-wash); }
+.flow-uncategorized .flow-row-label { color: var(--warn); }.flow-uncategorized .bar-track span { background: var(--warn); }
+.flow-uncategorized .flow-row:hover { background: color-mix(in srgb, var(--warn) 10%, transparent); }
+.flow-categorize { flex: 0 0 auto; white-space: nowrap; }
+.flow-view-all { margin-top: 14px; padding: 6px 8px; border: 0; background: transparent; color: var(--accent-ink); font-size: 11px; font-weight: 650; }
+.flow-view-all:hover { text-decoration: underline; }
+.flow-callout { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line)); border-radius: 12px; background: var(--warn-wash); }
+.flow-callout p { margin: 0; color: var(--ink-2); font-size: 11px; }
+.flow-sort { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
+.flow-open { padding: 0; border: 0; background: transparent; color: var(--ink); font-size: inherit; font-weight: 600; text-align: left; }
+.flow-open:hover { color: var(--accent); }
+.flow-detail dd { text-align: right; text-transform: none; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .flow-head { grid-template-columns: 1fr; }
+  .flow-row { grid-template-columns: 1fr auto auto 12px; }.flow-row .bar-track { display: none; }
+  .flow-list > li { flex-wrap: wrap; }.flow-categorize { margin: 0 0 10px 8px; }
+}
+
 /* ---- Plan vs actual ----------------------------------------------------- */
 .plan-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .month-switcher { display: flex; align-items: center; gap: 5px; padding: 4px; border: 1px solid var(--line); background: var(--surface); border-radius: 11px; box-shadow: 0 3px 12px var(--shadow-col); }

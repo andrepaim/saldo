@@ -8,13 +8,16 @@ import { ClassificationReviewPage } from "./ClassificationReviewPage";
 import { ActivityPage, type ActivityFilters, type ActivityPreset } from "./ActivityPage";
 import { CardsPage } from "./CardsPage";
 import { ChatPage } from "./ChatPage";
+import { requestChat } from "./chat-request";
+import { FlowPage } from "./FlowPage";
 import { loadHost, type HostInfo, type SyncStatus } from "./host";
 import { SettingsPage } from "./SettingsPage";
 import { SetupPage } from "./SetupPage";
+import { useLedgerVersion } from "./ledger-version";
 import { SyncIndicator, SyncProblem, useSync } from "./SyncIndicator";
 import type { Period } from "./types";
 
-type Page = "activity" | "cards" | "plan" | "flexible" | "review" | "chat" | "settings";
+type Page = "spending" | "income" | "activity" | "cards" | "plan" | "flexible" | "review" | "chat" | "settings";
 
 function initialPeriod(): Period {
   const to = new Date().toISOString().slice(0, 10);
@@ -24,6 +27,8 @@ function initialPeriod(): Period {
 }
 
 const icons: Record<Page, ReactNode> = {
+  spending: <><rect x="3" y="6" width="18" height="13" rx="2.5" /><path d="M12 3v8m-3-3 3 3 3-3" /><path d="M7 15h3" /></>,
+  income: <><rect x="3" y="6" width="18" height="13" rx="2.5" /><path d="M12 13V3m-3 3 3-3 3 3" /><path d="M7 15h3" /></>,
   activity: <><path d="M3 12h4l2.5-7 5 14 2.5-7h4" /></>,
   cards: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 10h18" /><path d="M7 15h4" /></>,
   plan: <><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></>,
@@ -33,20 +38,24 @@ const icons: Record<Page, ReactNode> = {
   settings: <><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></>,
 };
 
-const ALL_PAGES: Page[] = ["activity", "cards", "plan", "flexible", "review", "chat", "settings"];
-const VISIBLE_PAGES: Page[] = ["plan", "flexible", "cards", "activity", "review"];
+const ALL_PAGES: Page[] = ["spending", "income", "activity", "cards", "plan", "flexible", "review", "chat", "settings"];
+// Plan, Flexible spending, Cards, Activity and Review have no place in the sidebar for now; their hashes still open them.
+const VISIBLE_PAGES: Page[] = ["spending", "income"];
+const DATED_PAGES: Page[] = ["spending", "income", "activity", "cards"];
 // Chat and Settings exist only inside the desktop app; plain `saldo serve` has no host to drive them.
 const DESKTOP_PAGES: Page[] = ["chat", "settings"];
 const PAGE_LABELS: Record<Page, string> = {
-  activity: "Activity", cards: "Cards", plan: "Plan", flexible: "Flexible spending", review: "Review", chat: "Chat", settings: "Settings",
+  spending: "Spending", income: "Income", activity: "Activity", cards: "Cards", plan: "Plan", flexible: "Flexible spending", review: "Review", chat: "Chat", settings: "Settings",
 };
 const PAGE_TITLES: Record<Page, string> = {
-  activity: "Activity", cards: "Cards", plan: "Plan vs actual", flexible: "Flexible spending", review: "Transaction review", chat: "Chat", settings: "Settings",
+  spending: "Spending", income: "Income", activity: "Activity", cards: "Cards", plan: "Plan vs actual", flexible: "Flexible spending", review: "Transaction review", chat: "Chat", settings: "Settings",
 };
 
+// A page's hash may carry its own state after the name, as in #spending?category=Groceries.
+const hashPage = () => location.hash.slice(1).split("?")[0];
 function pageFromHash(): Page {
-  const requested = location.hash.slice(1) as Page;
-  return ALL_PAGES.includes(requested) ? requested : "plan";
+  const requested = hashPage() as Page;
+  return ALL_PAGES.includes(requested) ? requested : "spending";
 }
 
 function periodForMonth(month: string): Period {
@@ -94,6 +103,7 @@ function App() {
   const [chatOpened, setChatOpened] = useState(false);
   useEffect(() => { if (page === "chat") setChatOpened(true); }, [page]);
   const sync = useSync(Boolean(host));
+  const ledgerVersion = useLedgerVersion();
   const [focusRequest, setFocusRequest] = useState(0);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [period, setPeriod] = useState(initialPeriod);
@@ -129,19 +139,25 @@ function App() {
   };
   useEffect(askHost, []);
   const desktopPages = host ? DESKTOP_PAGES.filter((item) => item !== "chat" || host.features.assistant) : [];
-  useEffect(() => { if (host !== undefined && DESKTOP_PAGES.includes(page) && !desktopPages.includes(page)) setPage("plan"); }, [host, page]);
+  useEffect(() => { if (host !== undefined && DESKTOP_PAGES.includes(page) && !desktopPages.includes(page)) setPage("spending"); }, [host, page]);
   // A finished sync changes what every page shows: re-read the ledger's own sync time straight away.
   const lastSuccessAt = sync.status?.lastSuccessAt;
   useEffect(() => { if (lastSuccessAt) api<NonNullable<typeof meta>>("/api/meta").then(setMeta).catch(() => undefined); }, [lastSuccessAt]);
   // Arriving from a link inside a page (not the sidebar) puts focus on the new page's title.
   const goTo = (target: Page) => { setPage(target); setFocusRequest((value) => value + 1); };
   useEffect(() => { if (focusRequest) titleRef.current?.focus(); }, [focusRequest]);
+  // Review opened from Plan or Flexible spending starts on their month, whether a click or the hash brought it there.
+  const open = (target: Page) => {
+    if (target === "review" && (page === "plan" || page === "flexible")) setReviewMonth(planMonth);
+    setPage(target);
+  };
   useEffect(() => {
-    const followHash = () => setPage(pageFromHash());
-    window.addEventListener("hashchange", followHash);
-    return () => window.removeEventListener("hashchange", followHash);
-  }, []);
-  useEffect(() => { location.hash = page; }, [page]);
+    const follow = () => open(pageFromHash());
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, [page, planMonth]);
+  // Only the page's name is the app's to write; whatever follows it belongs to the page.
+  useEffect(() => { if (hashPage() !== page) location.hash = page; }, [page]);
   // A drill-down filter belongs to the visit it started. Leaving Activity by any route (rail, hash, back button) drops it,
   // so returning later shows the unfiltered page; openActivity sets a new one when it navigates there.
   const previousPage = useRef(page);
@@ -164,19 +180,21 @@ function App() {
   // to know the dashboard rendered: keep their names.
   if (hostError) return <div className="boot"><div className="empty error" data-testid="saldo-start-failed"><h2>Saldo could not start</h2><p>{hostError}</p><button type="button" className="secondary" onClick={askHost}>Try again</button></div></div>;
   if (host === undefined) return <div className="boot"><Loading /></div>;
-  if (host && setupOpen) return <SetupPage runSync={sync.runNow} themeToggle={themeToggle} onDone={(status) => { if (status) sync.setStatus(status); setSetupOpen(false); goTo("plan"); }} />;
+  if (host && setupOpen) return <SetupPage runSync={sync.runNow} themeToggle={themeToggle} onDone={(status) => { if (status) sync.setStatus(status); setSetupOpen(false); goTo("spending"); }} />;
   const title = PAGE_TITLES[page];
-  const dataVersion = host ? `${meta?.lastSyncedAt ?? ""}|${lastSuccessAt ?? ""}` : meta?.lastSyncedAt ?? undefined;
+  // What the pages reload on: a sync, seen through the ledger and the host, and a change this window made, such as one approved in Chat.
+  const dataVersion = `${meta?.lastSyncedAt ?? ""}|${host ? lastSuccessAt ?? "" : ""}|${ledgerVersion}`;
+  const chatAvailable = desktopPages.includes("chat");
   const navButton = (item: Page) => {
     const label = PAGE_LABELS[item];
-    return <button key={item} className={page === item ? "active" : ""} aria-current={page === item ? "page" : undefined} onClick={() => { if (item === "review" && (page === "plan" || page === "flexible")) setReviewMonth(planMonth); setPage(item); }} title={label}><Icon page={item} /><span className="nav-label">{label}</span></button>;
+    return <button key={item} className={page === item ? "active" : ""} aria-current={page === item ? "page" : undefined} onClick={() => { open(item); if (item === page && location.hash !== `#${item}`) location.hash = item; }} title={label}><Icon page={item} /><span className="nav-label">{label}</span></button>;
   };
   return <div className={`shell${host ? " desktop" : ""}${railCollapsed ? " rail-collapsed" : ""}`} data-testid="saldo-dashboard">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">S</div><div className="nav-label"><strong>Saldo</strong><span>Personal finance</span></div></div>
       <nav>
         {VISIBLE_PAGES.map(navButton)}
-        {desktopPages.includes("chat") && navButton("chat")}
+        {chatAvailable && navButton("chat")}
       </nav>
       {desktopPages.includes("settings") && <div className="sidebar-end">{navButton("settings")}</div>}
       <div className="sidebar-foot">
@@ -192,11 +210,13 @@ function App() {
             ? <SyncIndicator status={sync.status} busy={sync.busy} onSync={() => void sync.runNow()} />
             : <div className="sync"><span />{meta?.lastSyncedAt ? `Synced ${day(meta.lastSyncedAt)}` : "Local data"}</div>}
           {themeToggle}
-          {(page === "activity" || page === "cards" || (page === "review" && !reviewMonth)) && <DateRange period={period} onChange={changePeriod} />}
+          {(DATED_PAGES.includes(page) || (page === "review" && !reviewMonth)) && <DateRange period={period} onChange={changePeriod} />}
         </div>
       </header>
       {host && sync.status && <SyncProblem status={sync.status} actionError={sync.actionError} onSettings={page === "settings" ? undefined : () => goTo("settings")} />}
       <div className="content">
+        {(page === "spending" || page === "income") && <FlowPage key={page} direction={page} period={period} dataVersion={dataVersion}
+          onMonth={(month) => changePeriod(periodForMonth(month))} onCategorize={chatAvailable ? (text) => { requestChat(text); goTo("chat"); } : undefined} />}
         {page === "activity" && <ActivityPage period={period} dataVersion={dataVersion} preset={activityPreset} />}
         {page === "cards" && <CardsPage period={period} dataVersion={dataVersion} onActivity={openActivity} />}
         {page === "plan" && <PlanPage month={planMonth} onMonthChange={setPlanMonth} dataVersion={dataVersion} onActivity={(filters) => openActivity(filters, planMonth)} />}
