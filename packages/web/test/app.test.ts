@@ -4,6 +4,8 @@ import type Database from "better-sqlite3";
 import type { FastifyInstance } from "fastify";
 import { createApp } from "../src/app.js";
 import { createCategory } from "@saldo/core/categories";
+import { createChangeBatch } from "@saldo/core/changes";
+import { listLocalRules } from "@saldo/core/local-rules";
 import { openEngineDatabase } from "@saldo/engine/database";
 
 function ledger() {
@@ -33,6 +35,33 @@ describe("change API", () => {
     const undone = await app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: `/api/change-batches/${batchId}/undo` });
     assert.equal(undone.json().status, "undone");
     assert.equal((await app.inject({ method: "GET", url: "/api/transactions/txn" })).json().category, "Shopping");
+  });
+
+  it("reads a draft's rules with what each matches now, from the ledger, and applies and undoes them", async () => {
+    const draft = createChangeBatch(db, { title: "Remember the shop", source: "advisor", changes: [], rules: [{ description: "shop", category: "Groceries" }] });
+    const read = await app.inject({ method: "GET", url: `/api/change-batches/${draft.id}` });
+    assert.equal(read.statusCode, 200);
+    const [rule] = read.json().rules;
+    assert.deepEqual([rule.description, rule.category, rule.ruleId], ["shop", "Groceries", undefined]);
+    assert.deepEqual({ ...rule.preview, sample: rule.preview.sample.map((match: { id: string; category: string; outcome: string }) => [match.id, match.category, match.outcome]) },
+      { count: 1, changes: 1, own: 0, proposal: 0, conflict: null, sample: [["txn", "Shopping", "change"]] });
+    const listed = (await app.inject({ method: "GET", url: "/api/change-batches?status=draft" })).json() as Array<{ id: string; changeCount: number; ruleCount: number }>;
+    assert.deepEqual(listed.filter((row) => row.id === draft.id).map((row) => [row.changeCount, row.ruleCount]), [[0, 1]]);
+    assert.deepEqual(listLocalRules(db), []);
+
+    const applied = await app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: `/api/change-batches/${draft.id}/apply` });
+    assert.equal(applied.json().rules[0].ruleId, listLocalRules(db)[0].id);
+    assert.equal((await app.inject({ method: "GET", url: "/api/transactions/txn" })).json().category, "Groceries");
+    const undone = await app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: `/api/change-batches/${draft.id}/undo` });
+    assert.equal(undone.json().rules[0].undo, "removed");
+    assert.deepEqual(listLocalRules(db), []);
+    assert.equal((await app.inject({ method: "GET", url: "/api/transactions/txn" })).json().category, "Shopping");
+
+    // The dashboard's own drafts carry no rules: the route keeps only the fields it names.
+    const dashboard = await app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: "/api/change-batches",
+      payload: { title: "Dashboard", changes: [{ transactionId: "txn", classification: "other" }], rules: [{ description: "shop", category: "Groceries" }] } });
+    assert.deepEqual(dashboard.json().rules, []);
+    await app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: `/api/change-batches/${dashboard.json().id}/discard` });
   });
 
   it("serves the all-cards analysis ahead of a single card's detail", async () => {
