@@ -1,6 +1,7 @@
 import { Command, Option } from "commander";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { SaldoError, validationError } from "@saldo/core/errors";
+import { jsonTextSql } from "@saldo/core/provider-json";
 import { collect, currentMonth, decimal, findCommand, integer, moveCommand, type SaldoCli } from "@saldo/core/cli/program";
 import { confirm, print, readInput } from "@saldo/core/cli/output";
 import { engineMigrations } from "../database.js";
@@ -240,7 +241,7 @@ function validateMatchRules(value: unknown): MatchRule[] {
 
 function monthForTransaction(local: SqliteDatabase, transactionId: string) {
   const row = local.prepare(`SELECT COALESCE((SELECT month FROM plan_transaction_months WHERE transaction_id=t.id), substr(CASE WHEN a.type='CREDIT' THEN COALESCE(
-      json_extract(t.raw_json, '$.creditCardMetadata.purchaseDate'), json_extract(t.raw_json, '$.creditCardMetadata.purchase_date'), t.transaction_date
+      ${jsonTextSql("t.raw_json", "$.creditCardMetadata.purchaseDate")}, ${jsonTextSql("t.raw_json", "$.creditCardMetadata.purchase_date")}, t.transaction_date
     ) ELSE t.transaction_date END,1,7)) AS month
     FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE t.id=?`).get(transactionId) as { month: string | null } | undefined;
   if (!row?.month) throw new SaldoError("NOT_FOUND", `Transaction not found: ${transactionId}`);

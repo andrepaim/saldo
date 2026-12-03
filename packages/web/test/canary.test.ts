@@ -11,6 +11,8 @@ import { createChangeBatch } from "@saldo/core/changes";
 import { openEngineDatabase } from "@saldo/engine/database";
 import type { ClassificationProvider } from "@saldo/engine/classification-provider";
 import { createPlanLine, deletePlanLine } from "@saldo/engine/plan";
+import { classificationFeatures } from "@saldo/engine/classification";
+import { CARD_INSTALLMENT_COLUMNS } from "@saldo/core/reattachment";
 import { getSafeQuerySchema, runSafeQuery } from "@saldo/core/query";
 import { SaldoError } from "@saldo/core/errors";
 import { createToolBridge } from "@saldo/assistant/tools";
@@ -499,10 +501,12 @@ describe("canary: no sensitive field reaches any read surface", () => {
 // which a read would then pass on as a string, provider fields and all. No read may return what such a value holds.
 describe("canary: an object or array in a provider name field reaches no read", () => {
   const PLANTED = ["NESTED_RECEIVER_7f3a", "NESTED_PAYER_7f3a", "NESTED_BRAND_7f3a", "NESTED_LEVEL_7f3a", "NESTED_DUE_7f3a",
-    "NESTED_EXTRA_7f3a", "NESTED_PURCHASE_7f3a", "NESTED_INSTALLMENTS_7f3a", "NESTED_CARDNUMBER_7f3a"];
+    "NESTED_EXTRA_7f3a", "NESTED_PURCHASE_7f3a", "NESTED_INSTALLMENTS_7f3a", "NESTED_CARDNUMBER_7f3a",
+    // Short, so even a read that keeps only a value's first ten characters would show it.
+    "QZ9x"];
   const found = (text: string) => PLANTED.filter((value) => text.includes(value));
   const range = { from: "2026-08-01", to: "2026-08-31" };
-  let tempDir: string, databasePath: string;
+  let tempDir: string, databasePath: string, batchId: string;
   let app: FastifyInstance;
   let appDb: ReturnType<typeof openEngineDatabase>;
   before(async () => {
@@ -517,10 +521,15 @@ describe("canary: an object or array in a provider name field reaches no read", 
     const add = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, operation_type, status, payment_data_json, raw_json, synced_at)
       VALUES (?, ?, ?, ?, ?, 'BRL', ?, ?, ?, 'POSTED', ?, ?, '2026-08-20')`);
     add.run("nested-out", "bank", "2026-08-03", "Pix enviado", -100, "Uncategorized", "DEBIT", "PIX",
-      JSON.stringify({ receiver: { name: { value: "Invented Shop", taxId: PLANTED[0] } }, payer: { name: "Invented Person" } }), "{}");
+      JSON.stringify({ receiver: { name: { value: "Invented Shop", taxId: PLANTED[0] } }, payer: { name: "Invented Person" } }),
+      JSON.stringify({ creditCardMetadata: { purchase_date: [PLANTED[9]] } }));
     add.run("nested-in", "bank", "2026-08-04", "Pix recebido", 300, "Income", "CREDIT", "PIX", JSON.stringify({ payer: { name: ["Invented Payer", PLANTED[1]] } }), "{}");
     add.run("nested-card", "card", "2026-08-05", "Invented Store 01/03", 60, "Shopping", "DEBIT", null, "{}",
       JSON.stringify({ creditCardMetadata: { purchaseDate: { value: PLANTED[6] }, totalInstallments: { value: PLANTED[7] }, cardNumber: { value: PLANTED[8] } } }));
+    // Something for the plan and batch reads to show, so each of them answers.
+    createPlanLine(db, "2026-08", { name: "Invented rent", direction: "expense", amount: 500, matchRules: [{ description: "Pix enviado" }] });
+    createCategory(db, "Groceries");
+    batchId = createChangeBatch(db, { title: "Invented recategorize", source: "cli", changes: [{ transactionId: "nested-out", category: "Groceries" }] }).id;
     db.close();
     appDb = openEngineDatabase(databasePath);
     app = await createApp({ db: appDb, frontend: false, classificationProvider: stubProvider });
@@ -543,11 +552,17 @@ describe("canary: an object or array in a provider name field reaches no read", 
     const query = `from=${range.from}&to=${range.to}`;
     for (const url of [`/api/activity?${query}`, "/api/transactions/nested-out", "/api/transactions/nested-in", "/api/transactions/nested-card",
       `/api/flows?direction=spending&${query}`, `/api/flows?direction=income&${query}`, `/api/flows/transactions?direction=spending&${query}`,
-      `/api/flows/transactions?direction=income&${query}`, "/api/cards", `/api/cards/spending?${query}`, `/api/cards/card?${query}`]) {
+      `/api/flows/transactions?direction=income&${query}`, "/api/cards", `/api/cards/spending?${query}`, `/api/cards/card?${query}`,
+      "/api/plan?month=2026-08", "/api/flexible-spending?month=2026-08"]) {
       const response = await app.inject({ method: "GET", url });
       assert.equal(response.statusCode, 200, url);
       assert.deepEqual(found(response.body), [], url);
     }
+  });
+
+  it("classification features and reattachment details", () => {
+    for (const id of ["nested-out", "nested-in", "nested-card"]) assert.deepEqual(found(JSON.stringify(classificationFeatures(appDb, id))), [], id);
+    assert.deepEqual(found(JSON.stringify(appDb.prepare(`SELECT ${CARD_INSTALLMENT_COLUMNS} FROM transactions`).all())), []);
   });
 
   it("safe SQL: every snapshot table", async () => {
@@ -562,16 +577,16 @@ describe("canary: an object or array in a provider name field reaches no read", 
       { maxResultChars: Number.POSITIVE_INFINITY });
     const special: Record<string, Record<string, unknown>> = {
       transaction_show: { id: "nested-out" }, card_show: { id: "card", ...range }, query_run: { sql: "SELECT * FROM transactions" },
+      batch_show: { id: batchId }, plan_summary: { month: "2026-08" }, plan_show: { month: "2026-08" },
     };
-    const mustAnswer = ["overview", "transaction_search", "transaction_show", "merchant_list", "card_list", "card_spending", "card_show", "pix_summary", "spending_audit", "query_run"];
-    const answered: string[] = [];
+    assert.ok(bridge.tools.some((tool) => tool.name === "plan_show"), "plan_show is offered");
+    // Every tool must answer: one that refuses the call reads nothing, so its silence would prove nothing.
     for (const { name, parameters } of bridge.tools) {
       const takesRange = Object.hasOwn((parameters as { properties?: object }).properties ?? {}, "from");
       const args = special[name] ?? (takesRange ? range : {});
       const result = await bridge.run({ callId: `call-${name}`, name, namespace: "saldo", arguments: JSON.stringify(args) });
-      if (result.ok) answered.push(name);
+      assert.equal(result.ok, true, `${name} answered with an error`);
       assert.deepEqual(found(result.output), [], name);
     }
-    assert.deepEqual(mustAnswer.filter((name) => !answered.includes(name)), [], "tools that should have answered");
   });
 });

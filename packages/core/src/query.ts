@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isMainThread, parentPort, workerData, Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
-import { jsonTextSql } from "./analytics.js";
+import { jsonTextSql } from "./provider-json.js";
 import { openReadOnlyDatabase, type SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
 import { createOutputRedactor, readRedactionNames, type OutputRedactor } from "./ledger-redaction.js";

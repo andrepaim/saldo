@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { validationError } from "./errors.js";
 import { isOwnerNameSql } from "./local-rules.js";
+import { jsonScalarSql, jsonTextSql } from "./provider-json.js";
 
 export type Filters = {
   from?: string;
@@ -173,12 +174,7 @@ const effectiveCurrencySql = (transaction: string, account: string) => `COALESCE
 /** An account's currency, a blank code counting as none. */
 const accountCurrencySql = (account: string) => `COALESCE(NULLIF(${account}, ''), 'BRL')`;
 
-/** A text field of a provider payload, or NULL when its path holds an object, an array, a number or nothing:
- * json_extract hands an object or array back as JSON text, which a read would pass on as a name or a date, provider
- * fields and all. `path` is always a literal from this code, never input. */
-export const jsonTextSql = (column: string, path: string) => `CASE WHEN json_type(${column}, '${path}') = 'text' THEN json_extract(${column}, '${path}') END`;
-/** A numeric field of a provider payload, or NULL when it holds anything else. */
-const jsonNumberSql = (column: string, path: string) => `CASE WHEN json_type(${column}, '${path}') IN ('integer', 'real') THEN json_extract(${column}, '${path}') END`;
+const jsonNumberSql = (column: string, path: string) => jsonScalarSql(column, path, ["integer", "real"]);
 
 const counterpartyExpression = (alias = "ct") => `COALESCE(
   ${alias}.enriched_counterparty,

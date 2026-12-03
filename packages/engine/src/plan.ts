@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { SaldoError } from "@saldo/core/errors";
+import { jsonTextSql } from "@saldo/core/provider-json";
 
 export type PlanDirection = "income" | "expense";
 export type PlanScope = "household" | "project";
@@ -259,8 +260,8 @@ export function restorePlanTransaction(db: SqliteDatabase, transactionId: string
 
 function purchaseDateSql() {
   return `substr(COALESCE(
-    json_extract(raw_json, '$.creditCardMetadata.purchaseDate'),
-    json_extract(raw_json, '$.creditCardMetadata.purchase_date')
+    ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")},
+    ${jsonTextSql("raw_json", "$.creditCardMetadata.purchase_date")}
   ),1,10)`;
 }
 

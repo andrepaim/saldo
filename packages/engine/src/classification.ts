@@ -10,6 +10,7 @@ import { findCategory } from "@saldo/core/categories";
 import { assignPlanProject, getTransactionProjectContext, getClassificationPlanningScope } from "./plan.js";
 import { parseRange } from "@saldo/core/dates";
 import { createRedactor } from "@saldo/core/redaction";
+import { COUNT_TYPES, jsonScalarSql, jsonTextSql } from "@saldo/core/provider-json";
 import { describeTransactionTime } from "./transaction-time.js";
 import { lookupReferenceHolidays } from "./holiday-calendar.js";
 import { getClassificationCategoryChoices } from "./classification-category-choices.js";
@@ -72,9 +73,9 @@ export function classificationFeatures(db: SqliteDatabase, id: string): Classifi
     account_type AS accountType, transaction_type AS transactionType, operation_type AS rail,
     effective_category AS category, classification, excluded_from_spending AS excludeFromSpending,
     has_override AS hasOverride, status, is_forecast AS isForecast,
-    json_extract(raw_json,'$.creditCardMetadata.purchaseDate') AS purchaseDate,
-    json_extract(raw_json,'$.creditCardMetadata.totalInstallments') AS totalInstallments,
-    json_extract(raw_json,'$.creditCardMetadata.installmentNumber') AS installmentNumber
+    ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
+    ${jsonScalarSql("raw_json", "$.creditCardMetadata.totalInstallments", COUNT_TYPES)} AS totalInstallments,
+    ${jsonScalarSql("raw_json", "$.creditCardMetadata.installmentNumber", COUNT_TYPES)} AS installmentNumber
     FROM classified_transactions WHERE id=?`).get(id) as Record<string, unknown> | undefined;
   if (!row) throw new SaldoError("NOT_FOUND", "Transaction is no longer available.");
   const context = getTransactionProjectContext(db, id);
