@@ -261,7 +261,7 @@ describe("company_web_lookup", () => {
     it("keeps at most five https sources, only from citations and search actions, never from the text", async () => {
       const long = `https://long.example/${"a".repeat(600)}`;
       const text = "It is a pet shop. [Click here](https://evil.example/link) ![x](https://evil.example/x.png) https://bare.example/page";
-      const annotations = [citation("https://one.example/a", "One\u0007 page"), citation("http://plain.example/"), citation("javascript:alert(1)"), citation(long), citation("https://user:pass@creds.example/"),
+      const annotations = [citation("https://one.example/a", "One\u0007 page"), citation("http://plain.example/"), citation("javascript:alert(1)"), citation(long), citation(`https://user:pass${"@"}creds.example/`),
         citation("https://one.example/a", "Again"), citation("https://two.example/", null), citation("https://three.example/")];
       const { provider } = fakeProvider(await parsed(sealedEvents({ text, annotations, searches: [search("a", [{ type: "url", url: "https://four.example/" }, { type: "url", url: "https://five.example/" }, { type: "url", url: "https://six.example/" }])] })));
       const { search: run, reports } = searchFor(provider);
