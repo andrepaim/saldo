@@ -750,7 +750,8 @@ apart; the first 429 ends the batch with a per-item error, as do 404 (no such
 company), 5xx, network failures and timeouts, each as a plain sentence. The
 answer is parsed with zod into Saldo's own record (partners, addresses and
 contacts are dropped) and its text is stripped of control and format
-characters and cut to fixed lengths. The bridge's abort signal reaches the
+characters and of CPF-shaped numbers (a sole trader's company, an MEI, is
+registered under the owner's name and CPF) and cut to fixed lengths. The bridge's abort signal reaches the
 requests, so a stopped answer cancels them; everything the tool needs from the
 read connection is read before its first request, since the bridge closes that
 connection as soon as the call is stopped. The result goes through

@@ -109,6 +109,23 @@ describe("company registry client", () => {
     assert.equal(record.registrationStatus?.length, 40);
   });
 
+  it("drops a CPF from registry text, as a sole trader's company name carries the owner's", async () => {
+    // An invented CPF: a made-up base and its computed check digits.
+    const base = "529982247", check = (text: string) => { const sum = [...text].reduce((total, char, index) => total + Number(char) * (text.length + 1 - index), 0); return (sum * 10) % 11 % 10; };
+    const first = check(base), person = `${base}${first}${check(`${base}${first}`)}`;
+    const dotted = `${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)}-${person.slice(9)}`;
+    for (const name of [`ZORBINA QUUXWELL ${person}`, `ZORBINA QUUXWELL ${dotted}`, `${person} ZORBINA QUUXWELL`]) {
+      const network = fakeFetch(() => json(answer(NUMERIC, { razao_social: name, nome_fantasia: `LOJA ${dotted}`, municipio: `CIDADE ${person}` })));
+      const result = await createCompanyRegistryClient({ fetch: network.fetch }).lookup(NUMERIC);
+      assert.equal(result.status === "found" && result.record.legalName, "ZORBINA QUUXWELL");
+      const text = JSON.stringify(result);
+      assert.ok(!text.includes(person) && !text.includes(dotted) && !text.includes(person.slice(0, 9)), text);
+    }
+    // Longer numbers are not cut: a CNPJ or a code in a name stays whole.
+    const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `FILIAL ${OTHER} E ${punctuated(OTHER)}` }))).fetch }).lookup(NUMERIC);
+    assert.equal(kept.status === "found" && kept.record.legalName, `FILIAL ${OTHER} E ${punctuated(OTHER)}`);
+  });
+
   it("says not found, rate limited or unreachable from the status, and refuses any redirect", async () => {
     const client = (response: () => Response) => createCompanyRegistryClient({ fetch: fakeFetch(response).fetch });
     assert.deepEqual(await client(() => json({ message: "não encontrado" }, 404)).lookup(NUMERIC), { status: "not_found" });

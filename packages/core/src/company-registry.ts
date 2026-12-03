@@ -75,11 +75,14 @@ export interface CompanyRecord {
 
 // Control, format (bidirectional marks, zero-width characters), private-use and lone surrogate code points.
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
-/** Registry text as data: normalised, without control or format characters, whitespace collapsed, at most `max` code
- * points. Empty becomes null. */
+// A CPF, bare or punctuated. A sole trader's company (MEI) is registered under the owner's name followed by their CPF,
+// and Saldo never returns a CPF, so any CPF-shaped number is dropped from registry text.
+const CPF_LIKE = /(?<![\d.\/-])\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?![\d.\/-]*\d)/g;
+/** Registry text as data: normalised, without control or format characters or CPF-shaped numbers, whitespace
+ * collapsed, at most `max` code points. Empty becomes null. */
 function clean(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const text = Array.from(value.normalize("NFC").replace(UNSAFE, " ").replace(/\s+/g, " ").trim()).slice(0, max).join("").trim();
+  const text = Array.from(value.normalize("NFC").replace(UNSAFE, " ").replace(CPF_LIKE, " ").replace(/\s+/g, " ").trim()).slice(0, max).join("").trim();
   return text || null;
 }
 /** A CNAE subclass code as seven digits; the registry sends it as a number, which drops a leading zero. */

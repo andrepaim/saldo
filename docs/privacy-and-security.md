@@ -312,7 +312,9 @@ ledger already names, and draft a proposal, which changes nothing:
   `individual` with no request and the number is not returned. The registry's
   answer is read strictly: partners, addresses and contacts are dropped, and
   what is kept (names, main and up to five secondary activities, city, state,
-  status) is cleaned of control characters and cut to a fixed length. Requests
+  status) is cleaned of control characters and cut to a fixed length. A sole
+  trader's company (MEI) is registered under the owner's name followed by
+  their CPF, so any CPF-shaped number is dropped from that text too. Requests
   use HTTPS, follow no redirect, time out after 8 seconds and accept at most
   1 MiB. The cache it writes, `company_registry`, is a table of its own that no
   view or read tool reads, so it cannot change what the ledger shows; it is
