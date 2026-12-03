@@ -3,7 +3,7 @@ import { day, moneyLabel } from "./format";
 
 export type FlowTransaction = {
   id: string; date: string; description: string; importedDescription: string; amount: number; currency: string;
-  category: string | null; classification: string; status: string; account: string; accountType: string | null; rail: string | null;
+  category: string | null; classification: string; status: string | null; account: string; accountType: string | null; rail: string | null;
   counterparty: string | null; purchaseDate: string | null; note: string | null; hasOverride: number;
 };
 
@@ -31,7 +31,8 @@ export function TransactionDetail({ transaction, via, onClose }: { transaction: 
     ["Category", transaction.category?.trim() || "Uncategorized"],
     [via, paidWith(transaction)],
     ["Counterparty", transaction.counterparty],
-    ["Status", transaction.status.charAt(0) + transaction.status.slice(1).toLowerCase()],
+    // A bank may send no status; then there is nothing to show.
+    ["Status", transaction.status ? transaction.status.charAt(0) + transaction.status.slice(1).toLowerCase() : null],
     ["Bank description", transaction.importedDescription !== transaction.description ? transaction.importedDescription : null],
     ["Note", transaction.note],
   ];

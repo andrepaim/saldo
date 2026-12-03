@@ -195,6 +195,22 @@ test.describe("spending and income", () => {
     await expect(page).toHaveURL(/#spending\?category=Shopping$/);
   });
 
+  test("opens a transaction that has no bank status", async ({ page }) => {
+    // Sync stores a missing status as null; the drawer then leaves the status out.
+    await page.route("**/api/flows/transactions?*", async (route) => {
+      const body = await (await route.fetch()).json() as { total: number; rows: Array<Record<string, unknown>> };
+      await route.fulfill({ json: { ...body, rows: body.rows.map((item) => ({ ...item, status: null })) } });
+    });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`/#spending?category=Food+and+drinks&merchant=${encodeURIComponent(seeded.cardMerchant)}`);
+    await page.locator(".flow-table tbody tr").first().getByRole("button", { name: seeded.cardMerchant }).click();
+    const detail = page.getByRole("dialog", { name: seeded.cardMerchant });
+    await expect(detail).toContainText("Food and drinks");
+    await expect(detail.locator("dt", { hasText: /^Status$/ })).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("a refresh that leaves fewer rows than the open page goes to the last page left", async ({ page }) => {
     // Stand for a sync that took ten rows out of the scope: a new sync time, and a listing that stops at 50.
     let synced = false;
