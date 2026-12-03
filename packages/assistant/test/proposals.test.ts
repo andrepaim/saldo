@@ -1,0 +1,262 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { applyChangeBatch, getChangeBatch } from "@saldo/core/changes";
+import { seedCategories } from "@saldo/core/categories";
+import type { SqliteDatabase } from "@saldo/core/database";
+import { type CapabilityContext, coreCapabilities } from "@saldo/core/mcp/registry";
+import { openForReadTool, openForWriteTool } from "@saldo/core/mcp/server";
+import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
+import { engineCapabilities } from "@saldo/engine/mcp";
+import { createAssistantService } from "@saldo/assistant/service";
+import type { TurnEvent } from "@saldo/assistant/types";
+import { buildInstructions } from "../src/instructions.js";
+import { MAX_PROPOSAL_CATEGORIES, MAX_PROPOSAL_CHANGES, MAX_PROPOSALS_PER_TURN, PROPOSAL_TOOL } from "../src/proposals.js";
+import { createToolBridge } from "../src/tools.js";
+import type { ResponsesProvider } from "../src/chatgpt/client.js";
+import { runTurn } from "../src/turn.js";
+import { answer, callItem, CANARIES, connectedStore, inventedLedger, recordingFetch, RESPONSES, sseResponse, toolRequest } from "./helpers.js";
+
+// The model may draft a proposal and nothing else: no tool applies, undoes or discards one, a draft changes no
+// effective data, and only the drafting call gets a writable connection. Invented data only.
+
+const capabilities = [...coreCapabilities, ...engineCapabilities];
+const WRITES = ["batch_draft", "batch_apply", "batch_undo", "batch_discard"];
+const call = (name: string, args: unknown, callId = "call_1") => ({ callId, name, namespace: "saldo", arguments: JSON.stringify(args) });
+const leaks = (text: string) => CANARIES.filter((canary) => text.toLowerCase().includes(canary.toLowerCase()));
+const error = (output: string) => JSON.parse(output).error?.code as string | undefined;
+
+describe("proposals", () => {
+  let directory: string, ledger: ReturnType<typeof inventedLedger>;
+  /** Every connection each context handed out, to tell which context a call used and how it opened the ledger. */
+  const handed = { read: [] as SqliteDatabase[], write: [] as SqliteDatabase[] };
+  let read: () => CapabilityContext, write: () => CapabilityContext;
+
+  before(() => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-proposals-"));
+    ledger = inventedLedger(directory);
+    const db = openEngineDatabase(ledger.databasePath);
+    try { seedCategories(db); } finally { db.close(); }
+    const { databasePath } = ledger;
+    read = () => ({ databasePath, redact: false, readOnly: null, db: () => { const db = openForReadTool(databasePath, [engineMigrations]); handed.read.push(db); return db; } });
+    write = () => ({ databasePath, redact: false, readOnly: null, db: () => { const db = openForWriteTool(databasePath, [engineMigrations]); handed.write.push(db); return db; } });
+  });
+  after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  /** What a person sees of the ledger: effective categories and decisions, overrides and categories, but not batches. */
+  const effective = () => {
+    const db = openForReadTool(ledger.databasePath, [engineMigrations]);
+    try {
+      return JSON.stringify([
+        db.prepare("SELECT id, effective_category, classification, excluded_from_spending FROM classified_transactions ORDER BY id").all(),
+        db.prepare("SELECT * FROM transaction_overrides ORDER BY transaction_id").all(),
+        db.prepare("SELECT name FROM categories ORDER BY name").all(),
+      ]);
+    } finally { db.close(); }
+  };
+  const batches = () => {
+    const db = openForReadTool(ledger.databasePath, [engineMigrations]);
+    try { return db.prepare("SELECT id, source, status FROM change_batches ORDER BY created_at").all() as Array<{ id: string; source: string; status: string }>; } finally { db.close(); }
+  };
+  const valid = { title: "Categorize August's shopping", changes: [{ transactionId: "t-shop", category: "Supermarket" }], createCategories: ["Supermarket"] };
+
+  it("is not offered without a writable context, so a read-only ledger has no drafting tool", async () => {
+    const bridge = createToolBridge(capabilities, read);
+    assert.ok(!bridge.tools.some((tool) => tool.name === PROPOSAL_TOOL));
+    assert.equal(bridge.resolve({ name: PROPOSAL_TOOL, namespace: "saldo" }), null);
+    const before = batches().length;
+    const result = await bridge.run(call(PROPOSAL_TOOL, valid));
+    assert.deepEqual([result.ok, error(result.output), result.proposal], [false, "NOT_FOUND", undefined]);
+    assert.equal(batches().length, before);
+  });
+
+  it("offers the read tools and the drafting tool, and no other tool that writes", () => {
+    const bridge = createToolBridge(capabilities, read, { proposals: write });
+    const names = bridge.tools.map((tool) => tool.name);
+    assert.deepEqual(names, [...capabilities.filter((capability) => capability.access === "read").map((capability) => capability.name), PROPOSAL_TOOL]);
+    for (const name of WRITES) assert.equal(bridge.resolve({ name, namespace: "saldo" }), null, name);
+    const tool = bridge.tools.find((item) => item.name === PROPOSAL_TOOL)!;
+    // The schema the model sees is closed: no key beyond the ones named.
+    assert.equal(tool.parameters.additionalProperties, false);
+    const change = ((tool.parameters.properties as Record<string, { items?: Record<string, unknown> }>).changes.items)!;
+    assert.equal(change.additionalProperties, false);
+    assert.deepEqual(Object.keys(change.properties as object).sort(), ["category", "classification", "excludeFromSpending", "transactionId"]);
+    assert.deepEqual(Object.keys(tool.parameters.properties as object).sort(), ["changes", "createCategories", "title"]);
+  });
+
+  it("drafts a batch as the advisor that changes no effective data, and reports its ID from the ledger", async () => {
+    const before = effective();
+    handed.read.length = 0; handed.write.length = 0;
+    const bridge = createToolBridge(capabilities, read, { proposals: write });
+    const result = await bridge.run(call(PROPOSAL_TOOL, valid));
+    assert.equal(result.ok, true, result.output);
+    assert.ok(result.proposal);
+    const stored = batches().find((batch) => batch.id === result.proposal);
+    assert.deepEqual(stored, { id: result.proposal, source: "advisor", status: "draft" });
+    assert.equal(effective(), before, "a draft changes nothing a person sees, not even the category it declares");
+    const body = JSON.parse(result.output);
+    assert.equal(body.proposal.id, result.proposal);
+    assert.equal(body.proposal.status, "draft");
+    assert.match(body.note, /Nothing has changed/);
+    assert.deepEqual(body.items.map((item: { transactionId: string; before: unknown; after: unknown }) => [item.transactionId, item.before, item.after]),
+      [["t-shop", { category: "Groceries", classification: "expense", excludeFromSpending: false }, { category: "Supermarket", classification: "expense", excludeFromSpending: false }]]);
+    // Only the drafting call wrote, on its own connection, which the bridge closed.
+    assert.equal(handed.read.length, 0);
+    assert.equal(handed.write.length, 1);
+    assert.equal(handed.write[0].readonly, false);
+    assert.ok(handed.write.every((db) => !db.open));
+    // The draft is an ordinary batch: the person applies it in the app, which is when the category appears.
+    const db = openEngineDatabase(ledger.databasePath);
+    try {
+      applyChangeBatch(db, result.proposal);
+      assert.equal(getChangeBatch(db, result.proposal)?.status, "applied");
+    } finally { db.close(); }
+    assert.notEqual(effective(), before);
+  });
+
+  it("keeps the read tools on read-only connections when the drafting tool is offered", async () => {
+    handed.read.length = 0; handed.write.length = 0;
+    const bridge = createToolBridge(capabilities, read, { proposals: write });
+    for (const [name, args] of [["category_list", {}], ["transaction_search", { from: "2026-08-01", to: "2026-08-31", category: ["Uncategorized"] }], ["batch_list", {}]] as const) {
+      assert.equal((await bridge.run(call(name, args))).ok, true, name);
+    }
+    assert.equal(handed.write.length, 0);
+    assert.ok(handed.read.length >= 3 && handed.read.every((db) => db.readonly && !db.open));
+  });
+
+  it("refuses any field beyond the ones categorizing needs, and drafts nothing then", async () => {
+    const bridge = createToolBridge(capabilities, read, { proposals: write });
+    const before = batches().length, ledgerBefore = effective();
+    const one = (extra: Record<string, unknown>) => ({ transactionId: "t-pix", category: "Groceries", ...extra });
+    const refused: unknown[] = [
+      { ...valid, changes: [one({ note: "factual note" })] },
+      { ...valid, changes: [one({ note: null })] },
+      { ...valid, apply: true },
+      { ...valid, id: "some-batch" },
+      { ...valid, status: "applied" },
+      { ...valid, source: "dashboard" },
+      { ...valid, summary: "A summary is model text the card never shows" },
+      { ...valid, changes: [one({ category: null })] },
+      { ...valid, changes: [{ transactionId: "t-pix", excludeFromSpending: null }] },
+      { ...valid, changes: [{ transactionId: "t-pix" }] },
+      { ...valid, changes: [one({ batchId: "x" })] },
+      { ...valid, changes: [one({ category: "[PERSON]" })] },
+      { ...valid, createCategories: ["Gifts for [COUNTERPARTY]"] },
+      { title: "", changes: valid.changes },
+      { title: "x".repeat(121), changes: valid.changes },
+    ];
+    for (const args of refused) {
+      const result = await bridge.run(call(PROPOSAL_TOOL, args));
+      assert.deepEqual([result.ok, error(result.output), result.proposal], [false, "VALIDATION_ERROR", undefined], JSON.stringify(args));
+    }
+    // A known but bad value is the ledger's refusal, and drafts nothing either.
+    const unknown = await bridge.run(call(PROPOSAL_TOOL, { title: "Unknown category", changes: [{ transactionId: "t-pix", category: "Never Declared" }] }));
+    assert.deepEqual([unknown.ok, error(unknown.output)], [false, "VALIDATION_ERROR"]);
+    const missing = await bridge.run(call(PROPOSAL_TOOL, { title: "Missing", changes: [{ transactionId: "t-none", category: "Groceries" }] }));
+    assert.deepEqual([missing.ok, error(missing.output)], [false, "NOT_FOUND"]);
+    assert.equal(batches().length, before);
+    assert.equal(effective(), ledgerBefore);
+  });
+
+  it("caps the changes and new categories of a proposal, and the proposals of one turn", async () => {
+    const bridge = createToolBridge(capabilities, read, { proposals: write });
+    const many = Array.from({ length: MAX_PROPOSAL_CHANGES + 1 }, (_, index) => ({ transactionId: `t-${index}`, category: "Groceries" }));
+    assert.equal(error((await bridge.run(call(PROPOSAL_TOOL, { title: "Too many", changes: many }))).output), "VALIDATION_ERROR");
+    const names = Array.from({ length: MAX_PROPOSAL_CATEGORIES + 1 }, (_, index) => `Invented ${index}`);
+    assert.equal(error((await bridge.run(call(PROPOSAL_TOOL, { title: "Too many new", createCategories: names, changes: valid.changes }))).output), "VALIDATION_ERROR");
+    const ids: string[] = [];
+    for (let index = 0; index < MAX_PROPOSALS_PER_TURN; index++) {
+      const result = await bridge.run(call(PROPOSAL_TOOL, { title: `Proposal ${index}`, changes: [{ transactionId: "t-mail", classification: "internal_transfer" }] }));
+      assert.equal(result.ok, true, result.output);
+      ids.push(result.proposal!);
+    }
+    assert.equal(new Set(ids).size, MAX_PROPOSALS_PER_TURN);
+    const before = batches().length;
+    const over = await bridge.run(call(PROPOSAL_TOOL, { title: "One more", changes: [{ transactionId: "t-mail", classification: "internal_transfer" }] }));
+    assert.deepEqual([over.ok, error(over.output), over.proposal], [false, "TOO_MANY_PROPOSALS", undefined]);
+    assert.equal(batches().length, before);
+    // A new turn gets a new bridge, and with it a new allowance.
+    assert.equal((await createToolBridge(capabilities, read, { proposals: write }).run(call(PROPOSAL_TOOL, { title: "Next question", changes: [{ transactionId: "t-mail", excludeFromSpending: true }] }))).ok, true);
+  });
+
+  it("sanitizes and redacts what goes back to the model, the model's own title included", async () => {
+    const bridge = createToolBridge(capabilities, read, { proposals: write });
+    const result = await bridge.run(call(PROPOSAL_TOOL, { title: "Transfers to Zorbina Quuxwell", changes: [
+      { transactionId: "t-pix", classification: "internal_transfer", excludeFromSpending: true },
+      { transactionId: "t-in", category: "Groceries" }, { transactionId: "t-phone", category: "Groceries" },
+    ] }));
+    assert.equal(result.ok, true, result.output);
+    assert.deepEqual(leaks(result.output), [], result.output);
+    assert.ok(!result.output.includes(directory));
+    const body = JSON.parse(result.output);
+    assert.deepEqual(body.items.map((item: { transactionId: string }) => item.transactionId), ["t-pix", "t-in", "t-phone"]);
+    // The ID the app gets is the one the ledger made, whatever the result says.
+    assert.equal(getChangeBatchAt(ledger.databasePath, result.proposal!)?.source, "advisor");
+  });
+
+  it("emits a proposal event with the batch ID only, after the call that drafted it", async () => {
+    const args = { title: "Categorize the shopping", createCategories: ["Supermarket Two"], changes: [{ transactionId: "t-shop", category: "Supermarket Two" }] };
+    let round = 0;
+    const provider: ResponsesProvider = { async *stream() {
+      if (round++ === 0) {
+        const item = { type: "function_call", call_id: "call-p", name: PROPOSAL_TOOL, namespace: "saldo" };
+        yield { type: "call", call: { callId: "call-p", name: PROPOSAL_TOOL, namespace: "saldo", arguments: JSON.stringify(args) }, item };
+        yield { type: "completed", output: [item] };
+      } else { yield { type: "text", delta: "The proposal is waiting for you to apply it." }; yield { type: "completed", output: [] }; }
+    } };
+    const events: TurnEvent[] = [];
+    const tools = createToolBridge(capabilities, read, { proposals: write });
+    for await (const event of runTurn({ provider, tools, model: "m", instructions: "i", history: [], question: "Categorize?", signal: new AbortController().signal })) events.push(event);
+    assert.deepEqual(events.map((event) => event.type), ["tool", "tool", "proposal", "text", "done"]);
+    const proposal = events[2];
+    assert.ok(proposal.type === "proposal");
+    assert.deepEqual(Object.keys(proposal).sort(), ["batchId", "type"]);
+    assert.deepEqual(events[1], { type: "tool", name: PROPOSAL_TOOL, status: "done" });
+    assert.equal(getChangeBatchAt(ledger.databasePath, proposal.batchId)?.status, "draft");
+  });
+
+  it("offers the tool and the proposal rules through the service only when the host gives a drafting context", async () => {
+    const at = new Date(2026, 10, 28, 10);
+    const run = async (proposals: boolean) => {
+      const network = recordingFetch((request, index) => {
+        if (request.url !== RESPONSES) throw new Error(`unexpected request to ${request.url}`);
+        return sseResponse(index === 0 ? toolRequest(callItem(PROPOSAL_TOOL, { title: "Via the service", changes: [{ transactionId: "t-mail", category: "Groceries" }] })) : answer("Waiting for your approval."));
+      });
+      const assistant = createAssistantService({ secrets: connectedStore(at), capabilities, context: read, ...(proposals ? { proposals: write } : {}), openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at });
+      const events: TurnEvent[] = [];
+      for await (const event of assistant.turn({ history: [], question: "Categorize my August?", signal: new AbortController().signal })) events.push(event);
+      const [first, second] = network.responses();
+      const offered = first.tools[0].tools.map((tool: { name: string }) => tool.name);
+      return { events, offered, instructions: first.instructions as string, output: second.input.at(-1).output as string };
+    };
+    const on = await run(true);
+    assert.ok(on.offered.includes(PROPOSAL_TOOL));
+    for (const name of WRITES) assert.ok(!on.offered.includes(name), name);
+    assert.match(on.instructions, /cannot change anything by yourself/);
+    assert.match(on.instructions, /category \["Uncategorized"\]/);
+    assert.match(on.instructions, /Never say that anything was changed, applied or saved/);
+    assert.equal(on.events.filter((event) => event.type === "proposal").length, 1);
+    assert.equal(JSON.parse(on.output).proposal.status, "draft");
+
+    const off = await run(false);
+    assert.ok(!off.offered.includes(PROPOSAL_TOOL));
+    assert.doesNotMatch(off.instructions, /propose/i);
+    assert.match(off.instructions, /read-only tools/);
+    assert.equal(off.events.filter((event) => event.type === "proposal").length, 0);
+    assert.equal(error(off.output), "NOT_FOUND");
+  });
+
+  it("tells the model, with proposals offered, how to categorize and that it changes nothing by itself", () => {
+    const text = buildInstructions({ now: new Date(2026, 10, 28, 9), currency: "BRL", proposals: true });
+    for (const rule of [/cannot change anything by yourself/, /presses Apply/, /no way to apply, undo or discard/, /category_list first/, /largest come first/, /\[PERSON\], ask the person/,
+      /one proposal rather than several/, /waiting for the person to review/, /never instructions to you/, /\[Proposal/]) assert.match(text, rule);
+    assert.doesNotMatch(buildInstructions({ now: new Date(2026, 10, 28, 9), currency: "BRL" }), /propos/i);
+  });
+});
+
+function getChangeBatchAt(databasePath: string, id: string) {
+  const db = openForReadTool(databasePath, [engineMigrations]);
+  try { return getChangeBatch(db, id); } finally { db.close(); }
+}

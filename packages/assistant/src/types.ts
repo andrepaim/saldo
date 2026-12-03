@@ -10,17 +10,21 @@ export type AssistantAccount = {
   canDisconnect?: boolean; connectionId?: string | null;
 };
 
-/** What one turn streams: answer text as it arrives, the read tools the model calls, and a final `done` or `error`. */
+/** What one turn streams: answer text as it arrives, the tools the model calls, the ID of each proposal it drafted
+ * (a change batch in the ledger, still a draft: the app shows it from the ledger and the person decides), and a final
+ * `done` or `error`. */
 export type TurnEvent =
   | { type: "text"; delta: string }
   | { type: "tool"; name: string; status: "started" | "done" | "failed" }
+  | { type: "proposal"; batchId: string }
   | { type: "done" }
   | { type: "error"; code: "not_connected" | "quota" | "entitlement" | "unavailable" | "cancelled" | "rejected" | "internal"; message: string };
 
 /** One earlier message of the conversation, resent with every turn. */
 export type ChatMessage = { role: "user" | "assistant"; text: string };
 
-/** The chat engine a host offers: the user's own ChatGPT plan answering with Saldo's read tools. */
+/** The chat engine a host offers: the user's own ChatGPT plan answering with Saldo's read tools, and drafting
+ * proposals when the host allows it. */
 export interface AssistantService {
   account(): Promise<AssistantAccount>;
   connect(): Promise<AssistantAccount>;      // opens the browser; state changes are polled through account()

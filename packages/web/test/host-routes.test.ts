@@ -7,6 +7,7 @@ import type { FastifyInstance, InjectOptions } from "fastify";
 import { createApp } from "../src/app.js";
 import { openEngineDatabase } from "@saldo/engine/database";
 import { PLUGGY_SECRET } from "@saldo/core/sync-service";
+import { createChangeBatch } from "@saldo/core/changes";
 import { SaldoError } from "@saldo/core/errors";
 import { ASSISTANT_ROUTES, fakeHost, HOST_ROUTES, INVENTED_CLIENT_ID, INVENTED_SECRET, INVENTED_TOKEN, readEvents, registeredRoutes } from "./host-fakes.js";
 
@@ -277,6 +278,34 @@ describe("host routes: chat turns", () => {
     assert.equal(seen?.signal.aborted, false);
     // History may be left out on the first question.
     assert.equal((await turn({ question: "First?" })).statusCode, 200);
+  });
+
+  it("streams a proposal as its ID alone, which the page reads, applies and undoes through the ledger's own routes", async () => {
+    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-p', '{}', '2026-08-20')").run();
+    db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank-p', 'item-p', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 100, 'BRL', '{}', '2026-08-20')").run();
+    db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, status, payment_data_json, raw_json, synced_at)
+      VALUES ('t-p', 'bank-p', '2026-08-09T12:00:00.000Z', 'MERCADO INVENTADO', -12.5, 'BRL', 'Uncategorized', 'DEBIT', 'POSTED', '{}', '{}', '2026-08-20')`).run();
+    // The assistant drafts in the ledger and reports the draft's ID; the fake stands in for that.
+    const draft = createChangeBatch(db, { title: "Invented proposal", source: "advisor", createCategories: ["Invented Groceries"], changes: [{ transactionId: "t-p", category: "Invented Groceries" }] });
+    fakes.assistant.state.script = async function* () {
+      yield { type: "tool", name: "propose_corrections", status: "started" };
+      yield { type: "tool", name: "propose_corrections", status: "done" };
+      yield { type: "proposal", batchId: draft.id };
+      yield { type: "done" };
+    };
+    const { events } = readEvents((await turn({ question: "Categorize my August?" })).body);
+    assert.deepEqual(events.slice(2), [{ type: "proposal", batchId: draft.id }, { type: "done" }]);
+    const category = () => (db.prepare("SELECT effective_category AS category FROM classified_transactions WHERE id = 't-p'").get() as { category: string }).category;
+    const shown = JSON.parse((await request(app, "GET", `/api/change-batches/${draft.id}`)).body);
+    assert.deepEqual([shown.status, shown.source, shown.createdCategories, shown.items[0].preview.description], ["draft", "advisor", ["Invented Groceries"], "MERCADO INVENTADO"]);
+    assert.equal(category(), "Uncategorized");
+    assert.equal(JSON.parse((await request(app, "POST", `/api/change-batches/${draft.id}/apply`)).body).status, "applied");
+    assert.equal(category(), "Invented Groceries");
+    // A refused decision says why in the ledger's words.
+    const again = await request(app, "POST", `/api/change-batches/${draft.id}/discard`);
+    assert.deepEqual([again.statusCode, JSON.parse(again.body).error], [409, "Only draft batches can be discarded; this batch is applied."]);
+    assert.equal(JSON.parse((await request(app, "POST", `/api/change-batches/${draft.id}/undo`)).body).status, "undone");
+    assert.equal(category(), "Uncategorized");
   });
 
   it("hands the connection ID of the conversation to the assistant, and refuses one that is not a bounded string", async () => {

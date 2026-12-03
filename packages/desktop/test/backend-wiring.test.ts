@@ -9,11 +9,11 @@ import { runTurn } from "@saldo/assistant/turn";
 import type { TurnEvent } from "@saldo/assistant/types";
 import { openDatabase, type SqliteDatabase } from "@saldo/core/database";
 import { coreCapabilities } from "@saldo/core/mcp/registry";
-import { openForReadTool } from "@saldo/core/mcp/server";
+import { openForReadTool, openForWriteTool } from "@saldo/core/mcp/server";
 import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { type CallMain, remoteOpenExternal, remoteSchedule, remoteSecrets, remoteShell } from "../src/host-adapters.js";
-import { readToolContext } from "../src/read-context.js";
+import { chatLedger, readToolContext } from "../src/read-context.js";
 
 function recordingCall(answers: Record<string, unknown> = {}) {
   const calls: Array<[string, unknown]> = [];
@@ -113,6 +113,32 @@ describe("read tool context", () => {
     assert.match(outputs[1], /"transactions":1\b/);
     assert.ok(handed.length >= 2);
     assert.ok(handed.every((db) => !db.open), "the bridge closed every connection it was given");
+  });
+
+  it("gives the drafting tool its own writable connection, and none in read-only mode", async () => {
+    const file = ledger("drafts.db", (db) => {
+      db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+      db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 100, 'BRL', '{}', '2026-08-20')").run();
+      db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, status, payment_data_json, raw_json, synced_at)
+        VALUES ('t-1', 'bank', '2026-08-09T12:00:00.000Z', 'MERCADO INVENTADO', -12.5, 'BRL', 'Groceries', 'DEBIT', 'POSTED', '{}', '{}', '2026-08-20')`).run();
+      db.prepare("INSERT INTO categories (name, source, created_at) VALUES ('Groceries', 'imported', '2026-08-20')").run();
+    });
+    const writes: SqliteDatabase[] = [];
+    const opener = { ...recording().opener, openForWriteTool: (path: string, migrations: Parameters<typeof openForWriteTool>[1]) => { const db = openForWriteTool(path, migrations); writes.push(db); return db; } };
+    const off = chatLedger(file, opener, true);
+    assert.equal(off.proposals, undefined, "read-only mode offers no drafting context");
+    const on = chatLedger(file, opener, false);
+    assert.ok(on.proposals);
+    const read = on.context().db();
+    try { assert.equal(read.readonly, true, "the read tools still read"); } finally { read.close(); }
+    const bridge = createToolBridge(capabilities, on.context, { proposals: on.proposals });
+    const result = await bridge.run({ callId: "call-1", name: "propose_corrections", namespace: "saldo", arguments: JSON.stringify({ title: "Invented proposal", changes: [{ transactionId: "t-1", classification: "other" }] }) });
+    assert.equal(result.ok, true, result.output);
+    assert.ok(result.proposal);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].readonly, false);
+    assert.equal(writes[0].open, false, "the bridge closed the writable connection");
+    assert.equal(createToolBridge(capabilities, off.context, {}).resolve({ name: "propose_corrections", namespace: "saldo" }), null);
   });
 
   it("refuses a ledger whose engine tables are behind, without migrating it", async () => {

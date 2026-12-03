@@ -1,7 +1,8 @@
 /**
- * One user turn: ask the model, stream its text, run the read tools it asks for, send their results back with the
- * whole history, and repeat until it answers. Every request carries the full context, since nothing is stored
- * upstream. A turn ends with exactly one `done` or one `error` event.
+ * One user turn: ask the model, stream its text, run the tools it asks for (the read tools, and the one that drafts a
+ * proposal when it is offered), send their results back with the whole history, and repeat until it answers. Every
+ * request carries the full context, since nothing is stored upstream. A turn ends with exactly one `done` or one
+ * `error` event.
  */
 import type { ResponsesProvider } from "./chatgpt/client.js";
 import {
@@ -145,6 +146,9 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
         const result = await tools.run(call, signal);
         if (signal.aborted) throw cancelled();
         yield { type: "tool", name, status: result.ok ? "done" : "failed" };
+        // Only the ID: the page reads the draft from the ledger itself, so no ledger text and nothing the model wrote
+        // reaches it this way.
+        if (result.proposal) yield { type: "proposal", batchId: result.proposal };
         const output = truncate(result.output, budget, OUTPUT_LIMIT);
         budget -= output.length;
         send(call.callId, output);
