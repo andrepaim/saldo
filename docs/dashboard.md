@@ -65,7 +65,8 @@ spending; income is what it counts as income. Pending charges dated ahead are
 never included. Only amounts in the ledger's main currency (the one most
 accounts use) are added up; anything in another currency is named in a note
 under the total, unconverted. A transaction that records no currency of its
-own is in its account's, in the totals, the list and its details alike. A
+own is in its account's, and in BRL when the account records none either (a
+blank code counts as none), in the totals, the list and its details alike. A
 merchant is the person or business a PIX or transfer names, and otherwise the
 description without its installment marker; a transaction with neither is
 under **No description**. A category or merchant name longer than a

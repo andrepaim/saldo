@@ -167,6 +167,12 @@ const ACTIVITY_SORT = {
 
 export const ACTIVITY_SORT_FIELDS = Object.keys(ACTIVITY_SORT) as Array<keyof typeof ACTIVITY_SORT>;
 
+/** A transaction's effective currency: its own, else its account's, else BRL, a blank code counting as none. The
+ * proposal preview in changes.ts writes the same rule; keep the two identical. */
+const effectiveCurrencySql = (transaction: string, account: string) => `COALESCE(NULLIF(${transaction}, ''), NULLIF(${account}, ''), 'BRL')`;
+/** An account's currency, a blank code counting as none. */
+const accountCurrencySql = (account: string) => `COALESCE(NULLIF(${account}, ''), 'BRL')`;
+
 /** A text field of a provider payload, or NULL when its path holds an object, an array, a number or nothing:
  * json_extract hands an object or array back as JSON text, which a read would pass on as a name or a date, provider
  * fields and all. `path` is always a literal from this code, never input. */
@@ -331,7 +337,7 @@ const CARD_SUMMARY_SELECT = `
     ROUND(COALESCE(json_extract(raw_json, '$.creditData.availableCreditLimit'), 0), 2) AS availableLimit,
     ${jsonTextSql("raw_json", "$.creditData.balanceDueDate")} AS dueDate,
     ROUND(COALESCE(json_extract(raw_json, '$.creditData.minimumPayment'), 0), 2) AS minimumPayment,
-    COALESCE(currency_code, 'BRL') AS currency
+    ${accountCurrencySql("currency_code")} AS currency
   FROM accounts
 `;
 
@@ -496,7 +502,7 @@ function cardPurchases(db: SqliteDatabase, from: string, to: string) {
   return db.prepare(`
     SELECT ct.account_id AS accountId, ct.account_name AS accountName,
       substr(${jsonTextSql("ct.raw_json", "$.creditCardMetadata.cardNumber")}, -4) AS cardNumber, -- final digits only
-      COALESCE(NULLIF(ct.currency_code, ''), a.currency_code, 'BRL') AS currency,
+      ${effectiveCurrencySql("ct.currency_code", "a.currency_code")} AS currency,
       date(ct.transaction_date) AS date, ct.effective_description AS description,
       COALESCE(ct.effective_category, 'Uncategorized') AS category, ABS(ct.amount) AS amount
     FROM classified_transactions ct JOIN accounts a ON a.id = ct.account_id
@@ -513,7 +519,7 @@ function cardPurchases(db: SqliteDatabase, from: string, to: string) {
 export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from" | "to"> = {}) {
   const { from, to } = dates(filters);
   const currency = (db.prepare(`
-    SELECT COALESCE(currency_code, 'BRL') AS currency FROM accounts WHERE type = 'CREDIT'
+    SELECT ${accountCurrencySql("currency_code")} AS currency FROM accounts WHERE type = 'CREDIT'
     GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1
   `).get() as { currency: string } | undefined)?.currency ?? "BRL";
   const rows = cardPurchases(db, from, to);
@@ -613,7 +619,7 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
     SELECT date(b.due_date) AS dueDate, b.account_id AS accountId, COALESCE(a.marketing_name, a.name, 'Card') AS accountName,
       ROUND(COALESCE(b.total_amount, 0), 2) AS amount
     FROM bills b JOIN accounts a ON a.id = b.account_id
-    WHERE a.type = 'CREDIT' AND COALESCE(NULLIF(b.currency_code, ''), a.currency_code, 'BRL') = @currency
+    WHERE a.type = 'CREDIT' AND ${effectiveCurrencySql("b.currency_code", "a.currency_code")} = @currency
       AND date(b.due_date) BETWEEN date(@from) AND date(@to)
     ORDER BY b.due_date
   `).all({ currency, from, to }) as Array<{ dueDate: string; accountId: string; accountName: string; amount: number }>;
@@ -862,7 +868,7 @@ function flowRows(db: SqliteDatabase, direction: FlowDirection, from: string, to
   const kind = direction === "spending" ? "ct.classification = 'expense' AND ct.excluded_from_spending = 0" : "ct.classification = 'income'";
   return db.prepare(`
     SELECT ct.id, ct.transaction_date AS postedAt, date(ct.transaction_date) AS date, ABS(ct.amount) AS amount,
-      COALESCE(NULLIF(ct.currency_code, ''), a.currency_code, 'BRL') AS currency, ct.effective_category AS category,
+      ${effectiveCurrencySql("ct.currency_code", "a.currency_code")} AS currency, ct.effective_category AS category,
       CASE WHEN ${uncategorizedSql("ct.effective_category")} THEN 1 ELSE 0 END AS uncategorized,
       ct.account_id AS accountId, ct.account_type AS accountType, upper(COALESCE(ct.operation_type, '')) AS rail,
       ct.effective_description AS description, ${counterpartyExpression()} AS counterparty
@@ -889,7 +895,7 @@ const flowMerchant = (row: FlowRow) => (row.counterparty && collapseSpaces(row.c
 // accounts use, so amounts are only ever added within one currency) and the card accounts that can be sources.
 function flowScope(db: SqliteDatabase, filters: FlowFilters) {
   const currency = (db.prepare(`
-    SELECT COALESCE(NULLIF(currency_code, ''), 'BRL') AS currency FROM accounts
+    SELECT ${accountCurrencySql("currency_code")} AS currency FROM accounts
     GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1
   `).get() as { currency: string } | undefined)?.currency ?? "BRL";
   const cards = new Map((db.prepare(`SELECT id, COALESCE(marketing_name, name, 'Account') AS name FROM accounts WHERE type = 'CREDIT'`)
