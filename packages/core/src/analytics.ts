@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { validationError } from "./errors.js";
 import { isOwnerNameSql } from "./local-rules.js";
-import { jsonScalarSql, jsonTextSql } from "./provider-json.js";
+import { COUNT_TYPES, jsonScalarSql, jsonTextSql } from "./provider-json.js";
 
 export type Filters = {
   from?: string;
@@ -174,7 +174,8 @@ const effectiveCurrencySql = (transaction: string, account: string) => `COALESCE
 /** An account's currency, a blank code counting as none. */
 const accountCurrencySql = (account: string) => `COALESCE(NULLIF(${account}, ''), 'BRL')`;
 
-const jsonNumberSql = (column: string, path: string) => jsonScalarSql(column, path, ["integer", "real"]);
+// A card number may come as text or as a JSON integer; only its final digits are ever read.
+const cardTailSql = (column: string, path: string) => jsonScalarSql(column, path, ["text", "integer"]);
 
 const counterpartyExpression = (alias = "ct") => `COALESCE(
   ${alias}.enriched_counterparty,
@@ -438,13 +439,13 @@ function getCardInstallments(db: SqliteDatabase, id: string) {
   const rows = db.prepare(`
     SELECT
       ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
-      ${jsonNumberSql("raw_json", "$.creditCardMetadata.totalInstallments")} AS total,
+      ${jsonScalarSql("raw_json", "$.creditCardMetadata.totalInstallments", COUNT_TYPES)} AS total,
       COALESCE(description, description_raw, 'Purchase') AS description,
       ROUND(ABS(amount), 2) AS amount,
       (datetime(transaction_date) > datetime('now')) AS isFuture
     FROM transactions
     WHERE account_id = ?
-      AND ${jsonNumberSql("raw_json", "$.creditCardMetadata.totalInstallments")} > 1
+      AND ${jsonScalarSql("raw_json", "$.creditCardMetadata.totalInstallments", COUNT_TYPES)} > 1
   `).all(id) as Array<{ purchaseDate: string | null; total: number; description: string; amount: number; isFuture: number }>;
 
   type Plan = { description: string; totalInstallments: number; paid: number; remaining: number; perInstallment: number; remainingAmount: number };
@@ -497,7 +498,7 @@ function monthsBetween(from: string, to: string) {
 function cardPurchases(db: SqliteDatabase, from: string, to: string) {
   return db.prepare(`
     SELECT ct.account_id AS accountId, ct.account_name AS accountName,
-      substr(${jsonTextSql("ct.raw_json", "$.creditCardMetadata.cardNumber")}, -4) AS cardNumber, -- final digits only
+      substr(${cardTailSql("ct.raw_json", "$.creditCardMetadata.cardNumber")}, -4) AS cardNumber, -- final digits only
       ${effectiveCurrencySql("ct.currency_code", "a.currency_code")} AS currency,
       date(ct.transaction_date) AS date, ct.effective_description AS description,
       COALESCE(ct.effective_category, 'Uncategorized') AS category, ABS(ct.amount) AS amount
@@ -535,7 +536,7 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
   // One card account can carry several plastics (an additional card for a spouse, a virtual card),
   // which Pluggy tells apart only by the final digits on each purchase.
   const additional = new Set((db.prepare(`
-    SELECT a.id || '|' || substr(${jsonTextSql("extra.value", "$.number")}, -4) AS key
+    SELECT a.id || '|' || substr(${cardTailSql("extra.value", "$.number")}, -4) AS key
     FROM accounts a, json_each(COALESCE(json_extract(a.raw_json, '$.creditData.additionalCards'), '[]')) extra
     WHERE a.type = 'CREDIT'
   `).all() as Array<{ key: string }>).map((row) => row.key));

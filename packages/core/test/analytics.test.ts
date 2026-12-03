@@ -402,6 +402,22 @@ describe("card spending across every card", () => {
     assert.deepEqual(master.map((plastic) => [plastic.number, plastic.additional, plastic.spending]), [["1111", false, 200], ["9999", true, 150], [null, false, 50]]);
   });
 
+  it("reads a card tail sent as a JSON number like the same tail sent as text", () => {
+    const plastics = () => getCardSpending(db, period).plastics.filter((plastic) => plastic.accountId === "master").map((plastic) => [plastic.number, plastic.additional, plastic.spending]);
+    const asText = plastics();
+    const set = (sql: string) => db.prepare(sql).run();
+    try {
+      set(`UPDATE accounts SET raw_json = '{"creditData":{"additionalCards":[{"number":9999}]}}' WHERE id = 'master'`);
+      set(`UPDATE transactions SET raw_json = '{"creditCardMetadata":{"cardNumber":1111}}' WHERE id = 'market-5'`);
+      set(`UPDATE transactions SET raw_json = '{"creditCardMetadata":{"cardNumber":9999}}' WHERE id = 'market-7'`);
+      assert.deepEqual(plastics(), asText);
+    } finally {
+      set(`UPDATE accounts SET raw_json = '{"creditData":{"additionalCards":[{"number":"9999"}]}}' WHERE id = 'master'`);
+      set(`UPDATE transactions SET raw_json = '{"creditCardMetadata":{"cardNumber":"1111"}}' WHERE id = 'market-5'`);
+      set(`UPDATE transactions SET raw_json = '{"creditCardMetadata":{"cardNumber":"9999"}}' WHERE id = 'market-7'`);
+    }
+  });
+
   it("keeps a card's detail totals in the card's own currency", () => {
     const detail = getCardDetail(db, "master", period);
     assert.ok(detail);
