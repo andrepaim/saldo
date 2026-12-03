@@ -79,7 +79,9 @@ async function init(params: InitParams): Promise<{ port: number }> {
   // company_lookup's requests go out from here, the backend's Node process, with Node's own fetch: no window, and so
   // none of the renderer's request filters, sees them. Its cache is saved only outside read-only mode.
   const companies = { fetch: (url: string, init: RequestInit) => fetch(url, init), version: params.version, ...(companyCache ? { cache: companyCache } : {}) };
-  const assistant = createAssistantService({ secrets, capabilities, openExternal: remoteOpenExternal(call), ...chat, companies });
+  // company_web_lookup sends one merchant name to a sealed web search on the same ChatGPT plan, nothing else from the
+  // ledger (packages/assistant/src/web-lookup.ts); it needs no other host and works in read-only mode too.
+  const assistant = createAssistantService({ secrets, capabilities, openExternal: remoteOpenExternal(call), ...chat, companies, webLookup: true });
   // The status from before this launch is the baseline, taken before anything can start a run: a failure left over
   // from last time is not a new one.
   previous = await sync.status().catch(() => null);
