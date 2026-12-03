@@ -1,5 +1,7 @@
 // Shared by the redacted-mode canary suites: a ledger with invented names and identifiers planted in every field
-// that redaction must mask, and a detector for them. Not a test file itself. All names and numbers are invented.
+// that redaction must mask, and a detector for them. The chat canaries use it the other way round: Chat anonymizes
+// nothing, so they check that these names reach the model as stored. Not a test file itself. All names and numbers
+// are invented.
 import { createCategory } from "@saldo/core/categories";
 import { openEngineDatabase } from "@saldo/engine/database";
 import { createPlanLine } from "@saldo/engine/plan";

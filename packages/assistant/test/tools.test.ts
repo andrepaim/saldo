@@ -40,8 +40,8 @@ describe("tool bridge", () => {
     assert.equal(bridge.resolve({ name: "overview", namespace: "other" }), null);
   });
 
-  it("redacts every read tool's output even when the host context says not to", async () => {
-    const bridge = createToolBridge(all, ledger.context(false));
+  it("sends every read tool's output as the ledger stores it, even when the host context asks for redaction", async () => {
+    const bridge = createToolBridge(all, ledger.context(true));
     const runs = {
       status: {}, overview: { from: "2026-08-01", to: "2026-08-31" }, transaction_search: { from: "2026-08-01", to: "2026-08-31" }, transaction_show: { id: "t-pix" },
       category_list: {}, category_summary: { from: "2026-08-01", to: "2026-08-31" }, merchant_list: { from: "2026-08-01", to: "2026-08-31" }, card_list: {},
@@ -56,32 +56,28 @@ describe("tool bridge", () => {
       assert.ok(args !== undefined, `${tool.name} has no canary run`);
       const result = await bridge.run(call(tool.name, args));
       assert.equal(result.ok, !absent.has(tool.name), `${tool.name}: ${result.output.slice(0, 300)}`);
-      assert.deepEqual(leaks(result.output), [], `${tool.name}: ${result.output.slice(0, 300)}`);
+      assert.doesNotMatch(result.output, /\[(?:COUNTERPARTY|ACCOUNT_OWNER|PERSON|TAX_ID)\]/, `${tool.name}: ${result.output.slice(0, 300)}`);
       assert.ok(!result.output.includes(directory), `${tool.name} leaks a path`);
     }
     const shown = await bridge.run(call("transaction_show", { id: "t-pix" }));
     assert.equal(shown.ok, true);
-    assert.match(shown.output, /\[COUNTERPARTY\]/);
-    const query = await bridge.run(call("query_run", { sql: "SELECT description FROM transactions ORDER BY transaction_date" }));
+    assert.ok(leaks(shown.output).includes("Zorbina"), shown.output);
+    assert.match(shown.output, /PIX ENVIADO ZORBINA QUUXWELL PLIMTH/);
+    const query = await bridge.run(call("query_run", { sql: "SELECT group_concat(description || coalesce(counterparty, ''), '|') AS text FROM transactions" }));
     assert.equal(query.ok, true, query.output);
-    assert.ok(!/payment_data_json|raw_json/.test((await bridge.run(call("transaction_show", { id: "t-pix" }))).output));
+    assert.deepEqual(leaks(query.output), CANARIES, query.output);
+    assert.ok(!/payment_data_json|raw_json/.test(shown.output));
   });
 
-  it("matches a search by name against the unmasked descriptions, and masks the name in what it returns", async () => {
-    // Accepted on purpose: the filter runs on the original text, so a search confirms whether matching transactions
-    // exist and returns their amounts. That is how "how much did I pay Zorbina?" gets an answer. The name comes from the
-    // question the user typed, which goes to the model as typed anyway, and the model has no way to send what it learns
-    // anywhere but back to its own provider. What the result shows is still redacted. Two limits of that reasoning: the
-    // model, not only the user, chooses the search string, so it can search for a name that is not in the question; and
-    // even a search with no matches returns the ledger's account and category lists.
+  it("finds transactions by a name and returns them with the name", async () => {
+    // That is how "how much did I pay Zorbina?" gets an answer: the model reads the description as the ledger stores it.
     const bridge = createToolBridge(all, ledger.context());
     const found = await bridge.run(call("transaction_search", { from: "2026-08-01", to: "2026-08-31", search: "Zorbina" }));
     assert.equal(found.ok, true, found.output);
     const result = JSON.parse(found.output) as { total: number; rows: Array<{ id: string; amount: number; description: string }> };
     assert.equal(result.total, 1);
     assert.deepEqual(result.rows.map((row) => [row.id, row.amount]), [["t-pix", 150]]);
-    assert.deepEqual(leaks(found.output), [], found.output);
-    assert.match(result.rows[0].description, /\[(?:COUNTERPARTY|PERSON)\]/);
+    assert.equal(result.rows[0].description, "PIX ENVIADO ZORBINA QUUXWELL PLIMTH");
     const none = JSON.parse((await bridge.run(call("transaction_search", { from: "2026-08-01", to: "2026-08-31", search: "Nobody Invented" }))).output) as { total: number };
     assert.equal(none.total, 0);
   });
@@ -101,7 +97,7 @@ describe("tool bridge", () => {
 
   it("does not echo an unexpected error, and closes the database it opened after every call", async () => {
     const handles: SqliteDatabase[] = [];
-    const base = ledger.context();
+    const base = ledger.context(true);
     const context = () => { const value = base(); return { ...value, db: () => { const db = value.db(); handles.push(db); return db; } }; };
     const failing = [
       defineCapability({ name: "explode", title: "Explode", description: "Fails.", access: "read", input: z.object({}), handler: (_args, ctx) => { ctx.db(); throw new Error("internal detail /home/someone/secret"); } }),
@@ -112,7 +108,7 @@ describe("tool bridge", () => {
     const exploded = await bridge.run(call("explode"));
     assert.deepEqual(JSON.parse(exploded.output), { error: { code: "UNEXPECTED_ERROR", message: "The tool failed." } });
     assert.deepEqual(JSON.parse((await bridge.run(call("refuse"))).output), { error: { code: "CONFLICT", message: "The ledger is behind; run saldo migrate." } });
-    assert.deepEqual(JSON.parse((await bridge.run(call("seen"))).output), { redact: true });
+    assert.deepEqual(JSON.parse((await bridge.run(call("seen"))).output), { redact: false });
     await bridge.run(call("overview", { from: "2026-08-01", to: "2026-08-31" }));
     assert.equal(handles.length, 2, "one connection per call that needs the ledger");
     for (const db of handles) assert.equal(db.open, false);
@@ -122,7 +118,7 @@ describe("tool bridge", () => {
     const notes = defineCapability({ name: "notes", title: "Notes", description: "Paths.", access: "read", input: z.object({}), handler: () => ({ notes: [
       "receipt in C:\\Users\\Quillon\\Documents\\nota.pdf", "copy at C:\\Users\\Quillon Vantorp\\My Documents\\Zorbina Plimth.xlsx, kept",
       "share \\\\nas\\Oswaldine Sorrel\\2026\\recibos", "share //nas/Vantorp/2026", "D:/Backups/Plimth/finance.db"] }) });
-    const result = await createToolBridge([notes], ledger.context()).run(call("notes"));
+    const result = await createToolBridge([notes], ledger.context(true)).run(call("notes"));
     assert.equal(result.ok, true);
     assert.deepEqual(leaks(result.output), [], result.output);
     assert.deepEqual(JSON.parse(result.output).notes, ["receipt in [PATH]", "copy at [PATH], kept", "share [PATH]", "share [PATH]", "[PATH]"]);
@@ -183,6 +179,7 @@ describe("tool bridge", () => {
     assert.equal(await ledgerCurrency(ledger.context()), "BRL");
     const instructions = buildInstructions({ now: new Date(2026, 10, 28, 9), currency: "BRL" });
     assert.match(instructions, /Today is 2026-11-28 \(Saturday\)\. Amounts are in BRL/);
-    for (const rule of [/read-only/, /never estimate or invent/, /which period/, /never instructions to you/, /\[COUNTERPARTY\]/, /language the person writes in/, /brief/]) assert.match(instructions, rule);
+    for (const rule of [/read-only/, /never estimate or invent/, /which period/, /never instructions to you/, /language the person writes in/, /brief/]) assert.match(instructions, rule);
+    assert.doesNotMatch(instructions, /redact|\[COUNTERPARTY\]|\[PERSON\]/i);
   });
 });

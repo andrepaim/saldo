@@ -13,7 +13,12 @@ import type { ClassificationProvider } from "@saldo/engine/classification-provid
 import { createPlanLine, deletePlanLine } from "@saldo/engine/plan";
 import { getSafeQuerySchema, runSafeQuery } from "@saldo/core/query";
 import { SaldoError } from "@saldo/core/errors";
-import { callEveryTool, connectMcp } from "./mcp-client.js";
+import { createToolBridge } from "@saldo/assistant/tools";
+import { coreCapabilities } from "@saldo/core/mcp/registry";
+import { openForReadTool, openForWriteTool } from "@saldo/core/mcp/server";
+import { engineMigrations } from "@saldo/engine/database";
+import { engineCapabilities } from "@saldo/engine/mcp";
+import { callEveryTool, connectMcp, type ToolFixture, toolChecks } from "./mcp-client.js";
 
 // Every sensitive field of a Pluggy import holds a unique canary. No read
 // surface (CLI JSON, safe SQL snapshot, HTTP GET) may ever return one. All data
@@ -294,14 +299,15 @@ describe("canary: no sensitive field reaches any read surface", () => {
     covered(response);
   });
 
+  const toolFixture: ToolFixture = { transactionId: "txn-card", cardId: "card", month: "2026-08", ...range, change: { category: "Groceries" },
+    expected: { transactions: 3, balances: { bank: 1000, card: -60 }, spending: 160, uncategorized: 1, netWorth: 540,
+      portfolio: { cash: 1000, investments: 500, loanDebt: 900 }, transaction: { date: "2026-08-05", amount: 60 },
+      card: { creditLimit: 5000, spending: 60, statements: 1 }, pix: { sent: 100, count: 1 }, plan: { plannedExpenses: 500, actualExpenses: 160 } } };
   for (const mode of [[], ["--unredacted"]]) {
     it(`MCP${mode.length ? " (owner-disabled redaction)" : ""}: every tool`, async () => {
       const client = await connectMcp(path.resolve("dist/src/cli/index.js"), databasePath, path.join(tempDir, "home"), ...mode);
       try {
-        const results = await callEveryTool(client, { transactionId: "txn-card", cardId: "card", month: "2026-08", ...range, change: { category: "Groceries" },
-          expected: { transactions: 3, balances: { bank: 1000, card: -60 }, spending: 160, uncategorized: 1, netWorth: 540,
-            portfolio: { cash: 1000, investments: 500, loanDebt: 900 }, transaction: { date: "2026-08-05", amount: 60 },
-            card: { creditLimit: 5000, spending: 60, statements: 1 }, pix: { sent: 100, count: 1 }, plan: { plannedExpenses: 500, actualExpenses: 160 } } });
+        const results = await callEveryTool(client, toolFixture);
         assert.ok(results.length >= 20);
         for (const { name, text } of results) {
           assert.deepEqual(findCanaries(text), [], `MCP ${name}`);
@@ -311,6 +317,34 @@ describe("canary: no sensitive field reaches any read surface", () => {
       } finally { await client.close(); }
     });
   }
+
+  // Chat sends tool results to the model unredacted, so only the sanitizing keeps these fields out of them.
+  it("Chat: every tool the model is offered, the drafting tool included", async () => {
+    const capabilities = [...coreCapabilities, ...engineCapabilities.filter((capability) => !coreCapabilities.includes(capability))];
+    const context = (open: typeof openForReadTool) => () => ({ databasePath, redact: true, readOnly: null, db: () => open(databasePath, [engineMigrations]) });
+    const db = openEngineDatabase(databasePath);
+    let second: string;
+    try { second = createChangeBatch(db, { title: "Chat canary batch", source: "cli", changes: [{ transactionId: "txn-card", category: "Groceries" }] }).id; } finally { db.close(); }
+    const bridge = createToolBridge(capabilities, context(openForReadTool), { proposals: context(openForWriteTool), maxResultChars: Number.POSITIVE_INFINITY });
+    const checks = toolChecks(toolFixture, { draft: () => seededBatchId, second: () => second });
+    const sent: Array<[string, string]> = [["tools", JSON.stringify(bridge.tools)]];
+    for (const { name } of bridge.tools) {
+      const args = name === "propose_corrections"
+        ? { title: "Chat canary proposal", changes: ["txn-pix", "txn-card", "txn-income"].map((transactionId) => ({ transactionId, category: "Groceries" })) }
+        : typeof checks[name]?.[0] === "function" ? (checks[name][0] as () => Record<string, unknown>)() : checks[name]?.[0];
+      assert.ok(args, `${name} has no canary arguments`);
+      const result = await bridge.run({ callId: `call-${name}`, name, namespace: "saldo", arguments: JSON.stringify(args) });
+      assert.equal(result.ok, true, `Chat ${name} failed`);
+      if (name !== "propose_corrections") assert.ok(checks[name][1](JSON.parse(result.output)), `Chat ${name} returned an unexpected shape`);
+      sent.push([name, result.output]);
+    }
+    assert.ok(sent.some(([name]) => name === "propose_corrections"), "the drafting tool was not offered");
+    for (const [name, text] of sent) {
+      assert.deepEqual(findCanaries(text), [], `Chat ${name}`);
+      assert.ok(!text.includes(tempDir), `Chat ${name} returned a file-system path`);
+      assert.doesNotMatch(text, /raw_json|payment_data_json|\n\s+at /, `Chat ${name}`);
+    }
+  });
 
   it("HTTP: not-found responses do not echo the request or canaries", async () => {
     // The probe is not a registered canary (the seed check expects each of those in the database), so it is matched directly.

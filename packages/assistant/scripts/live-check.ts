@@ -169,7 +169,7 @@ async function check(options: { dryRun: boolean; scenario: string; model?: strin
     say(`Seeding the invented demo ledger in ${home}`);
     seed(home);
     const databasePath = path.join(home, "finance.db");
-    const context = () => ({ databasePath, redact: true, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
+    const context = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
     const fetchImpl = options.dryRun ? dryRunFetch(options.scenario) : fetch;
     session = createChatGptSession({ secrets: memorySecretStore(), secretName: CHATGPT_SECRET, fetchImpl, verifyIdToken: options.dryRun ? dryRunVerifier : undefined,
       openExternal: async (url) => {

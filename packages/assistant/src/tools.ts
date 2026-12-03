@@ -1,14 +1,14 @@
 /**
  * Saldo's read capabilities as model tools, and, when the host allows it, the one tool that drafts a proposal. The
  * bridge offers only `access === "read"` of the capabilities it is given, never a write one, validates the model's
- * arguments with the tool's own schema, runs the handler with redaction on whatever the host asked for, sanitizes and
- * redacts the result as `saldo mcp` does, and caps what goes back into the request. Read tools run in the host's read
+ * arguments with the tool's own schema, runs the handler unredacted whatever the host asked for, so the model reads
+ * names, counterparties and descriptions as the ledger stores them, sanitizes the result as `saldo mcp` does (no raw
+ * provider payload, no file-system path), and caps what goes back into the request. Read tools run in the host's read
  * context; only the drafting tool runs in the separate writable one the host gives for it.
  */
 import { z } from "zod";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { SaldoError } from "@saldo/core/errors";
-import { createOutputRedactor, readRedactionNamesAt } from "@saldo/core/ledger-redaction";
 import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { type FunctionCall, type FunctionToolSpec, TOOL_NAMESPACE } from "./chatgpt/protocol.js";
@@ -47,13 +47,13 @@ export function toolParameters(schema: z.ZodObject): Record<string, unknown> {
   return { type: "object", ...parameters };
 }
 
-/** The host's context for one call, with redaction forced on and the database opened at most once and closed after,
+/** The host's context for one call, with redaction forced off and the database opened at most once and closed after,
  * as the MCP server does around each tool call. */
-export async function withLedger<T>(context: () => CapabilityContext, run: (context: CapabilityContext, opened: () => SqliteDatabase | undefined) => T | Promise<T>): Promise<T> {
+export async function withLedger<T>(context: () => CapabilityContext, run: (context: CapabilityContext) => T | Promise<T>): Promise<T> {
   const base = context();
   let db: SqliteDatabase | undefined;
   try {
-    return await run({ ...base, redact: true, db: () => db ??= base.db() }, () => db);
+    return await run({ ...base, redact: false, db: () => db ??= base.db() });
   } finally {
     if (db?.open) db.close();
   }
@@ -115,12 +115,11 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
     // An unknown name is answered in the read context: it opens nothing for writing.
     const base = tool?.context ?? context;
     const ledgerContext = signal ? () => ({ ...base(), signal }) : base;
-    return withLedger(ledgerContext, async (ledger, opened): Promise<ToolResult> => {
-      // Names come from the ledger after the call, so whatever the handler read is covered.
+    return withLedger(ledgerContext, async (ledger): Promise<ToolResult> => {
       const finish = (value: unknown, ok: boolean, proposal?: string): ToolResult => {
         let body: unknown;
-        try { body = createOutputRedactor(readRedactionNamesAt(ledger.databasePath, opened())).value(sanitizeToolValue(value)); } catch {
-          return { ok: false, output: JSON.stringify(failure("UNEXPECTED_ERROR", "The tool failed, and its result could not be redacted.")), ...(proposal ? { proposal } : {}) };
+        try { body = sanitizeToolValue(value); } catch {
+          return { ok: false, output: JSON.stringify(failure("UNEXPECTED_ERROR", "The tool failed, and its result could not be sanitized.")), ...(proposal ? { proposal } : {}) };
         }
         return { ok, output: truncate(JSON.stringify(body) ?? "null", options.maxResultChars), ...(proposal ? { proposal } : {}) };
       };

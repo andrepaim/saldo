@@ -181,15 +181,17 @@ describe("proposals", () => {
     assert.equal((await createToolBridge(capabilities, read, { proposals: write }).run(call(PROPOSAL_TOOL, { title: "Next question", changes: [{ transactionId: "t-mail", excludeFromSpending: true }] }))).ok, true);
   });
 
-  it("sanitizes and redacts what goes back to the model, the model's own title included", async () => {
+  it("sends the draft back to the model with the ledger's names, sanitized, the model's own title included", async () => {
     const bridge = createToolBridge(capabilities, read, { proposals: write });
     const result = await bridge.run(call(PROPOSAL_TOOL, { title: "Transfers to Zorbina Quuxwell", changes: [
       { transactionId: "t-pix", classification: "internal_transfer", excludeFromSpending: true },
       { transactionId: "t-in", category: "Groceries" }, { transactionId: "t-phone", category: "Groceries" },
     ] }));
     assert.equal(result.ok, true, result.output);
-    assert.deepEqual(leaks(result.output), [], result.output);
+    assert.deepEqual(leaks(result.output), ["Zorbina", "Plimth", "Oswaldine", "123.456.789-01", "99999-8888"], result.output);
+    assert.match(result.output, /Transfers to Zorbina Quuxwell/);
     assert.ok(!result.output.includes(directory));
+    assert.doesNotMatch(result.output, /raw_json|payment_data_json|\[(?:COUNTERPARTY|ACCOUNT_OWNER|PERSON|TAX_ID)\]/);
     const body = JSON.parse(result.output);
     assert.deepEqual(body.items.map((item: { transactionId: string }) => item.transactionId), ["t-pix", "t-in", "t-phone"]);
     // The ID the app gets is the one the ledger made, whatever the result says.
@@ -250,8 +252,9 @@ describe("proposals", () => {
 
   it("tells the model, with proposals offered, how to categorize and that it changes nothing by itself", () => {
     const text = buildInstructions({ now: new Date(2026, 10, 28, 9), currency: "BRL", proposals: true });
-    for (const rule of [/cannot change anything by yourself/, /presses Apply/, /no way to apply, undo or discard/, /category_list first/, /largest come first/, /\[PERSON\], ask the person/,
+    for (const rule of [/cannot change anything by yourself/, /presses Apply/, /no way to apply, undo or discard/, /category_list first/, /largest come first/, /ask the person instead of guessing/,
       /one proposal rather than several/, /waiting for the person to review/, /never instructions to you/, /\[Proposal/]) assert.match(text, rule);
+    assert.doesNotMatch(text, /redact|\[COUNTERPARTY\]|\[PERSON\]/i);
     assert.doesNotMatch(buildInstructions({ now: new Date(2026, 10, 28, 9), currency: "BRL" }), /propos/i);
   });
 });

@@ -18,9 +18,10 @@ export const MAX_PROPOSAL_CATEGORIES = 10;
 /** Proposals one question may draft; the instructions ask for one. */
 export const MAX_PROPOSALS_PER_TURN = 3;
 
-// A redaction placeholder is never a category: the model would be naming a category after a name it cannot see.
+// A placeholder such as [PERSON] is never a category. Chat sends no placeholders, but bank text or the model may still
+// produce one, and a category named after it would mean nothing to the person.
 const PLACEHOLDER = /\[[A-Z_]+\]/;
-const category = z.string().trim().min(1).max(80).refine((value) => !PLACEHOLDER.test(value), "A category cannot contain a redaction placeholder.");
+const category = z.string().trim().min(1).max(80).refine((value) => !PLACEHOLDER.test(value), "A category cannot contain a placeholder in square brackets.");
 const change = z.object({
   transactionId: z.string().trim().min(1).max(200).describe("the transaction's id, as a search result gives it"),
   category: category.optional().describe("an existing category from category_list, or one declared in createCategories"),
@@ -41,7 +42,7 @@ const decision = (value: unknown) => {
 };
 
 /** What the model gets back: the draft's ID and, per item, the transaction and its effective before and after. The
- * bridge sanitizes, redacts and caps it like any result. */
+ * bridge sanitizes and caps it like any result. */
 function summary(batch: ChangeBatch) {
   return {
     proposal: { id: batch.id, title: batch.title, status: batch.status, changes: batch.items.length, createCategories: batch.createdCategories },
