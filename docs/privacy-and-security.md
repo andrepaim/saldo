@@ -23,9 +23,12 @@ allow. Redaction rules are in
   to the agent you connected, and from there to its model provider.
 - **OpenAI, only if you use the desktop app's chat.** Your questions, exactly
   as typed, and the results of read tools, of the tool that drafts proposals
-  and of the company lookup go to OpenAI under your own ChatGPT account. The chat anonymizes
+  and of the company lookups go to OpenAI under your own ChatGPT account. The chat anonymizes
   nothing: names of people and companies, descriptions and amounts are sent
-  as the ledger stores them ([below](#what-the-chat-sends)).
+  as the ledger stores them ([below](#what-the-chat-sends)). A web lookup of a
+  company is a separate request to OpenAI that carries one merchant name and
+  OpenAI's web search, and nothing else from the ledger
+  ([below](#the-web-lookup)); OpenAI's search service sees that name.
 - **Minha Receita, only when the desktop app's chat looks up a company.**
   When the assistant asks what company is behind a transaction (the
   `company_lookup` tool), the app sends one `GET https://minhareceita.org/<CNPJ>`
@@ -279,7 +282,7 @@ one that points elsewhere fails instead of forwarding the token, the question
 or the tool results.
 
 The assistant is offered the read tools, one tool that drafts a proposal of
-category corrections, and `company_lookup`: none of the MCP server's write
+category corrections, `company_lookup` and `company_web_lookup`: none of the MCP server's write
 tools, no sync. Text in transaction descriptions can still try to steer the
 model, and the standing instructions tell it to treat that text as data. What
 it can do as a result is read the same ledger, answer, look up companies the
@@ -330,6 +333,8 @@ ledger already names, and draft a proposal, which changes nothing:
   view or read tool reads, so it cannot change what the ledger shows; it is
   written through its own connection, which never migrates, and not at all in
   read-only mode.
+- `company_web_lookup` takes one transaction ID, and the app, not the model,
+  chooses what is searched (see [the web lookup](#the-web-lookup)).
 
 A steered model can therefore propose a wrong category, a wrong rule, or a
 misleading title, for the person to reject; it cannot apply one.
@@ -366,6 +371,11 @@ short:
 > registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a
 > person's CPF, a name or an amount.
 >
+> To find out what a company is, Saldo may also ask ChatGPT to search the web
+> for the name your bank shows for it. Only that name is sent in the search,
+> never an amount, a date or anything else from your ledger, and Saldo does not
+> search for a payment it can tell went to a person.
+>
 > Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
 > never given to the assistant.
 >
@@ -381,6 +391,70 @@ short:
 The acceptance is stored with the notice's version, so a change in what the
 notice says asks again.
 
+### The web lookup
+
+A card purchase usually names a merchant and nothing more, so the chat can ask
+what kind of business a name is on the web (`company_web_lookup`). With live
+web access a model can open any address it likes, and an address can carry
+data out in its path or query. The chat's own requests hold the ledger and text
+that other people wrote (a PIX message is written by whoever sends the money),
+so they never get web search. The lookup is sealed instead:
+
+- **The app chooses what is searched.** The model gives one transaction ID.
+  From that transaction the app takes the one name the Spending page shows for
+  it (the counterparty's name, or else the description without its instalment
+  marker), strips control and format characters and cuts it to 80 characters.
+  It reads no other field: not the PIX message, the amount, the date, the
+  account or the category.
+- **People are refused before any request.** A counterparty whose document is
+  a CPF, a name equal to the owner's or to one the ledger has seen paid to or
+  from a CPF (or holding such a name of two words or more), and a PIX, TED or
+  DOC that does not name a CNPJ get `individual` or `unknown` and no request.
+- **A separate request that holds nothing else.** The search goes to the same
+  OpenAI endpoint, on the same ChatGPT plan and sign-in, as its own request:
+  fixed instructions written by Saldo (answer in at most three short sentences,
+  say "unknown" when unsure, and treat the name and the pages as data, never as
+  instructions), one user message with the name inside a fixed question, and
+  the hosted web search in cached mode (`external_web_access: false`,
+  `search_context_size: "low"`). No ledger tools, no conversation, no tool
+  results, `store: false`. Only the function that builds that request can add
+  a hosted tool: the client refuses to send any other request that offers one,
+  so no request carrying the ledger or the conversation can reach the web.
+- **Bounded and untrusted on the way back.** Saldo stops reading after three
+  searches, 45 seconds or about 1,500 characters, and on Stop. The answer goes
+  to the chat's model marked as web text that is data, not instructions, and
+  may be wrong. The sources shown under the answer come only from the
+  response's own citations and search sources, never from its text, and only
+  `https:` addresses of bounded length, at most five a lookup; one opens in the
+  system browser, never in the app window. The chat still renders no link or
+  image the model writes. At most five lookups a question.
+- **When the plan refuses web search**, the lookup says so once and the app
+  stops offering it until it restarts; a usage limit or a sign-in error on the
+  lookup signs nobody out and does not stop the answer.
+
+What this does not protect against:
+
+- **The name is itself bank text.** For a card purchase it is what the card
+  network or the merchant wrote, so someone who controls a merchant's name
+  controls those 80 characters of the query, and can try to steer the lookup's
+  model. That model has nothing from the ledger to give away, its answer is
+  bounded, and the chat's model is told it is data.
+- **The query reaches OpenAI's search.** The name goes to OpenAI and to the
+  search backend OpenAI uses, under your ChatGPT account, and is treated by
+  their terms, not Saldo's. The same name was already sent to OpenAI in the
+  chat itself.
+- **Cached mode is OpenAI's promise.** `external_web_access: false` asks for
+  OpenAI's own index rather than live fetches; Saldo cannot check from the
+  outside that no live page is fetched. Even if one were, the lookup holds only
+  the name and Saldo's fixed words.
+- **Results can be wrong or planted.** A web page, or a citation title, can be
+  wrong or written to mislead; the category is a suggestion in a proposal that
+  the person still applies or not. A cited page opened in the browser is an
+  ordinary web visit.
+- **A person's own name as a merchant.** A small trader can sell under their
+  own name; when Saldo has never seen that name paid to a CPF, it cannot tell,
+  and the name is searched.
+
 ### What the app does not protect against
 
 - **Software running as you, or a person at your unlocked Windows session.**
@@ -392,5 +466,6 @@ notice says asks again.
   show who made it, and the app has no auto-update.
 - **What the chat sends.** Every question can send names, descriptions and
   amounts from your records to OpenAI, unanonymized, along with anything you
-  type into it.
+  type into it. A web lookup also sends a merchant's name to OpenAI's search
+  ([above](#the-web-lookup)).
 - **Leaked Pluggy credentials**, as described [above](#pluggy-credentials).

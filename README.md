@@ -45,7 +45,9 @@ and a chat answers questions about your money on your own ChatGPT plan. To
 answer, it sends the relevant transactions to OpenAI as they are stored, names
 of people and companies and descriptions included. To find out what a company
 you paid is, it may look up that company's CNPJ, and nothing else, in a public
-company registry (Minha Receita). The chat cannot change
+company registry (Minha Receita), or ask ChatGPT to search the web for the
+merchant's name alone, in a separate request that carries nothing else from
+the ledger. The chat cannot change
 anything by itself: it can propose category corrections, which change nothing
 until you apply them. The app is in the same repository
 and uses the same ledger. Its per-user installer, which installs into
