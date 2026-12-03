@@ -166,11 +166,18 @@ const ACTIVITY_SORT = {
 
 export const ACTIVITY_SORT_FIELDS = Object.keys(ACTIVITY_SORT) as Array<keyof typeof ACTIVITY_SORT>;
 
+/** A text field of a provider payload, or NULL when its path holds an object, an array, a number or nothing:
+ * json_extract hands an object or array back as JSON text, which a read would pass on as a name or a date, provider
+ * fields and all. `path` is always a literal from this code, never input. */
+export const jsonTextSql = (column: string, path: string) => `CASE WHEN json_type(${column}, '${path}') = 'text' THEN json_extract(${column}, '${path}') END`;
+/** A numeric field of a provider payload, or NULL when it holds anything else. */
+const jsonNumberSql = (column: string, path: string) => `CASE WHEN json_type(${column}, '${path}') IN ('integer', 'real') THEN json_extract(${column}, '${path}') END`;
+
 const counterpartyExpression = (alias = "ct") => `COALESCE(
   ${alias}.enriched_counterparty,
   CASE WHEN ${alias}.transaction_type = 'DEBIT'
-    THEN json_extract(${alias}.payment_data_json, '$.receiver.name')
-    ELSE json_extract(${alias}.payment_data_json, '$.payer.name') END
+    THEN ${jsonTextSql(`${alias}.payment_data_json`, "$.receiver.name")}
+    ELSE ${jsonTextSql(`${alias}.payment_data_json`, "$.payer.name")} END
 )`;
 
 // One transaction as the activity table shows it (alias ct), shared by every list of transactions.
@@ -181,7 +188,7 @@ const ACTIVITY_COLUMNS = `id, transaction_date AS date, effective_description AS
       classification, inferred_classification AS inferredClassification, status,
       account_id AS accountId, account_name AS account, account_type AS accountType, account_subtype AS accountSubtype,
       operation_type AS rail, transaction_type AS transactionType, ${counterpartyExpression()} AS counterparty,
-      json_extract(raw_json, '$.creditCardMetadata.purchaseDate') AS purchaseDate,
+      ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
       is_forecast AS isForecast, has_override AS hasOverride, excluded_from_spending AS excludeFromSpending,
       (SELECT note FROM transaction_overrides WHERE transaction_id = ct.id) AS note,
       CASE WHEN enrichment_source IS NULL THEN 0 ELSE 1 END AS hasEnrichment,
@@ -256,7 +263,7 @@ export function getTransaction(db: SqliteDatabase, id: string) {
       account_id AS accountId, account_name AS account, account_type AS accountType, account_subtype AS accountSubtype,
       operation_type AS rail, transaction_type AS transactionType,
       ${counterpartyExpression("classified_transactions")} AS counterparty,
-      json_extract(raw_json, '$.creditCardMetadata.purchaseDate') AS purchaseDate,
+      ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
       is_forecast AS isForecast, has_override AS hasOverride,
       excluded_from_spending AS excludeFromSpending,
       (SELECT note FROM transaction_overrides WHERE transaction_id = classified_transactions.id) AS note,
@@ -314,12 +321,12 @@ export function getPortfolio(db: SqliteDatabase) {
 const CARD_SUMMARY_SELECT = `
   SELECT id,
     COALESCE(marketing_name, name, 'Card') AS name,
-    json_extract(raw_json, '$.creditData.brand') AS brand,
-    json_extract(raw_json, '$.creditData.level') AS level,
+    ${jsonTextSql("raw_json", "$.creditData.brand")} AS brand,
+    ${jsonTextSql("raw_json", "$.creditData.level")} AS level,
     ROUND(COALESCE(balance, 0), 2) AS balance,
     ROUND(COALESCE(json_extract(raw_json, '$.creditData.creditLimit'), 0), 2) AS creditLimit,
     ROUND(COALESCE(json_extract(raw_json, '$.creditData.availableCreditLimit'), 0), 2) AS availableLimit,
-    json_extract(raw_json, '$.creditData.balanceDueDate') AS dueDate,
+    ${jsonTextSql("raw_json", "$.creditData.balanceDueDate")} AS dueDate,
     ROUND(COALESCE(json_extract(raw_json, '$.creditData.minimumPayment'), 0), 2) AS minimumPayment,
     COALESCE(currency_code, 'BRL') AS currency
   FROM accounts
@@ -425,14 +432,14 @@ export function getCardDetail(db: SqliteDatabase, id: string, filters: Filters =
 function getCardInstallments(db: SqliteDatabase, id: string) {
   const rows = db.prepare(`
     SELECT
-      json_extract(raw_json, '$.creditCardMetadata.purchaseDate') AS purchaseDate,
-      json_extract(raw_json, '$.creditCardMetadata.totalInstallments') AS total,
+      ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
+      ${jsonNumberSql("raw_json", "$.creditCardMetadata.totalInstallments")} AS total,
       COALESCE(description, description_raw, 'Purchase') AS description,
       ROUND(ABS(amount), 2) AS amount,
       (datetime(transaction_date) > datetime('now')) AS isFuture
     FROM transactions
     WHERE account_id = ?
-      AND json_extract(raw_json, '$.creditCardMetadata.totalInstallments') > 1
+      AND ${jsonNumberSql("raw_json", "$.creditCardMetadata.totalInstallments")} > 1
   `).all(id) as Array<{ purchaseDate: string | null; total: number; description: string; amount: number; isFuture: number }>;
 
   type Plan = { description: string; totalInstallments: number; paid: number; remaining: number; perInstallment: number; remainingAmount: number };
@@ -485,7 +492,7 @@ function monthsBetween(from: string, to: string) {
 function cardPurchases(db: SqliteDatabase, from: string, to: string) {
   return db.prepare(`
     SELECT ct.account_id AS accountId, ct.account_name AS accountName,
-      substr(json_extract(ct.raw_json, '$.creditCardMetadata.cardNumber'), -4) AS cardNumber, -- final digits only
+      substr(${jsonTextSql("ct.raw_json", "$.creditCardMetadata.cardNumber")}, -4) AS cardNumber, -- final digits only
       COALESCE(NULLIF(ct.currency_code, ''), a.currency_code, 'BRL') AS currency,
       date(ct.transaction_date) AS date, ct.effective_description AS description,
       COALESCE(ct.effective_category, 'Uncategorized') AS category, ABS(ct.amount) AS amount
@@ -523,7 +530,7 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
   // One card account can carry several plastics (an additional card for a spouse, a virtual card),
   // which Pluggy tells apart only by the final digits on each purchase.
   const additional = new Set((db.prepare(`
-    SELECT a.id || '|' || substr(json_extract(extra.value, '$.number'), -4) AS key
+    SELECT a.id || '|' || substr(${jsonTextSql("extra.value", "$.number")}, -4) AS key
     FROM accounts a, json_each(COALESCE(json_extract(a.raw_json, '$.creditData.additionalCards'), '[]')) extra
     WHERE a.type = 'CREDIT'
   `).all() as Array<{ key: string }>).map((row) => row.key));
@@ -704,11 +711,11 @@ export function getPayments(db: SqliteDatabase, filters: Filters = {}) {
   `).all(scope) as Array<{ category: string; amount: number; count: number }>;
 
   const leaderboard = (dir: "DEBIT" | "CREDIT", namePath: string) => db.prepare(`
-    SELECT json_extract(payment_data_json, '${namePath}') AS party,
+    SELECT ${jsonTextSql("payment_data_json", namePath)} AS party,
       ROUND(SUM(ABS(amount)),2) AS amount, COUNT(*) AS count
     FROM classified_transactions
     WHERE ${pixWhere} AND transaction_type='${dir}'
-      AND json_extract(payment_data_json, '${namePath}') IS NOT NULL
+      AND ${jsonTextSql("payment_data_json", namePath)} IS NOT NULL
       AND ${selfExpr(namePath)}=0
     GROUP BY party ORDER BY amount DESC LIMIT 10
   `).all(scope) as Array<{ party: string; amount: number; count: number }>;

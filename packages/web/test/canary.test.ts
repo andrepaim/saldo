@@ -494,3 +494,84 @@ describe("canary: no sensitive field reaches any read surface", () => {
     assert.deepEqual([...reached].filter((route) => !registered.includes(route)).sort(), [], "a canary case reached a route the app does not register");
   });
 });
+
+// A provider field meant for a name or a date can hold an object or an array. json_extract returns that as JSON text,
+// which a read would then pass on as a string, provider fields and all. No read may return what such a value holds.
+describe("canary: an object or array in a provider name field reaches no read", () => {
+  const PLANTED = ["NESTED_RECEIVER_7f3a", "NESTED_PAYER_7f3a", "NESTED_BRAND_7f3a", "NESTED_LEVEL_7f3a", "NESTED_DUE_7f3a",
+    "NESTED_EXTRA_7f3a", "NESTED_PURCHASE_7f3a", "NESTED_INSTALLMENTS_7f3a", "NESTED_CARDNUMBER_7f3a"];
+  const found = (text: string) => PLANTED.filter((value) => text.includes(value));
+  const range = { from: "2026-08-01", to: "2026-08-31" };
+  let tempDir: string, databasePath: string;
+  let app: FastifyInstance;
+  let appDb: ReturnType<typeof openEngineDatabase>;
+  before(async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-canary-nested-"));
+    databasePath = path.join(tempDir, "finance.db");
+    const db = openEngineDatabase(databasePath);
+    db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-20')").run();
+    const account = db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES (?, 'item', ?, ?, ?, 0, 'BRL', ?, '2026-08-20')");
+    account.run("bank", "BANK", "CHECKING_ACCOUNT", "Checking", "{}");
+    account.run("card", "CREDIT", "CREDIT_CARD", "Invented Visa", JSON.stringify({ creditData: { creditLimit: 5000, availableCreditLimit: 4000,
+      brand: { code: PLANTED[2] }, level: [PLANTED[3]], balanceDueDate: { date: PLANTED[4] }, additionalCards: [{ number: { value: PLANTED[5] } }] } }));
+    const add = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, operation_type, status, payment_data_json, raw_json, synced_at)
+      VALUES (?, ?, ?, ?, ?, 'BRL', ?, ?, ?, 'POSTED', ?, ?, '2026-08-20')`);
+    add.run("nested-out", "bank", "2026-08-03", "Pix enviado", -100, "Uncategorized", "DEBIT", "PIX",
+      JSON.stringify({ receiver: { name: { value: "Invented Shop", taxId: PLANTED[0] } }, payer: { name: "Invented Person" } }), "{}");
+    add.run("nested-in", "bank", "2026-08-04", "Pix recebido", 300, "Income", "CREDIT", "PIX", JSON.stringify({ payer: { name: ["Invented Payer", PLANTED[1]] } }), "{}");
+    add.run("nested-card", "card", "2026-08-05", "Invented Store 01/03", 60, "Shopping", "DEBIT", null, "{}",
+      JSON.stringify({ creditCardMetadata: { purchaseDate: { value: PLANTED[6] }, totalInstallments: { value: PLANTED[7] }, cardNumber: { value: PLANTED[8] } } }));
+    db.close();
+    appDb = openEngineDatabase(databasePath);
+    app = await createApp({ db: appDb, frontend: false, classificationProvider: stubProvider });
+  });
+  after(async () => {
+    await app.close();
+    appDb.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("the ledger holds every planted value (the suite can fail)", () => {
+    const raw = openEngineDatabase(databasePath);
+    try {
+      const stored = JSON.stringify([...raw.prepare("SELECT payment_data_json, raw_json FROM transactions").all(), ...raw.prepare("SELECT raw_json FROM accounts").all()]);
+      assert.deepEqual(found(stored), PLANTED);
+    } finally { raw.close(); }
+  });
+
+  it("HTTP reads", async () => {
+    const query = `from=${range.from}&to=${range.to}`;
+    for (const url of [`/api/activity?${query}`, "/api/transactions/nested-out", "/api/transactions/nested-in", "/api/transactions/nested-card",
+      `/api/flows?direction=spending&${query}`, `/api/flows?direction=income&${query}`, `/api/flows/transactions?direction=spending&${query}`,
+      `/api/flows/transactions?direction=income&${query}`, "/api/cards", `/api/cards/spending?${query}`, `/api/cards/card?${query}`]) {
+      const response = await app.inject({ method: "GET", url });
+      assert.equal(response.statusCode, 200, url);
+      assert.deepEqual(found(response.body), [], url);
+    }
+  });
+
+  it("safe SQL: every snapshot table", async () => {
+    for (const { name } of getSafeQuerySchema().tables) {
+      assert.deepEqual(found(JSON.stringify(await runSafeQuery({ databasePath, sql: `SELECT * FROM ${name}` }))), [], name);
+    }
+  });
+
+  it("Chat: every read tool", async () => {
+    const capabilities = [...coreCapabilities, ...engineCapabilities.filter((capability) => !coreCapabilities.includes(capability))];
+    const bridge = createToolBridge(capabilities, () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) }),
+      { maxResultChars: Number.POSITIVE_INFINITY });
+    const special: Record<string, Record<string, unknown>> = {
+      transaction_show: { id: "nested-out" }, card_show: { id: "card", ...range }, query_run: { sql: "SELECT * FROM transactions" },
+    };
+    const mustAnswer = ["overview", "transaction_search", "transaction_show", "merchant_list", "card_list", "card_spending", "card_show", "pix_summary", "spending_audit", "query_run"];
+    const answered: string[] = [];
+    for (const { name, parameters } of bridge.tools) {
+      const takesRange = Object.hasOwn((parameters as { properties?: object }).properties ?? {}, "from");
+      const args = special[name] ?? (takesRange ? range : {});
+      const result = await bridge.run({ callId: `call-${name}`, name, namespace: "saldo", arguments: JSON.stringify(args) });
+      if (result.ok) answered.push(name);
+      assert.deepEqual(found(result.output), [], name);
+    }
+    assert.deepEqual(mustAnswer.filter((name) => !answered.includes(name)), [], "tools that should have answered");
+  });
+});

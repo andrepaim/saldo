@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isMainThread, parentPort, workerData, Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
+import { jsonTextSql } from "./analytics.js";
 import { openReadOnlyDatabase, type SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
 import { createOutputRedactor, readRedactionNames, type OutputRedactor } from "./ledger-redaction.js";
@@ -331,7 +332,7 @@ function buildSnapshot(databasePath: string, redact: boolean) {
     snapshot.exec(SNAPSHOT_SQL);
     copyRows(source, snapshot, "transactions", `
       SELECT ct.id, ct.transaction_date,
-        json_extract(ct.raw_json, '$.creditCardMetadata.purchaseDate') AS purchase_date,
+        ${jsonTextSql("ct.raw_json", "$.creditCardMetadata.purchaseDate")} AS purchase_date,
         ct.effective_description AS description,
         COALESCE(ct.description, ct.description_raw, 'Transaction') AS imported_description,
         ROUND(ct.amount, 2) AS amount, ROUND(ABS(ct.amount), 2) AS absolute_amount,
@@ -342,7 +343,7 @@ function buildSnapshot(databasePath: string, redact: boolean) {
         CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN 1 ELSE 0 END AS included_in_spending,
         ct.excluded_from_spending, ct.status, ct.is_forecast, ct.transaction_type, ct.operation_type AS rail,
         COALESCE(ct.enriched_counterparty, CASE WHEN ct.transaction_type='DEBIT'
-          THEN json_extract(ct.payment_data_json, '$.receiver.name') ELSE json_extract(ct.payment_data_json, '$.payer.name') END) AS counterparty,
+          THEN ${jsonTextSql("ct.payment_data_json", "$.receiver.name")} ELSE ${jsonTextSql("ct.payment_data_json", "$.payer.name")} END) AS counterparty,
         ct.account_id, ct.account_name, ct.account_type, ct.account_subtype, ct.bill_id, ct.has_override,
         (SELECT note FROM transaction_overrides WHERE transaction_id=ct.id) AS note,
         CASE WHEN ct.enrichment_source IS NULL THEN 0 ELSE 1 END AS has_enrichment,
