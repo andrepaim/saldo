@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { REQUEST_MARKER } from "./api";
+import { api, REQUEST_MARKER } from "./api";
 import { loadAccount, useAccountEpoch } from "./assistant-account";
+import { takeChatRequest, useChatRequest } from "./chat-request";
 import { FormattedText } from "./FormattedText";
 import type { AssistantAccount, ChatMessage, TurnErrorCode, TurnEvent } from "./host";
+import { ProposalCard, type ProposalState, type ProposalStatus } from "./ProposalCard";
 
 const NOTICE_KEY = "saldo-chat-notice";
 // The version of the notice that was accepted. A change to what the notice means gets a new one, so it is shown again.
-const NOTICE_VERSION = "3";
+const NOTICE_VERSION = "4";
 // The server resends history to the model on every turn, so only the most recent exchanges travel with a question.
 const HISTORY_MESSAGES = 12;
 const HISTORY_CHARS = 24_000;
@@ -17,12 +19,16 @@ const SUGGESTIONS = [
   "How does this month's spending compare with last month?",
   "Which subscriptions and recurring payments do I have?",
   "How much do I owe on my credit cards right now?",
+  "Help me categorize my uncategorized transactions from last month.",
 ];
 
 type Activity = { subject: string; status: "started" | "done" | "failed" };
+// `proposals`: the change batches the assistant drafted in this answer, by ID, in the order it drafted them.
 type Entry =
   | { id: number; role: "user"; text: string }
-  | { id: number; role: "assistant"; text: string; question: string; activity: Activity[]; state: "streaming" | "done" | "stopped" | "error"; error?: TurnErrorCode; message?: string };
+  | { id: number; role: "assistant"; text: string; question: string; activity: Activity[]; proposals: string[]; state: "streaming" | "done" | "stopped" | "error"; error?: TurnErrorCode; message?: string };
+type Assistant = Extract<Entry, { role: "assistant" }>;
+type Decisions = Map<string, ProposalState>;
 
 // What a read tool looks at, said from the user's side. The tool's own name and arguments are never shown.
 const TOOL_SUBJECTS: Array<[RegExp, string]> = [
@@ -31,8 +37,16 @@ const TOOL_SUBJECTS: Array<[RegExp, string]> = [
   [/portfolio|invest/, "your investments"], [/plan/, "your monthly plan"], [/query|sql|schema/, "the numbers in your ledger"],
   [/batch/, "your past corrections"], [/overview/, "an overview of your money"], [/status/, "how current your data is"],
 ];
-const toolSubject = (name: string) => TOOL_SUBJECTS.find(([pattern]) => pattern.test(name.toLowerCase()))?.[1] ?? "your data";
-const activityText = (item: Activity) => item.status === "started" ? `Looking at ${item.subject}…` : item.status === "done" ? `Looked at ${item.subject}` : `Could not read ${item.subject}`;
+// Drafting a proposal is the one call that is not a lookup.
+const PROPOSING = "a proposal";
+const toolSubject = (name: string) => /propos/i.test(name) ? PROPOSING : TOOL_SUBJECTS.find(([pattern]) => pattern.test(name.toLowerCase()))?.[1] ?? "your data";
+const activityText = (item: Activity) => item.subject === PROPOSING
+  ? item.status === "started" ? "Preparing a proposal…" : item.status === "done" ? "Prepared a proposal" : "Could not prepare a proposal"
+  : item.status === "started" ? `Looking at ${item.subject}…` : item.status === "done" ? `Looked at ${item.subject}` : `Could not read ${item.subject}`;
+
+// What the model is told, in a later turn, became of each proposal: later turns resend text only.
+const OUTCOMES: Record<ProposalStatus, string> = { draft: "waiting for the user's decision", applied: "applied by the user", undone: "applied, then undone by the user", discarded: "discarded by the user" };
+const DECIDED = new Set<ProposalStatus>(["applied", "undone", "discarded"]);
 
 // What to say when the server sent no words of its own, and the step that fits each kind. Its words, when it sends them,
 // are written for the user and tell apart cases one kind covers, such as a usage check that failed and a plan out of
@@ -77,11 +91,23 @@ async function* turnEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Tur
   } finally { reader.releaseLock(); }
 }
 
-/** The completed exchanges before this question, newest kept, within a message and size budget. */
-function historyFor(entries: Entry[]): ChatMessage[] {
+/** An answer's text as it is resent: what it said, then a line for each of its proposals saying what became of it. */
+function answerText(entry: Assistant, decisions: Decisions) {
+  const lines = entry.proposals.map((id) => {
+    const known = decisions.get(id);
+    return `[Proposal${known ? ` "${known.title}"` : ""}: ${OUTCOMES[known?.status ?? "draft"]}]`;
+  });
+  return [entry.text.trim(), ...lines].filter(Boolean).join("\n\n");
+}
+
+/** The completed exchanges before this question, newest kept, within a message and size budget. An answer that
+ * drafted a proposal counts even if it did not finish, since the proposal is there for the person to decide on. */
+function historyFor(entries: Entry[], decisions: Decisions): ChatMessage[] {
   const pairs: ChatMessage[][] = [];
   entries.forEach((entry) => {
-    if (entry.role === "assistant" && entry.text.trim() && (entry.state === "done" || entry.state === "stopped")) pairs.push([{ role: "user", text: entry.question }, { role: "assistant", text: entry.text }]);
+    if (entry.role !== "assistant" || entry.state === "streaming" || !(entry.state === "done" || entry.state === "stopped" || entry.proposals.length)) return;
+    const text = answerText(entry, decisions);
+    if (text) pairs.push([{ role: "user", text: entry.question }, { role: "assistant", text }]);
   });
   const kept: ChatMessage[] = [];
   let size = 0;
@@ -109,6 +135,10 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   const bound = useRef<string | null>(null);
   const [changed, setChanged] = useState("");
   const nextId = useRef(1);
+  // What each proposal of this conversation has become, as its card last read it from the ledger.
+  const decisions = useRef<Decisions>(new Map());
+  const current = useRef(entries);
+  current.current = entries;
   const composer = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -127,13 +157,27 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   // The page stays mounted while hidden, so the account is asked again on each return. Leaving ends any check still out.
   useEffect(() => { if (active) checkAccount(); else { checks.current++; setConfirmed(false); } }, [active]);
   useEffect(() => () => controller.current?.abort(), []);
+  // Messages leaving the page take their undecided proposals with them: each is discarded, best effort, so drafts
+  // nobody can see any more do not pile up in the ledger. One already decided is left as it is (the server refuses).
+  const discard = (id: string) => { void api(`/api/change-batches/${encodeURIComponent(id)}/discard`, { method: "POST" }).catch(() => undefined); };
+  const forget = (gone: Entry[]) => {
+    for (const entry of gone) if (entry.role === "assistant") for (const id of entry.proposals) {
+      const status = decisions.current.get(id)?.status;
+      decisions.current.delete(id);
+      if (!status || !DECIDED.has(status)) discard(id);
+    }
+  };
+  // Each conversation has a number. A proposal that arrives for one already cleared (an event read just before its
+  // answer was stopped) has no card to be decided on, so it is discarded too.
+  const conversation = useRef(0);
+  const clear = () => { controller.current?.abort(); forget(current.current); conversation.current++; setEntries([]); bound.current = null; };
   // A different account, or none, ends the conversation: its messages, the draft and any answer still arriving.
   const epoch = useAccountEpoch();
   const conversationEpoch = useRef(epoch);
   useEffect(() => {
     if (conversationEpoch.current === epoch) return;
     conversationEpoch.current = epoch;
-    controller.current?.abort(); setEntries([]); setDraft(""); bound.current = null;
+    clear(); setDraft("");
   }, [epoch]);
   // Follow the answer as it grows, unless the reader has scrolled up to read something earlier.
   useLayoutEffect(() => { if (active && pinned.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [entries, active]);
@@ -147,18 +191,19 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     checkAccount();
     return true;
   };
-  const update = (id: number, change: (entry: Extract<Entry, { role: "assistant" }>) => Extract<Entry, { role: "assistant" }>) =>
+  const update = (id: number, change: (entry: Assistant) => Assistant) =>
     setEntries((list) => list.map((entry) => entry.id === id && entry.role === "assistant" ? change(entry) : entry));
   const ask = async (text: string, base: Entry[] = entries) => {
     const question = text.trim();
     if (!question || controller.current || !ready) return;
-    const history = historyFor(base);
+    const history = historyFor(base, decisions.current);
     if (!base.length || !bound.current) bound.current = account?.connectionId ?? null;
     const connectionId = bound.current;
     setChanged("");
+    const mine = conversation.current;
     const askedId = nextId.current++;
     const id = nextId.current++;
-    setEntries([...base, { id: askedId, role: "user", text: question }, { id, role: "assistant", text: "", question, activity: [], state: "streaming" }]);
+    setEntries([...base, { id: askedId, role: "user", text: question }, { id, role: "assistant", text: "", question, activity: [], proposals: [], state: "streaming" }]);
     setDraft(""); setStreaming(true); pinned.current = true;
     const abort = new AbortController();
     controller.current = abort;
@@ -191,11 +236,16 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
             else activity.push({ subject, status: event.status });
             return { ...entry, activity };
           });
+        } else if (event.type === "proposal") {
+          // Only an ID: the card reads the proposal from the ledger. Anything else in the event is ignored.
+          const batchId = typeof event.batchId === "string" ? event.batchId.trim() : "";
+          if (batchId && mine !== conversation.current) discard(batchId);
+          else if (batchId) update(id, (entry) => entry.proposals.includes(batchId) ? entry : { ...entry, proposals: [...entry.proposals, batchId] });
         } else if (event.type === "done") { ended = true; update(id, (entry) => ({ ...entry, state: "done" })); }
         else if (event.type === "error") {
           ended = true;
           // Refused because the account is not the one the conversation began under: the conversation cannot go on.
-          if (event.code === "not_connected" && connectionId && await accountMoved(connectionId)) { setEntries([]); setDraft(""); bound.current = null; setChanged(event.message || ACCOUNT_CHANGED); }
+          if (event.code === "not_connected" && connectionId && await accountMoved(connectionId)) { clear(); setDraft(""); setChanged(event.message || ACCOUNT_CHANGED); }
           else fail(CODES.has(event.code) ? event.code : "internal", CODES.has(event.code) ? event.message : undefined);
         }
         if (ended) break;
@@ -210,11 +260,31 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     }
   };
   const stop = () => controller.current?.abort();
-  const newChat = (question = "") => { controller.current?.abort(); setEntries([]); bound.current = null; setChanged(""); setDraft(question); composer.current?.focus(); };
-  const retry = (entry: Extract<Entry, { role: "assistant" }>) => {
-    const index = entries.findIndex((item) => item.id === entry.id);
-    void ask(entry.question, entries.slice(0, Math.max(0, index - 1)));
+  const newChat = (question = "") => { clear(); setChanged(""); setDraft(question); composer.current?.focus(); };
+  const retry = (entry: Assistant) => {
+    const index = entries.findIndex((item) => item.id === entry.id), kept = Math.max(0, index - 1);
+    if (controller.current || !ready) return;
+    forget(entries.slice(kept));
+    void ask(entry.question, entries.slice(0, kept));
   };
+  const onProposal = (id: string, state: ProposalState) => { decisions.current.set(id, state); };
+
+  // A question another page handed over starts a new conversation once Chat can send: shown, signed in, past the
+  // notice, the account checked. An answer still arriving is stopped first, and the request is sent when it has ended.
+  // Leaving the page before then drops the request; it was asked for in the context of the page left behind.
+  const request = useChatRequest();
+  useEffect(() => {
+    if (!request || !active || !ready) return;
+    if (controller.current) { controller.current.abort(); return; }
+    takeChatRequest(request.nonce);
+    clear(); setChanged("");
+    void ask(request.text, []);
+  }, [request, active, ready, streaming]);
+  const shown = useRef(active);
+  useEffect(() => {
+    if (shown.current && !active && request) takeChatRequest(request.nonce);
+    shown.current = active;
+  }, [active]);
   const accept = () => { try { localStorage.setItem(NOTICE_KEY, NOTICE_VERSION); } catch { /* the notice shows again next time */ } setAccepted(true); };
   const submit = (event: FormEvent) => { event.preventDefault(); void ask(draft); };
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -236,7 +306,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       <li>What you type is sent to OpenAI exactly as you type it, under your own ChatGPT account, with the recent messages of this chat. Nothing you type is masked.</li>
       <li>The assistant chooses which of Saldo's read-only lookups to use. The figures and transaction details they find are sent to OpenAI with names and identifiers, such as people, account numbers and document numbers, masked by an automatic filter. The filter can miss some.</li>
       <li>The assistant can search your transactions for a name you never typed. OpenAI can learn whether any of your transactions match that name, even though the name is masked in what Saldo sends back. Even a search that finds nothing returns the names of your accounts and categories.</li>
-      <li>The assistant can only read. It cannot change anything in Saldo or at your bank.</li>
+      <li>The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Nothing at your bank ever changes.</li>
       <li>Chats are not saved. Quitting Saldo or starting a new chat clears them.</li>
       <li>Answers can be wrong. Check important figures in the other pages.</li>
     </ul>
@@ -246,7 +316,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
   const model = account.models.find((item) => item.id === account.model)?.label;
   return <div className="chat-page">
     <div className="chat-toolbar">
-      <p>{model ? `Answering with ${model} on your ChatGPT plan.` : "Answering with your ChatGPT plan."} The assistant can only read your data.</p>
+      <p>{model ? `Answering with ${model} on your ChatGPT plan.` : "Answering with your ChatGPT plan."} The assistant cannot change anything by itself: it can propose category corrections, which change nothing until you apply them.</p>
       <button type="button" className="secondary" onClick={() => newChat()} disabled={!entries.length && !streaming}>New chat</button>
     </div>
     <div ref={log} className="chat-log" role="log" aria-label="Conversation" onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
@@ -264,6 +334,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
           </ul>}
           {entry.text ? <div className="chat-text"><FormattedText text={entry.text} /></div>
             : entry.state === "streaming" && !entry.activity.some((item) => item.status === "started") && <p className="chat-thinking">Thinking…</p>}
+          {entry.proposals.map((id) => <ProposalCard key={id} id={id} onState={onProposal} />)}
           {entry.state === "stopped" && <p className="chat-stopped">Stopped.</p>}
           {entry.state === "error" && entry.error && entry.error !== "cancelled" && <div className="chat-error" role="alert">
             <p>{entry.message ?? ERRORS[entry.error].text}</p>
@@ -277,7 +348,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     <form className="chat-composer" onSubmit={submit}>
       <label htmlFor="chat-question" className="sr-only">Your question</label>
       <textarea id="chat-question" ref={composer} rows={2} maxLength={MAX_QUESTION} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
-        placeholder="Ask about your spending, cards or plan. Enter sends, Shift+Enter starts a new line." />
+        placeholder="Ask about your spending, income or cards. Enter sends, Shift+Enter starts a new line." />
       {streaming
         ? <button type="button" className="secondary" onClick={stop} aria-label="Stop the answer">Stop</button>
         : <button type="submit" className="primary" disabled={!draft.trim() || !ready}>Send</button>}

@@ -1,7 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
-import { connectedAccount, MODELS, mockDesktopHost, signedOut, sse, streamingTurns, type Account } from "./desktop-host";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { connectedAccount, type HostMock, MODELS, mockDesktopHost, signedOut, sse, streamingTurns, type Account } from "./desktop-host";
+import { seeded } from "./fixture.mjs";
 
-const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "3"));
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "4"));
 const ask = async (page: Page, question: string) => {
   await page.getByLabel("Your question").fill(question);
   await page.getByLabel("Your question").press("Enter");
@@ -30,7 +31,8 @@ test.describe("desktop chat", () => {
     await expect(notice).toContainText("The assistant can search your transactions for a name you never typed. OpenAI can learn whether any of your transactions match that name, even though the name is masked in what Saldo sends back. Even a search that finds nothing returns the names of your accounts and categories.");
     await expect(notice).not.toContainText("If you ask about a name");
     await expect(notice).not.toContainText("before anything leaves this computer");
-    await expect(page.getByText("The assistant can only read.")).toBeVisible();
+    await expect(notice).toContainText("The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Nothing at your bank ever changes.");
+    await expect(notice).not.toContainText("can only read");
     await expect(page.getByLabel("Your question")).toHaveCount(0);
     await page.getByRole("button", { name: "I understand, start chatting" }).click();
     await expect(page.getByLabel("Your question")).toBeFocused();
@@ -42,8 +44,9 @@ test.describe("desktop chat", () => {
   test("shows the notice again to someone who accepted an earlier version of it", async ({ page }) => {
     await mockDesktopHost(page, { account: connectedAccount() });
     await page.goto("/#settings");
-    // "accepted" is the first version; "2" the one that said only a name the user asked about is searched.
-    for (const version of ["accepted", "2"]) {
+    // "accepted" is the first version; "2" the one that said only a name the user asked about is searched; "3" the one
+    // that said the assistant can only read.
+    for (const version of ["accepted", "2", "3"]) {
       await page.evaluate((value) => localStorage.setItem("saldo-chat-notice", value), version);
       await page.goto("/#chat"); await page.reload();
       await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();
@@ -502,6 +505,140 @@ test.describe("desktop chat", () => {
       });
     });
   }
+
+  test.describe("proposals", () => {
+    // The drafts are real batches in the seeded ledger, made through its API as the assistant would make them in the
+    // desktop app, so Apply, Undo and Discard go through the real routes. Every test leaves the transactions as found.
+    const MARKER = { "X-Saldo-Request": "1" };
+    const draft = async (request: APIRequestContext, data: object) => {
+      const response = await request.post("/api/change-batches", { headers: MARKER, data });
+      expect(response.ok()).toBe(true);
+      return (await response.json()).id as string;
+    };
+    const categoryOf = async (request: APIRequestContext, id: string) => (await (await request.get(`/api/transactions/${id}`)).json()).category as string;
+    const statusOf = async (request: APIRequestContext, id: string) => (await (await request.get(`/api/change-batches/${id}`)).json()).status as string;
+    const proposing = (batchId: string, text: string) => sse([
+      { type: "tool", name: "category_list", status: "started" }, { type: "tool", name: "category_list", status: "done" },
+      { type: "tool", name: "propose_corrections", status: "started" }, { type: "tool", name: "propose_corrections", status: "done" },
+      { type: "proposal", batchId }, { type: "text", delta: text }, { type: "done" },
+    ]);
+    const title = "Invented: categorize the corner market";
+    /** The history the page sent with its latest question. */
+    const lastHistory = (mock: HostMock) => (mock.sent("POST", "/api/assistant/turns").at(-1)?.body as { history?: Array<{ role: string; text: string }> } | undefined)?.history ?? [];
+
+    test("shows what the ledger holds for a proposal, applies it, undoes it, and tells the model each time", async ({ page }) => {
+      await acceptNotice(page);
+      const id = await draft(page.request, { title, createCategories: ["Invented Groceries"], changes: [{ transactionId: seeded.uncategorized.id, category: "Invented Groceries" }] });
+      // The model's words say something else: the card shows the ledger's.
+      let reply = proposing(id, "I put it under Restaurants for you.");
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      await page.goto("/#chat");
+      await page.getByRole("button", { name: "Help me categorize my uncategorized transactions from last month." }).click();
+      const answer = page.getByRole("article", { name: "Answer" });
+      await expect(answer.getByText("Prepared a proposal")).toBeVisible();
+      const card = answer.getByRole("region", { name: title });
+      await expect(card).toBeVisible();
+      await expect(card).toContainText("Proposed corrections · 1 transaction");
+      await expect(card).toContainText("Waiting for your decision. Nothing has changed yet.");
+      await expect(card).toContainText("New categories, created only if you apply: Invented Groceries");
+      const row = card.getByRole("row").nth(1);
+      await expect(row).toContainText(seeded.uncategorized.description);
+      await expect(row).toContainText("R$30.00");
+      await expect(row.getByRole("cell").first()).toHaveText(/^[A-Z][a-z]{2} \d{2}, \d{4}$/);
+      await expect(row).toContainText(/Category: Uncategorized.*Invented Groceries/);
+      await expect(card).not.toContainText("Restaurants");
+      expect(await categoryOf(page.request, seeded.uncategorized.id)).toBe("Uncategorized");
+
+      await card.getByRole("button", { name: "Apply" }).click();
+      await expect(card).toContainText("Applied. You can undo it.");
+      await expect(card.getByRole("status")).toHaveText("Proposal applied.");
+      await expect(card.getByRole("button", { name: "Undo" })).toBeFocused();
+      await expect(card.getByRole("button", { name: "Apply" })).toHaveCount(0);
+      await expect(card).toContainText("Created the categories Invented Groceries");
+      expect(await categoryOf(page.request, seeded.uncategorized.id)).toBe("Invented Groceries");
+
+      // The next question tells the model what the person decided, since only text is resent.
+      reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+      await ask(page, "Thanks. Anything else?");
+      await expect(answer.nth(1)).toHaveText("Noted.");
+      const history = lastHistory(mock);
+      expect(history).toEqual([
+        { role: "user", text: "Help me categorize my uncategorized transactions from last month." },
+        { role: "assistant", text: `I put it under Restaurants for you.\n\n[Proposal "${title}": applied by the user]` },
+      ]);
+
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(card).toContainText("Undone. These transactions are back as they were.");
+      await expect(card.getByRole("button")).toHaveCount(0);
+      expect(await categoryOf(page.request, seeded.uncategorized.id)).toBe("Uncategorized");
+      expect((await (await page.request.get("/api/categories")).json()).map((item: { name: string }) => item.name)).not.toContain("Invented Groceries");
+      await ask(page, "And now?");
+      await expect(answer.nth(2)).toHaveText("Noted.");
+      expect(lastHistory(mock)[1].text)
+        .toBe(`I put it under Restaurants for you.\n\n[Proposal "${title}": applied, then undone by the user]`);
+    });
+
+    test("Discard leaves the ledger as it was, and a refused decision shows the server's reason", async ({ page }) => {
+      await acceptNotice(page);
+      const first = await draft(page.request, { title: "Invented: first proposal", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
+      const second = await draft(page.request, { title: "Invented: second proposal", changes: [{ transactionId: seeded.uncategorized.id, excludeFromSpending: true }] });
+      let reply = proposing(first, "Here is a proposal.");
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      await page.goto("/#chat");
+      await ask(page, "Categorize the corner market?");
+      const card = page.getByRole("region", { name: "Invented: first proposal" });
+      await expect(card).toContainText(/Type: Expense.*Other/);
+      await card.getByRole("button", { name: "Discard" }).click();
+      await expect(card).toContainText("Discarded. Nothing was changed.");
+      await expect(card.getByRole("status")).toHaveText("Proposal discarded.");
+      expect(await statusOf(page.request, first)).toBe("discarded");
+      expect(await categoryOf(page.request, seeded.uncategorized.id)).toBe("Uncategorized");
+
+      reply = proposing(second, "Another one.");
+      await ask(page, "And leave it out of spending?");
+      const other = page.getByRole("region", { name: "Invented: second proposal" });
+      await expect(other).toContainText(/Counts as spending: Yes.*No/);
+      // Decided elsewhere (the command line, say) after the card was shown: the server refuses, and says why.
+      await page.request.post(`/api/change-batches/${second}/discard`, { headers: MARKER });
+      await other.getByRole("button", { name: "Apply" }).click();
+      await expect(other.getByRole("alert")).toHaveText("Only draft batches can be applied; this batch is discarded.");
+      // The card then shows what the ledger holds now.
+      await expect(other).toContainText("Discarded. Nothing was changed.");
+      await expect(other.getByRole("button")).toHaveCount(0);
+      reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+      await ask(page, "What now?");
+      await expect(page.getByRole("article", { name: "Answer" }).nth(2)).toHaveText("Noted.");
+      expect(lastHistory(mock).map((message) => message.text)).toEqual([
+        "Categorize the corner market?", "Here is a proposal.\n\n[Proposal \"Invented: first proposal\": discarded by the user]",
+        "And leave it out of spending?", "Another one.\n\n[Proposal \"Invented: second proposal\": discarded by the user]",
+      ]);
+    });
+
+    test("a long proposal folds its rows, and a new chat discards a proposal nobody decided on", async ({ page }) => {
+      await acceptNotice(page);
+      const ids = [seeded.uncategorized.id, "salary-1", "salary-2", "salary-3", "rent-1", "rent-2", "bakery", "transit"];
+      const id = await draft(page.request, { title: "Invented: a long proposal", createCategories: ["Invented Long"], changes: ids.map((transactionId) => ({ transactionId, category: "Invented Long" })) });
+      let reply = proposing(id, "A long one.");
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      await page.goto("/#chat");
+      await ask(page, "Categorize everything?");
+      const card = page.getByRole("region", { name: "Invented: a long proposal" });
+      await expect(card).toContainText("Proposed corrections · 8 transactions");
+      await expect(card.locator("tbody tr")).toHaveCount(6);
+      await card.getByRole("button", { name: "Show all 8" }).click();
+      await expect(card.locator("tbody tr")).toHaveCount(8);
+      await expect(card.getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
+      expect(await statusOf(page.request, id)).toBe("draft");
+      reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+      await ask(page, "Should I apply it?");
+      await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
+      expect(lastHistory(mock)[1].text)
+        .toBe("A long one.\n\n[Proposal \"Invented: a long proposal\": waiting for the user's decision]");
+      await page.getByRole("button", { name: "New chat", exact: true }).click();
+      await expect(card).toHaveCount(0);
+      await expect.poll(() => statusOf(page.request, id)).toBe("discarded");
+    });
+  });
 
   test("a turn the host refuses because the account changed ends the conversation and does not offer to resend it", async ({ page }) => {
     await acceptNotice(page);
