@@ -524,7 +524,7 @@ describe("canary: an object or array in a provider name field reaches no read", 
     add.run("nested-out", "bank", "2026-08-03", "Pix enviado", -100, "Uncategorized", "DEBIT", "PIX",
       JSON.stringify({ receiver: { name: { value: "Invented Shop", taxId: PLANTED[0] } }, payer: { name: "Invented Person" } }),
       JSON.stringify({ creditCardMetadata: { purchase_date: [PLANTED[9]] } }));
-    add.run("nested-in", "bank", "2026-08-04", "Pix recebido", 300, "Income", "CREDIT", "PIX", JSON.stringify({ payer: { name: ["Invented Payer", PLANTED[1]] } }), "{}");
+    add.run("nested-in", "bank", "2026-08-07", "Pix recebido", 310, "Income", "CREDIT", "PIX", JSON.stringify({ payer: { name: ["Invented Payer", PLANTED[1]] } }), "{}");
     add.run("nested-card", "card", "2026-08-05", "Invented Store 01/03", 60, "Shopping", "DEBIT", null, "{}",
       JSON.stringify({ creditCardMetadata: { purchaseDate: { value: PLANTED[6] }, totalInstallments: { value: PLANTED[7] }, cardNumber: { value: PLANTED[8] } } }));
     add.run("nested-card-short", "card", "2026-08-06", "Invented Store", 20, "Shopping", "DEBIT", null, "{}", JSON.stringify({ creditCardMetadata: { purchaseDate: [PLANTED[10]] } }));
