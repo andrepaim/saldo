@@ -3,7 +3,7 @@ import { connectedAccount, type HostMock, MODELS, mockDesktopHost, signedOut, ss
 import { controlUrl } from "./control.mjs";
 import { daysAgo, seeded } from "./fixture.mjs";
 
-const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "6"));
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "7"));
 const ask = async (page: Page, question: string) => {
   await page.getByLabel("Your question").fill(question);
   await page.getByLabel("Your question").press("Enter");
@@ -31,6 +31,7 @@ test.describe("desktop chat", () => {
     await expect(notice).toContainText("The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.");
     await expect(notice).toContainText("Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.");
     await expect(notice).toContainText("To find out what a company is, Saldo may look up its CNPJ in a public company registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a person's CPF, a name or an amount.");
+    await expect(notice).toContainText("To find out what a company is, Saldo may also ask ChatGPT to search the web for the name your bank shows for it. Only that name is sent in the search, never an amount, a date or anything else from your ledger, and Saldo does not search for a payment it can tell went to a person.");
     await expect(notice).not.toContainText("masked by an automatic filter");
     await expect(notice).not.toContainText("If you ask about a name");
     await expect(notice).not.toContainText("before anything leaves this computer");
@@ -49,8 +50,8 @@ test.describe("desktop chat", () => {
     await page.goto("/#settings");
     // "accepted" is the first version; "2" the one that said only a name the user asked about is searched; "3" the one
     // that said the assistant can only read; "4" the one that said names were masked; "5" the one that did not mention
-    // the company registry.
-    for (const version of ["accepted", "2", "3", "4", "5"]) {
+    // the company registry; "6" the one that did not mention the web lookup.
+    for (const version of ["accepted", "2", "3", "4", "5", "6"]) {
       await page.evaluate((value) => localStorage.setItem("saldo-chat-notice", value), version);
       await page.goto("/#chat"); await page.reload();
       await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();
@@ -261,6 +262,67 @@ test.describe("desktop chat", () => {
     await page.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(page.locator(".chat-message")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Where did most of my money go last month?" })).toBeVisible();
+  });
+
+  test("a web lookup shows its own activity line and lists its sources, which open outside the app; model-written links stay text", async ({ page }) => {
+    await acceptNotice(page);
+    const text = "LOJA CANARIO looks like a pet shop, a guess from a web lookup. [Open this](https://evil.example/link) ![tracker](https://evil.example/pixel.png) <a href=\"https://evil.example/a\">a</a>";
+    await mockDesktopHost(page, { account: connectedAccount() });
+    const opened: string[] = [];
+    // The external pages never load: the test only sees that one was asked for.
+    await page.context().route(/^https:\/\/(pets|two|evil)\.example\//, (route) => { opened.push(route.request().url()); return route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Outside</title>" }); });
+    const stream = await streamingTurns(page);
+    try {
+      await page.goto("/#chat");
+      await ask(page, "What is the LOJA CANARIO purchase?");
+      await stream.opened();
+      const answer = page.getByRole("article", { name: "Answer" });
+      stream.send({ type: "tool", name: "saldo.company_lookup", status: "started" });
+      await expect(answer.getByText("Looking at the public company registry…")).toBeVisible();
+      stream.send({ type: "tool", name: "saldo.company_lookup", status: "done" });
+      stream.send({ type: "tool", name: "saldo.company_web_lookup", status: "started" });
+      await expect(answer.getByText("Looking on the web for what a company is…")).toBeVisible();
+      stream.send({ type: "tool", name: "saldo.company_web_lookup", status: "done" });
+      stream.send({ type: "sources", sources: [{ title: "Canario pets", url: "https://pets.example/canario" }, { title: "No title", url: "http://plain.example/" }, { title: "", url: "https://two.example/page" },
+        { title: "Script", url: "javascript:alert(1)" }, { title: "Again", url: "https://pets.example/canario" }, "junk", { url: 42 }] });
+      stream.send({ type: "text", delta: text });
+      stream.send({ type: "done" });
+      stream.end();
+      await expect(answer).toHaveAttribute("aria-busy", "false");
+      await expect(answer.locator(".chat-activity li")).toHaveText(["Looked at the public company registry", "Looked on the web for what a company is"]);
+      const sources = answer.getByRole("region", { name: "Sources" });
+      await expect(sources.getByRole("listitem")).toHaveText(["Canario pets pets.example", "two.example two.example"]);
+      await expect(answer.locator(".chat-text")).toContainText("[Open this](https://evil.example/link) ![tracker](https://evil.example/pixel.png) <a href=\"https://evil.example/a\">a</a>");
+      await expect(answer.locator(".chat-text a, .chat-text img, .chat-log img")).toHaveCount(0);
+      await expect(answer.locator("a")).toHaveCount(2);
+      const link = sources.getByRole("link", { name: "Canario pets" });
+      await expect(link).toHaveAttribute("target", "_blank");
+      await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+      const before = page.url();
+      // A noopener link opens a window of its own, not the page's popup.
+      const opening = page.context().waitForEvent("page");
+      await link.click();
+      // In the desktop app a new window is what its window-open handler turns into shell.openExternal, and denies.
+      const outside = await opening;
+      await outside.waitForURL("https://pets.example/canario");
+      expect(outside).not.toBe(page);
+      expect(page.url()).toBe(before);
+      await expect(page.getByLabel("Your question")).toBeVisible();
+      expect(opened.every((url) => url === "https://pets.example/canario")).toBe(true);
+    } finally { await stream.close(); }
+  });
+
+  test("a web lookup that could not run says so on its own line", async ({ page }) => {
+    await acceptNotice(page);
+    await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([
+      { type: "tool", name: "saldo.company_web_lookup", status: "started" }, { type: "tool", name: "saldo.company_web_lookup", status: "failed" },
+      { type: "text", delta: "I could not look that up." }, { type: "done" },
+    ]) }) } });
+    await page.goto("/#chat");
+    await ask(page, "What is the LOJA CANARIO purchase?");
+    const answer = page.getByRole("article", { name: "Answer" });
+    await expect(answer.locator(".chat-activity li")).toHaveText(["Could not look on the web for what a company is"]);
+    await expect(answer.getByRole("region", { name: "Sources" })).toHaveCount(0);
   });
 
   test("keeps the conversation when the user visits another page and comes back", async ({ page }) => {

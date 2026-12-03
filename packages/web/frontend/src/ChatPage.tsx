@@ -8,7 +8,7 @@ import { ProposalCard, type ProposalState, type ProposalStatus } from "./Proposa
 
 const NOTICE_KEY = "saldo-chat-notice";
 // The version of the notice that was accepted. A change to what the notice means gets a new one, so it is shown again.
-const NOTICE_VERSION = "6";
+const NOTICE_VERSION = "7";
 // The server resends history to the model on every turn, so only the most recent exchanges travel with a question.
 const HISTORY_MESSAGES = 12;
 const HISTORY_CHARS = 24_000;
@@ -23,10 +23,12 @@ const SUGGESTIONS = [
 ];
 
 type Activity = { subject: string; status: "started" | "done" | "failed" };
-// `proposals`: the change batches the assistant drafted in this answer, by ID, in the order it drafted them.
+type Source = { title: string; url: string };
+// `proposals`: the change batches the assistant drafted in this answer, by ID, in the order it drafted them. `sources`:
+// the pages its web lookups cited, as the host sent them and this page checked them.
 type Entry =
   | { id: number; role: "user"; text: string }
-  | { id: number; role: "assistant"; text: string; question: string; activity: Activity[]; proposals: string[]; state: "streaming" | "done" | "stopped" | "error"; error?: TurnErrorCode; message?: string };
+  | { id: number; role: "assistant"; text: string; question: string; activity: Activity[]; proposals: string[]; sources: Source[]; state: "streaming" | "done" | "stopped" | "error"; error?: TurnErrorCode; message?: string };
 type Assistant = Extract<Entry, { role: "assistant" }>;
 type Decisions = Map<string, ProposalState>;
 
@@ -38,12 +40,31 @@ const TOOL_SUBJECTS: Array<[RegExp, string]> = [
   [/batch/, "your past corrections"], [/rule/, "what Saldo remembers"], [/overview/, "an overview of your money"], [/status/, "how current your data is"],
   [/company/, "the public company registry"],
 ];
-// Drafting a proposal is the one call that is not a lookup.
-const PROPOSING = "a proposal";
-const toolSubject = (name: string) => /propos/i.test(name) ? PROPOSING : TOOL_SUBJECTS.find(([pattern]) => pattern.test(name.toLowerCase()))?.[1] ?? "your data";
+// Drafting a proposal is the one call that is not a lookup, and the web lookup the one that is not about the ledger
+// (checked before the registry's /company/, which its name also matches).
+const PROPOSING = "a proposal", WEB = "the web";
+const toolSubject = (name: string) => /propos/i.test(name) ? PROPOSING : /web/i.test(name) ? WEB : TOOL_SUBJECTS.find(([pattern]) => pattern.test(name.toLowerCase()))?.[1] ?? "your data";
 const activityText = (item: Activity) => item.subject === PROPOSING
   ? item.status === "started" ? "Preparing a proposal…" : item.status === "done" ? "Prepared a proposal" : "Could not prepare a proposal"
-  : item.status === "started" ? `Looking at ${item.subject}…` : item.status === "done" ? `Looked at ${item.subject}` : `Could not read ${item.subject}`;
+  : item.subject === WEB
+    ? item.status === "started" ? "Looking on the web for what a company is…" : item.status === "done" ? "Looked on the web for what a company is" : "Could not look on the web for what a company is"
+    : item.status === "started" ? `Looking at ${item.subject}…` : item.status === "done" ? `Looked at ${item.subject}` : `Could not read ${item.subject}`;
+
+// The most sources one answer lists: five lookups of five sources each.
+const MAX_SOURCES = 25;
+/** A source the page may list and open: an https address with no credentials, of bounded length, and a short title
+ * (the host when there is none). Anything else in the event is ignored. */
+function checkedSource(value: unknown): Source | null {
+  const item = value && typeof value === "object" ? value as { title?: unknown; url?: unknown } : {};
+  if (typeof item.url !== "string" || item.url.length > 500) return null;
+  try {
+    const url = new URL(item.url);
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    const title = typeof item.title === "string" ? item.title.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, 120) : "";
+    return { title: title || url.hostname, url: url.href };
+  } catch { return null; }
+}
+const host = (url: string) => { try { return new URL(url).hostname; } catch { return ""; } };
 
 // What the model is told, in a later turn, became of each proposal: later turns resend text only.
 const OUTCOMES: Record<ProposalStatus, string> = { draft: "waiting for the user's decision", applied: "applied by the user", undone: "applied, then undone by the user", discarded: "discarded by the user" };
@@ -256,7 +277,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
     const mine = conversation.current;
     const askedId = nextId.current++;
     const id = nextId.current++;
-    setEntries([...base, { id: askedId, role: "user", text: question }, { id, role: "assistant", text: "", question, activity: [], proposals: [], state: "streaming" }]);
+    setEntries([...base, { id: askedId, role: "user", text: question }, { id, role: "assistant", text: "", question, activity: [], proposals: [], sources: [], state: "streaming" }]);
     setDraft(""); setStreaming(true); pinned.current = true;
     const abort = new AbortController();
     controller.current = abort;
@@ -302,6 +323,13 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
             drafted.push(batchId);
             update(id, (entry) => ({ ...entry, proposals: [...entry.proposals, batchId] }));
           }
+        } else if (event.type === "sources") {
+          const sources = Array.isArray(event.sources) ? event.sources.map(checkedSource).filter((source): source is Source => source !== null) : [];
+          if (sources.length) update(id, (entry) => {
+            const listed = [...entry.sources];
+            for (const source of sources) if (listed.length < MAX_SOURCES && !listed.some((other) => other.url === source.url)) listed.push(source);
+            return { ...entry, sources: listed };
+          });
         } else if (event.type === "done") { ended = true; update(id, (entry) => ({ ...entry, state: "done" })); }
         else if (event.type === "error") {
           ended = true;
@@ -369,6 +397,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       <li>To answer, Saldo sends the relevant transactions to ChatGPT as they are stored, including the names of people and companies, descriptions and amounts. Nothing is hidden or replaced: whatever your bank wrote in a description, such as a document number or a PIX key, is sent too.</li>
       <li>The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.</li>
       <li>To find out what a company is, Saldo may look up its CNPJ in a public company registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a person's CPF, a name or an amount.</li>
+      <li>To find out what a company is, Saldo may also ask ChatGPT to search the web for the name your bank shows for it. Only that name is sent in the search, never an amount, a date or anything else from your ledger, and Saldo does not search for a payment it can tell went to a person.</li>
       <li>Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.</li>
       <li>The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Nothing at your bank ever changes.</li>
       <li>Chats are not saved. Quitting Saldo or starting a new chat clears them.</li>
@@ -398,6 +427,14 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
           </ul>}
           {entry.text ? <div className="chat-text"><FormattedText text={entry.text} /></div>
             : entry.state === "streaming" && !entry.activity.some((item) => item.status === "started") && <p className="chat-thinking">Thinking…</p>}
+          {entry.sources.length > 0 && <section className="chat-sources" aria-label="Sources">
+            <h3>Sources</h3>
+            {/* Opened by the desktop app in the system browser (https only); the app window itself never navigates. */}
+            <ul>{entry.sources.map((source) => <li key={source.url}>
+              <a href={source.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{source.title}</a> <span className="chat-source-host">{host(source.url)}</span>
+            </li>)}</ul>
+            <p>From a web lookup: web pages can be wrong.</p>
+          </section>}
           {entry.proposals.map((id) => <ProposalCard key={id} id={id} onState={onProposal}
             closed={crowded.has(id) ? "crowded" : entry.state === "stopped" || entry.state === "error" ? "stopped" : undefined} />)}
           {entry.state === "stopped" && <p className="chat-stopped">Stopped.</p>}

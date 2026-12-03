@@ -22,11 +22,13 @@ export type AssistantAccount = {
   canDisconnect?: boolean; connectionId?: string | null;
 };
 export type TurnErrorCode = "not_connected" | "quota" | "entitlement" | "unavailable" | "cancelled" | "rejected" | "internal";
-/** `proposal`: the assistant drafted a change batch with this ID. The page reads the batch from the ledger itself. */
+/** `proposal`: the assistant drafted a change batch with this ID. The page reads the batch from the ledger itself.
+ * `sources`: the web pages a company web lookup cited, which the page lists under the answer. */
 export type TurnEvent =
   | { type: "text"; delta: string }
   | { type: "tool"; name: string; status: "started" | "done" | "failed" }
   | { type: "proposal"; batchId: string }
+  | { type: "sources"; sources: Array<{ title: string; url: string }> }
   | { type: "done" }
   | { type: "error"; code: TurnErrorCode; message: string };
 export type ChatMessage = { role: "user" | "assistant"; text: string };
