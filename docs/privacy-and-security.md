@@ -272,8 +272,10 @@ changes nothing:
   read from this computer, not what the model said about it; only the title is
   the model's.
 - The read tools keep their read-only connection; only the drafting call opens
-  the ledger for writing. The turn tells the page only the draft's ID, as the
-  ledger returned it.
+  the ledger for writing, and that open never migrates the ledger or re-creates
+  its views: a ledger whose schema is not the app's is refused and nothing is
+  drafted. The turn tells the page only the draft's ID, as the ledger returned
+  it.
 - With `SALDO_READ_ONLY` set, the app offers no drafting tool at all.
 
 A steered model can therefore propose a wrong category, or a misleading title,

@@ -7,9 +7,10 @@ import type { ResponsesProvider } from "@saldo/assistant/chatgpt/client";
 import { createToolBridge } from "@saldo/assistant/tools";
 import { runTurn } from "@saldo/assistant/turn";
 import type { TurnEvent } from "@saldo/assistant/types";
-import { openDatabase, type SqliteDatabase } from "@saldo/core/database";
+import { openDatabase, openLedgerForWriting, openReadOnlyDatabase, type SqliteDatabase } from "@saldo/core/database";
+import { VIEWS_HASH_KEY } from "@saldo/core/migrations";
 import { coreCapabilities } from "@saldo/core/mcp/registry";
-import { openForReadTool, openForWriteTool } from "@saldo/core/mcp/server";
+import { openForReadTool } from "@saldo/core/mcp/server";
 import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { type CallMain, remoteOpenExternal, remoteSchedule, remoteSecrets, remoteShell } from "../src/host-adapters.js";
@@ -124,7 +125,7 @@ describe("read tool context", () => {
       db.prepare("INSERT INTO categories (name, source, created_at) VALUES ('Groceries', 'imported', '2026-08-20')").run();
     });
     const writes: SqliteDatabase[] = [];
-    const opener = { ...recording().opener, openForWriteTool: (path: string, migrations: Parameters<typeof openForWriteTool>[1]) => { const db = openForWriteTool(path, migrations); writes.push(db); return db; } };
+    const opener = { ...recording().opener, openLedgerForWriting: (path: string, options: Parameters<typeof openLedgerForWriting>[1]) => { const db = openLedgerForWriting(path, options); writes.push(db); return db; } };
     const off = chatLedger(file, opener, true);
     assert.equal(off.proposals, undefined, "read-only mode offers no drafting context");
     const on = chatLedger(file, opener, false);
@@ -139,6 +140,35 @@ describe("read tool context", () => {
     assert.equal(writes[0].readonly, false);
     assert.equal(writes[0].open, false, "the bridge closed the writable connection");
     assert.equal(createToolBridge(capabilities, off.context, {}).resolve({ name: "propose_corrections", namespace: "saldo" }), null);
+  });
+
+  it("drafts on a ledger it never migrates: views another version put back stay as they are, and the draft is refused", async () => {
+    const file = ledger("older-views.db", (db) => {
+      db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+      db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 100, 'BRL', '{}', '2026-08-20')").run();
+      db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, status, payment_data_json, raw_json, synced_at)
+        VALUES ('t-1', 'bank', '2026-08-09T12:00:00.000Z', 'MERCADO INVENTADO', -12.5, 'BRL', 'DEBIT', 'POSTED', '{}', '{}', '2026-08-20')`).run();
+      // What an older command line leaves behind: its own classification view, recorded under its own hash.
+      db.exec("DROP VIEW classified_transactions; CREATE VIEW classified_transactions AS SELECT t.*, 'Older view' AS effective_category FROM transactions t");
+      db.prepare("UPDATE schema_metadata SET value = 'older-views-hash' WHERE key = ?").run(VIEWS_HASH_KEY);
+    });
+    const schema = () => {
+      const raw = openReadOnlyDatabase(file);
+      try {
+        return JSON.stringify([raw.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all(), raw.prepare("SELECT key, value FROM schema_metadata ORDER BY key").all(),
+          raw.prepare("SELECT COUNT(*) AS batches FROM change_batches").get()]);
+      } finally { raw.close(); }
+    };
+    const before = schema();
+    const on = chatLedger(file, { ...recording().opener, openLedgerForWriting }, false);
+    const bridge = createToolBridge(capabilities, on.context, { proposals: on.proposals });
+    const result = await bridge.run({ callId: "call-1", name: "propose_corrections", namespace: "saldo", arguments: JSON.stringify({ title: "Invented proposal", changes: [{ transactionId: "t-1", classification: "other" }] }) });
+    assert.equal(result.ok, false);
+    assert.equal(result.proposal, undefined);
+    const failure = JSON.parse(result.output).error;
+    assert.equal(failure.code, "CONFLICT");
+    assert.match(failure.message, /nothing was written/);
+    assert.equal(schema(), before, "no migration, no view re-created, no batch");
   });
 
   it("refuses a ledger whose engine tables are behind, without migrating it", async () => {

@@ -652,8 +652,13 @@ per draft, and a bridge drafts at most three, which is why the service builds
 a new bridge for each turn. It is not a registry capability, so `saldo mcp`
 never lists it. The draft runs in the host's `proposals` context, a fresh
 writable connection per call (`proposalToolContext` in
-`packages/desktop/src/read-context.ts`, opened with `openForWriteTool`); the
-read tools keep their read-only one. The backend passes that context only when
+`packages/desktop/src/read-context.ts`, opened with core's
+`openLedgerForWriting`); the read tools keep their read-only one. Unlike the
+MCP server's write tools that open never migrates or re-creates the views,
+since that could change what the ledger shows without Apply (an older command
+line may have put its own views back while the app was open). A ledger whose
+migrations or views are not this build's is refused, so the draft fails with a
+`CONFLICT` tool error and nothing is written. The backend passes that context only when
 `SALDO_READ_ONLY` is off, and without it the tool is not offered and the
 standing instructions say the assistant cannot change anything. The result
 goes back to the model sanitised, redacted and capped like any other; the turn

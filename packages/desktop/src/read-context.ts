@@ -14,14 +14,18 @@ export function readToolContext(databasePath: string, opener: ReadToolOpener): C
   return { databasePath, redact: true, readOnly: null, db: () => opener.openForReadTool(databasePath, [opener.engineMigrations]) };
 }
 
-/** What opens the ledger for the chat's drafting tool, the one call that writes: it adds a draft change batch. */
-export interface ProposalToolOpener { openForWriteTool(databasePath: string, migrations: MigrationSet[]): SqliteDatabase; engineMigrations: MigrationSet }
+/** What opens the ledger for the chat's drafting tool, the one call that writes: it adds a draft change batch. It is
+ * core's `openLedgerForWriting`, which neither migrates nor re-creates views. */
+export interface ProposalToolOpener { openLedgerForWriting(databasePath: string, options: { migrations: MigrationSet[] }): SqliteDatabase; engineMigrations: MigrationSet }
 
 /** The CapabilityContext for the drafting tool: redacted like the read context, and every `db()` a fresh connection
- * opened for writing, as the MCP server opens one for a write tool, which the tool bridge closes after the call. The
- * read tools never get it. The backend gives it only while the ledger is not in read-only mode. */
+ * opened for writing, which the tool bridge closes after the call. The read tools never get it. Unlike the MCP
+ * server's write tools it never migrates: model output must not change what the ledger shows, and bringing the schema
+ * or views up to date would (an older command line may have put its own views back while the app was open). A ledger
+ * whose schema is not this build's is refused, so the draft fails and the model is told so. The backend gives this
+ * context only while the ledger is not in read-only mode. */
 export function proposalToolContext(databasePath: string, opener: ProposalToolOpener): CapabilityContext {
-  return { databasePath, redact: true, readOnly: null, db: () => opener.openForWriteTool(databasePath, [opener.engineMigrations]) };
+  return { databasePath, redact: true, readOnly: null, db: () => opener.openLedgerForWriting(databasePath, { migrations: [opener.engineMigrations] }) };
 }
 
 /** The ledger contexts the chat engine gets: the read context always, the drafting one only when the ledger is not in

@@ -5,9 +5,9 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { applyChangeBatch, getChangeBatch } from "@saldo/core/changes";
 import { seedCategories } from "@saldo/core/categories";
-import type { SqliteDatabase } from "@saldo/core/database";
+import { openLedgerForWriting, type SqliteDatabase } from "@saldo/core/database";
 import { type CapabilityContext, coreCapabilities } from "@saldo/core/mcp/registry";
-import { openForReadTool, openForWriteTool } from "@saldo/core/mcp/server";
+import { openForReadTool } from "@saldo/core/mcp/server";
 import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { createAssistantService } from "@saldo/assistant/service";
@@ -41,7 +41,7 @@ describe("proposals", () => {
     try { seedCategories(db); } finally { db.close(); }
     const { databasePath } = ledger;
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => { const db = openForReadTool(databasePath, [engineMigrations]); handed.read.push(db); return db; } });
-    write = () => ({ databasePath, redact: false, readOnly: null, db: () => { const db = openForWriteTool(databasePath, [engineMigrations]); handed.write.push(db); return db; } });
+    write = () => ({ databasePath, redact: false, readOnly: null, db: () => { const db = openLedgerForWriting(databasePath, { migrations: [engineMigrations] }); handed.write.push(db); return db; } });
   });
   after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
