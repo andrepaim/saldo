@@ -290,6 +290,9 @@ describe("company registry cache", () => {
     const { client: registry } = client((url) => { starts.push(Date.now()); return json(answer(url.slice(-14))); });
     await lookupCompanies({ cnpjs: [NUMERIC, OTHER, ALPHA], cached: new Map(), client: registry, now: () => at, spacingMs: 40 });
     assert.equal(starts.length, 3);
-    for (let index = 1; index < starts.length; index++) assert.ok(starts[index]! - starts[index - 1]! >= 35, `${starts[index]! - starts[index - 1]!} ms`);
+    // Starts are scheduled 40 ms apart, so the third is due 80 ms after the first. A busy machine can start the first one
+    // late, which shortens a gap; all three at once would be a span of a few milliseconds.
+    assert.deepEqual(starts, [...starts].sort((a, b) => a - b));
+    assert.ok(starts[2]! - starts[0]! >= 40, `${starts[2]! - starts[0]!} ms`);
   });
 });

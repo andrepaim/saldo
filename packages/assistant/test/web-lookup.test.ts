@@ -82,7 +82,7 @@ describe("company_web_lookup", () => {
     insert.run("t-card-person", "ZORBINA  QUUXWELL", -51, null, null);
     insert.run("t-card-owner", "quillon zebedee vantorp", -52, null, null);
     insert.run("t-pix-nodoc", "Pix enviado Plimth Sorrel", -9, "PIX", pix({ name: "Plimth Sorrel" }));
-    insert.run("t-blank", null, -19.9, null, null);
+    insert.run("t-blank", null, -17.35, null, null);
     insert.run("t-long", `MERCADO\u0007 INVENTADO‮ ${"X".repeat(120)}`, -9, null, null);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });

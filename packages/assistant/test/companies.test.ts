@@ -79,7 +79,7 @@ describe("company_lookup", () => {
     row("t-refund", "Pix recebido Loja de Exemplo", 15, "CREDIT", { payer: party("LOJA DE EXEMPLO SA", doc("CNPJ", STORE)), receiver: me });
     row("t-paid-by-company", "Pix enviado Loja", -7, "DEBIT", { payer: party("LOJA DE EXEMPLO SA", doc("CNPJ", STORE)), receiver: party("PADARIA INVENTADA LTDA", doc("CNPJ", BAKERY)) });
     row("t-unsigned", "Pix Padaria", -3, null, { payer: me, receiver: party("PADARIA INVENTADA LTDA", doc("CNPJ", BAKERY)) });
-    row("t-alpha", "Pix enviado Farmacia", -19.9, "DEBIT", { payer: me, receiver: party("FARMACIA FICTICIA LTDA", doc("CNPJ", punctuated(ALPHA).toLowerCase())) });
+    row("t-alpha", "Pix enviado Farmacia", -17.35, "DEBIT", { payer: me, receiver: party("FARMACIA FICTICIA LTDA", doc("CNPJ", punctuated(ALPHA).toLowerCase())) });
     row("t-person", "Pix enviado Zorbina Quuxwell", -50, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc("CPF", PERSON)) });
     row("t-person-untyped", "Pix enviado Zorbina", -51, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc(undefined, PERSON)) });
     row("t-cpf-says-company", "Pix enviado Zorbina", -52, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc("CPF", BAKERY)) });
