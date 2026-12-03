@@ -172,3 +172,60 @@ describe("plan and override mutation API", () => {
     assert.equal((await send("DELETE", "/api/plan/ignored/invented-transaction")).statusCode, 200, "restoring a missing transaction is a no-op");
   });
 });
+
+describe("spending and income API", () => {
+  let db: Database.Database;
+  let app: FastifyInstance;
+  const get = (url: string) => app.inject({ method: "GET", url });
+  before(async () => {
+    db = ledger();
+    db.prepare("INSERT INTO accounts (id, item_id, type, name, raw_json, synced_at) VALUES ('card', 'item', 'CREDIT', 'Invented Card', '{}', '2026-08-01')").run();
+    const add = db.prepare("INSERT INTO transactions (id, account_id, transaction_date, description, amount, category_name, transaction_type, operation_type, status, raw_json, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'POSTED', '{}', '2026-08-01')");
+    add.run("card-buy", "card", "2026-08-03", "Invented Diner", 35, "Restaurants", "DEBIT", null);
+    add.run("pix-buy", "bank", "2026-08-04", "Invented Stall", -15, "Uncategorized", "DEBIT", "PIX");
+    add.run("pay", "bank", "2026-08-05", "Invented Salary", 900, "Salary", "CREDIT", null);
+    app = await createApp({ db, frontend: false });
+  });
+  after(async () => { await app.close(); db.close(); });
+
+  it("serves the totals, sources and breakdown of a direction", async () => {
+    const response = await get("/api/flows?direction=spending&from=2026-08-01&to=2026-08-31");
+    assert.equal(response.statusCode, 200);
+    const body = response.json();
+    assert.deepEqual(body.period, { from: "2026-08-01", to: "2026-08-31" });
+    assert.equal(body.total.amount, 70);
+    assert.deepEqual(body.sources.map((source: { key: string }) => source.key), ["account:card", "method:pix", "method:other"]);
+    assert.deepEqual(body.uncategorized, { amount: 15, count: 1 });
+    assert.equal(body.breakdown.by, "category");
+    assert.equal((await get("/api/flows?direction=income&from=2026-08-01&to=2026-08-31")).json().total.amount, 900);
+  });
+
+  it("takes one source as a string and several as a union", async () => {
+    assert.equal((await get("/api/flows?direction=spending&from=2026-08-01&to=2026-08-31&source=account:card")).json().total.amount, 35);
+    assert.equal((await get("/api/flows?direction=spending&from=2026-08-01&to=2026-08-31&source=account:card&source=method:pix")).json().total.amount, 50);
+    const merchant = (await get("/api/flows?direction=spending&from=2026-08-01&to=2026-08-31&category=Restaurants&merchant=Invented%20Diner")).json();
+    assert.equal(merchant.total.amount, 35);
+    assert.equal(merchant.breakdown, undefined);
+  });
+
+  it("lists a scope's transactions in pages", async () => {
+    const response = await get("/api/flows/transactions?direction=spending&from=2026-08-01&to=2026-08-31&sort=amount&dir=desc&limit=1&offset=0");
+    assert.equal(response.statusCode, 200);
+    const body = response.json();
+    assert.equal(body.total, 3);
+    assert.deepEqual(body.rows.map((row: { id: string }) => row.id), ["card-buy"]);
+    assert.equal(body.rows[0].account, "Invented Card");
+    assert.equal((await get("/api/flows/transactions?direction=spending&from=2026-08-01&to=2026-08-31&category=Uncategorized")).json().rows[0].id, "pix-buy");
+  });
+
+  it("refuses a malformed query", async () => {
+    for (const query of ["direction=outflow", "", "direction=spending&source=account:bank", "direction=spending&source=method:cash", "direction=spending&source=card",
+      "direction=spending&from=2026-8-1", "direction=spending&from=2026-08-31&to=2026-08-01", "direction=spending&category=", "direction=spending&invented=1"]) {
+      assert.equal((await get(`/api/flows?${query}`)).statusCode, 400, query);
+      assert.equal((await get(`/api/flows/transactions?${query}`)).statusCode, 400, query);
+    }
+    for (const query of ["sort=category", "dir=up", "limit=0", "limit=501", "offset=-1"]) {
+      assert.equal((await get(`/api/flows/transactions?direction=spending&${query}`)).statusCode, 400, query);
+    }
+  });
+});

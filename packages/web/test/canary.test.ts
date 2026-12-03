@@ -268,6 +268,8 @@ describe("canary: no sensitive field reaches any read surface", () => {
     ["/api/change-batches", (body) => body.some((row: { id: string }) => row.id === seededBatchId)],
     ["/api/plan?month=2026-08", (body) => body.month === "2026-08" && body.summary.plannedExpenses === 500 && body.summary.actualIncome === 1000],
     ["/api/flexible-spending?month=2026-08", (body) => body.month === "2026-08" && body.summary.transactionCount === 1 && body.summary.actual === 100 && body.groups.length > 0],
+    [`/api/flows?direction=spending&from=${range.from}&to=${range.to}`, (body) => body.total.amount === 160 && body.uncategorized.count === 1 && body.sources.length === 2],
+    [`/api/flows/transactions?direction=spending&from=${range.from}&to=${range.to}`, (body) => body.total === 2 && txnIds(body.rows) === "txn-card,txn-pix"],
     ["/api/cards", (body) => body.cards.length === 1 && body.cards[0].id === "card" && body.cards[0].creditLimit === 5000],
     [`/api/cards/spending?from=${range.from}&to=${range.to}`, (body) => body.totals.spending === 60 && body.cards[0]?.id === "card"],
     [`/api/cards/card?from=${range.from}&to=${range.to}`, (body) => body.card.id === "card" && body.totals.spending === 60 && body.statements.length === 1],

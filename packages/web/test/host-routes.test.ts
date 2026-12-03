@@ -14,7 +14,7 @@ import { ASSISTANT_ROUTES, fakeHost, HOST_ROUTES, INVENTED_CLIENT_ID, INVENTED_S
 const PLAIN_ROUTES = ["DELETE /api/plan/assignments/:transactionId", "DELETE /api/plan/ignored/:transactionId", "DELETE /api/plan/lines/:id",
   "DELETE /api/plan/project-assignments/:transactionId", "DELETE /api/transactions/:id/override", "GET /api/activity", "GET /api/cards", "GET /api/cards/:id",
   "GET /api/cards/spending", "GET /api/categories", "GET /api/change-batches", "GET /api/change-batches/:id", "GET /api/classification/review",
-  "GET /api/flexible-spending", "GET /api/health", "GET /api/meta", "GET /api/plan", "GET /api/transactions/:id", "PATCH /api/plan/lines/:id",
+  "GET /api/flexible-spending", "GET /api/flows", "GET /api/flows/transactions", "GET /api/health", "GET /api/meta", "GET /api/plan", "GET /api/transactions/:id", "PATCH /api/plan/lines/:id",
   "PATCH /api/transactions/:id", "POST /api/categories", "POST /api/change-batches", "POST /api/change-batches/:id/apply", "POST /api/change-batches/:id/discard",
   "POST /api/change-batches/:id/undo", "POST /api/classification/jobs", "POST /api/classification/proposals/:id/review", "POST /api/classification/reviews/:id/undo",
   "POST /api/plan/assignments", "POST /api/plan/ignored", "POST /api/plan/lines", "POST /api/plan/project-assignments"];

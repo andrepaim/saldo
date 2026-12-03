@@ -1,4 +1,5 @@
 import type { SqliteDatabase } from "./database.js";
+import { validationError } from "./errors.js";
 import { isOwnerNameSql } from "./local-rules.js";
 
 export type Filters = {
@@ -172,6 +173,22 @@ const counterpartyExpression = (alias = "ct") => `COALESCE(
     ELSE json_extract(${alias}.payment_data_json, '$.payer.name') END
 )`;
 
+// One transaction as the activity table shows it (alias ct), shared by every list of transactions.
+const ACTIVITY_COLUMNS = `id, transaction_date AS date, effective_description AS description,
+      COALESCE(description, description_raw, 'Transaction') AS importedDescription,
+      ROUND(amount, 2) AS rawAmount, ROUND(ABS(amount), 2) AS amount, COALESCE(currency_code, 'BRL') AS currency,
+      effective_category AS category, category_name AS importedCategory,
+      classification, inferred_classification AS inferredClassification, status,
+      account_id AS accountId, account_name AS account, account_type AS accountType, account_subtype AS accountSubtype,
+      operation_type AS rail, transaction_type AS transactionType, ${counterpartyExpression()} AS counterparty,
+      json_extract(raw_json, '$.creditCardMetadata.purchaseDate') AS purchaseDate,
+      is_forecast AS isForecast, has_override AS hasOverride, excluded_from_spending AS excludeFromSpending,
+      (SELECT note FROM transaction_overrides WHERE transaction_id = ct.id) AS note,
+      CASE WHEN enrichment_source IS NULL THEN 0 ELSE 1 END AS hasEnrichment,
+      enrichment_source AS enrichmentSource, enriched_counterparty AS enrichedCounterparty,
+      enriched_institution AS enrichedInstitution, enrichment_confidence AS enrichmentConfidence,
+      suggested_category AS suggestedCategory`;
+
 // Payment rails accepted by the `rail` filter; membership check keeps the value off the SQL string.
 const ACTIVITY_RAILS = new Set(["PIX", "TED", "BOLETO", "DOC"]);
 
@@ -205,20 +222,7 @@ export function getActivity(db: SqliteDatabase, filters: ActivityFilters = {}) {
   // Stable tiebreak (recent first, then id) so paging is deterministic under any sort.
   const orderBy = `${sortExpr} ${sortDir}, transaction_date DESC, id DESC`;
   const rows = db.prepare(`
-    SELECT id, transaction_date AS date, effective_description AS description,
-      COALESCE(description, description_raw, 'Transaction') AS importedDescription,
-      ROUND(amount, 2) AS rawAmount, ROUND(ABS(amount), 2) AS amount, COALESCE(currency_code, 'BRL') AS currency,
-      effective_category AS category, category_name AS importedCategory,
-      classification, inferred_classification AS inferredClassification, status,
-      account_id AS accountId, account_name AS account, account_type AS accountType, account_subtype AS accountSubtype,
-      operation_type AS rail, transaction_type AS transactionType, ${counterpartyExpression()} AS counterparty,
-      json_extract(raw_json, '$.creditCardMetadata.purchaseDate') AS purchaseDate,
-      is_forecast AS isForecast, has_override AS hasOverride, excluded_from_spending AS excludeFromSpending,
-      (SELECT note FROM transaction_overrides WHERE transaction_id = ct.id) AS note,
-      CASE WHEN enrichment_source IS NULL THEN 0 ELSE 1 END AS hasEnrichment,
-      enrichment_source AS enrichmentSource, enriched_counterparty AS enrichedCounterparty,
-      enriched_institution AS enrichedInstitution, enrichment_confidence AS enrichmentConfidence,
-      suggested_category AS suggestedCategory
+    SELECT ${ACTIVITY_COLUMNS}
     FROM classified_transactions ct WHERE ${where}
     ORDER BY ${orderBy} LIMIT @limit OFFSET @offset
   `).all(params);
@@ -787,4 +791,164 @@ export function getSpendingAudit(db: SqliteDatabase, filters: Pick<ActivityFilte
       ...(possibleCardPayments.count ? ["Possible credit-card payments are currently counted as spending and may duplicate card purchases."] : []),
     ],
   };
+}
+
+// --- Spending and income: totals, sources and drill-down -------------------
+
+export const FLOW_DIRECTIONS = ["spending", "income"] as const;
+export type FlowDirection = typeof FLOW_DIRECTIONS[number];
+export const FLOW_SORT_FIELDS = ["date", "amount", "description"] as const;
+// A source is a credit-card account or, off the cards, the rail the money moved on. TED and DOC are both bank transfers.
+const FLOW_METHODS = { pix: "PIX", boleto: "Boleto", transfer: "Transfer", other: "Other" } as const;
+export const FLOW_SOURCE_PATTERN = /^(account:.+|method:(pix|boleto|transfer|other))$/;
+
+export type FlowFilters = Pick<Filters, "from" | "to"> & { direction: FlowDirection; source?: string[]; category?: string; merchant?: string };
+export type FlowTransactionFilters = FlowFilters & { limit?: number; offset?: number; sort?: typeof FLOW_SORT_FIELDS[number]; dir?: "asc" | "desc" };
+
+type FlowRow = {
+  id: string; postedAt: string; date: string; amount: number; currency: string; category: string | null;
+  accountId: string; accountType: string | null; rail: string; description: string; counterparty: string | null;
+};
+type Tally = { amount: number; count: number };
+
+const UNCATEGORIZED = "Uncategorized";
+const collapseSpaces = (value: string) => value.trim().replace(/\s+/g, " ");
+
+function flowRows(db: SqliteDatabase, direction: FlowDirection, from: string, to: string) {
+  // The same rows and the same amounts as the overview's spending and income totals, never a forecast.
+  const kind = direction === "spending" ? "ct.classification = 'expense' AND ct.excluded_from_spending = 0" : "ct.classification = 'income'";
+  return db.prepare(`
+    SELECT ct.id, ct.transaction_date AS postedAt, date(ct.transaction_date) AS date, ABS(ct.amount) AS amount,
+      COALESCE(NULLIF(ct.currency_code, ''), a.currency_code, 'BRL') AS currency, ct.effective_category AS category,
+      ct.account_id AS accountId, ct.account_type AS accountType, upper(COALESCE(ct.operation_type, '')) AS rail,
+      ct.effective_description AS description, ${counterpartyExpression()} AS counterparty
+    FROM classified_transactions ct JOIN accounts a ON a.id = ct.account_id
+    WHERE ${kind} AND ct.is_forecast = 0 AND date(ct.transaction_date) BETWEEN date(@from) AND date(@to)
+  `).all({ from, to }) as FlowRow[];
+}
+
+const flowSource = (row: FlowRow) => {
+  if (row.accountType === "CREDIT") return `account:${row.accountId}`;
+  const method = row.rail === "PIX" ? "pix" : row.rail === "BOLETO" ? "boleto" : row.rail === "TED" || row.rail === "DOC" ? "transfer" : "other";
+  return `method:${method}`;
+};
+
+// Missing, blank and any spelling of "uncategorized" are one class, as the spending audit counts them.
+const flowCategory = (row: FlowRow) => {
+  const name = row.category?.trim();
+  return !name || name.toLowerCase() === "uncategorized" ? UNCATEGORIZED : row.category as string;
+};
+
+// Who was paid, or who paid: the counterparty a PIX or transfer names (or Magie found), else the description without
+// its installment marker, so the instalments of one purchase and the payments to one person group together.
+const flowMerchant = (row: FlowRow) => (row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description));
+
+// What a request's filters select, and the ledger facts every flow read shares: the main currency (the one most
+// accounts use, so amounts are only ever added within one currency) and the card accounts that can be sources.
+function flowScope(db: SqliteDatabase, filters: FlowFilters) {
+  const currency = (db.prepare(`
+    SELECT COALESCE(NULLIF(currency_code, ''), 'BRL') AS currency FROM accounts
+    GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1
+  `).get() as { currency: string } | undefined)?.currency ?? "BRL";
+  const cards = new Map((db.prepare(`SELECT id, COALESCE(marketing_name, name, 'Account') AS name FROM accounts WHERE type = 'CREDIT'`)
+    .all() as Array<{ id: string; name: string }>).map((card) => [card.id, card.name.trim()]));
+  const label = (key: string) => key.startsWith("method:") ? FLOW_METHODS[key.slice(7) as keyof typeof FLOW_METHODS] : cards.get(key.slice(8));
+  const sources = new Set(filters.source ?? []);
+  for (const key of sources) if (!FLOW_SOURCE_PATTERN.test(key) || !label(key)) throw validationError("A source must be one of the credit cards or PIX, Boleto, Transfer or Other.");
+  const merchant = filters.merchant?.trim().toLocaleLowerCase();
+  const matches = (row: FlowRow, ignoreSources = false) => (ignoreSources || !sources.size || sources.has(flowSource(row)))
+    && (!filters.category || flowCategory(row) === filters.category)
+    && (!merchant || flowMerchant(row).toLocaleLowerCase() === merchant);
+  return { currency, sources, label, matches };
+}
+
+const tally = <K>(map: Map<K, Tally>, key: K, amount: number) => {
+  const entry = map.get(key) ?? { amount: 0, count: 0 };
+  entry.amount += amount;
+  entry.count += 1;
+  map.set(key, entry);
+};
+
+// Spending or income for a period, narrowed by source, category and merchant. The breakdown is by category at the top,
+// by merchant inside a category, and absent once a merchant is chosen, where the transactions are all that is left.
+// Uncategorized rows are counted apart from the ranked categories. The source totals ignore the source filter, so the
+// filter chips always show every way the money moved, and they partition the unfiltered total.
+export function getFlows(db: SqliteDatabase, filters: FlowFilters) {
+  const { from, to } = dates(filters);
+  const scope = flowScope(db, filters);
+  const all = flowRows(db, filters.direction, from, to);
+  const rows = all.filter((row) => scope.matches(row));
+  const local = rows.filter((row) => row.currency === scope.currency);
+  const amount = money(local.reduce((sum, row) => sum + row.amount, 0));
+  const previous = previousPeriod(from, to);
+  const previousAmount = money(flowRows(db, filters.direction, previous.from, previous.to)
+    .filter((row) => row.currency === scope.currency && scope.matches(row)).reduce((sum, row) => sum + row.amount, 0));
+
+  const monthMap = new Map(monthsBetween(from, to).map((month) => [month, { amount: 0, count: 0 }]));
+  for (const row of local) { const bucket = monthMap.get(row.date.slice(0, 7)); if (bucket) { bucket.amount += row.amount; bucket.count += 1; } }
+
+  const sourceMap = new Map<string, Tally>([...scope.sources].map((key) => [key, { amount: 0, count: 0 }]));
+  for (const row of all) if (row.currency === scope.currency && scope.matches(row, true)) tally(sourceMap, flowSource(row), row.amount);
+  const methodOrder = Object.keys(FLOW_METHODS).map((method) => `method:${method}`);
+  const sources = [...sourceMap.entries()]
+    .map(([key, value]) => ({ key, label: scope.label(key) ?? key, kind: key.startsWith("account:") ? "card" as const : "method" as const, amount: money(value.amount), count: value.count }))
+    .sort((a, b) => a.kind !== b.kind ? (a.kind === "card" ? -1 : 1)
+      : a.kind === "card" ? b.amount - a.amount || a.label.localeCompare(b.label) : methodOrder.indexOf(a.key) - methodOrder.indexOf(b.key));
+
+  const by = filters.merchant ? null : filters.category ? "merchant" as const : "category" as const;
+  const groups = new Map<string, Tally & { label: string }>();
+  const uncategorized = { amount: 0, count: 0 };
+  for (const row of local) {
+    const category = flowCategory(row);
+    if (category === UNCATEGORIZED) { uncategorized.amount += row.amount; uncategorized.count += 1; }
+    if (!by || (by === "category" && category === UNCATEGORIZED)) continue;
+    const label = by === "category" ? category : flowMerchant(row);
+    const key = by === "category" ? label : label.toLocaleLowerCase();
+    const group = groups.get(key) ?? { label, amount: 0, count: 0 };
+    group.amount += row.amount;
+    group.count += 1;
+    groups.set(key, group);
+  }
+  const share = (value: number) => amount > 0 ? Number(((value / amount) * 100).toFixed(1)) : 0;
+  const breakdown = by ? {
+    by,
+    rows: [...groups.values()].map((group) => ({ key: group.label, label: group.label, amount: money(group.amount), count: group.count, share: share(group.amount) }))
+      .sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label)),
+  } : undefined;
+
+  const foreign = new Map<string, Tally>();
+  for (const row of rows) if (row.currency !== scope.currency) tally(foreign, row.currency, row.amount);
+
+  return {
+    period: { from, to },
+    direction: filters.direction,
+    currency: scope.currency,
+    total: { amount, count: local.length, previousAmount, deltaPct: pctChange(amount, previousAmount) },
+    monthly: [...monthMap.entries()].map(([month, value]) => ({ month, amount: money(value.amount), count: value.count })),
+    sources,
+    ...(breakdown ? { breakdown } : {}),
+    uncategorized: { amount: money(uncategorized.amount), count: uncategorized.count },
+    otherCurrencies: [...foreign.entries()].map(([currency, value]) => ({ currency, amount: money(value.amount), count: value.count }))
+      .sort((a, b) => b.count - a.count || a.currency.localeCompare(b.currency)),
+  };
+}
+
+// The transactions behind a getFlows figure, in the main currency, shaped like activity rows. Sources and merchants
+// are worked out per row, so the page is chosen here and only its rows are read in full.
+export function getFlowTransactions(db: SqliteDatabase, filters: FlowTransactionFilters) {
+  const { from, to } = dates(filters);
+  const scope = flowScope(db, filters);
+  const sign = filters.dir === "asc" ? 1 : -1;
+  const recent = (a: FlowRow, b: FlowRow) => (a.postedAt < b.postedAt ? 1 : a.postedAt > b.postedAt ? -1 : 0) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+  const order = filters.sort === "amount" ? (a: FlowRow, b: FlowRow) => sign * (a.amount - b.amount) || recent(a, b)
+    : filters.sort === "description" ? (a: FlowRow, b: FlowRow) => sign * a.description.localeCompare(b.description) || recent(a, b)
+    : (a: FlowRow, b: FlowRow) => -sign * recent(a, b);
+  const matched = flowRows(db, filters.direction, from, to).filter((row) => row.currency === scope.currency && scope.matches(row)).sort(order);
+  const limit = Math.min(Math.max(filters.limit ?? 50, 1), 500);
+  const offset = Math.max(filters.offset ?? 0, 0);
+  const ids = matched.slice(offset, offset + limit).map((row) => row.id);
+  const params = Object.fromEntries(ids.map((id, index) => [`id${index}`, id]));
+  const byId = new Map(ids.length ? (db.prepare(`SELECT ${ACTIVITY_COLUMNS} FROM classified_transactions ct WHERE ct.id IN (${ids.map((_, index) => `@id${index}`).join(", ")})`)
+    .all(params) as Array<{ id: string }>).map((row) => [row.id, row]) : []);
+  return { total: matched.length, rows: ids.map((id) => byId.get(id)).filter((row) => row !== undefined) };
 }

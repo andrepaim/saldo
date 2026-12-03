@@ -11,7 +11,7 @@ import type { HostServices } from "./host.js";
 import { registerHostRoutes } from "./host-routes.js";
 import { type SqliteDatabase } from "@saldo/core/database";
 import { openEngineDatabase } from "@saldo/engine/database";
-import { ACTIVITY_SORT_FIELDS, getActivity, getCardDetail, getCards, getCardSpending, getTransaction } from "@saldo/core/analytics";
+import { ACTIVITY_SORT_FIELDS, FLOW_DIRECTIONS, FLOW_SORT_FIELDS, FLOW_SOURCE_PATTERN, getActivity, getCardDetail, getCards, getCardSpending, getFlows, getFlowTransactions, getTransaction } from "@saldo/core/analytics";
 import { createCategory, listCategories } from "@saldo/core/categories";
 import { applyChangeBatch, applySingleChange, CLASSIFICATIONS, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, resetTransaction, undoChangeBatch } from "@saldo/core/changes";
 import { parseRange } from "@saldo/core/dates";
@@ -26,6 +26,13 @@ import { createJevContextSource } from "@saldo/engine/classification-jev-context
 const dateFields = { from: z.string().optional(), to: z.string().optional() };
 const dateQuery = z.object(dateFields).transform(parseRange);
 const classification = z.enum(CLASSIFICATIONS);
+// Spending or income narrowed by source, category and merchant. A repeated `source` is a union; one source arrives as a string.
+const flowFields = {
+  ...dateFields, direction: z.enum(FLOW_DIRECTIONS),
+  source: z.union([z.string(), z.array(z.string())]).optional().transform((value) => value === undefined ? undefined : [value].flat())
+    .pipe(z.array(z.string().regex(FLOW_SOURCE_PATTERN)).max(50).optional()),
+  category: z.string().min(1).max(80).optional(), merchant: z.string().min(1).max(200).optional(),
+};
 const patchSchema = z.object({
   classification: classification.nullable().optional(),
   category: z.string().max(80).nullable().optional(),
@@ -311,6 +318,11 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     const { transactionId } = z.object({ transactionId: z.string().min(1) }).parse(request.params);
     return restorePlanTransaction(db, transactionId);
   });
+  app.get("/api/flows", async (request) => getFlows(db, z.object(flowFields).strict().transform(parseRange).parse(request.query)));
+  app.get("/api/flows/transactions", async (request) => getFlowTransactions(db, z.object({
+    ...flowFields, limit: z.coerce.number().int().min(1).max(500).optional(), offset: z.coerce.number().int().min(0).optional(),
+    sort: z.enum(FLOW_SORT_FIELDS).optional(), dir: z.enum(["asc", "desc"]).optional(),
+  }).strict().transform(parseRange).parse(request.query)));
   app.get("/api/cards", async () => getCards(db));
   app.get("/api/cards/spending", async (request) => getCardSpending(db, dateQuery.parse(request.query)));
   app.get("/api/cards/:id", async (request, reply) => {
