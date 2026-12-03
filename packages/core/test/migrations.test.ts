@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { applyChangeBatch, createChangeBatch, getChangeBatch, undoChangeBatch } from "../src/changes.js";
-import { connectDatabase, openDatabase, type SqliteDatabase } from "../src/database.js";
+import { connectDatabase, openDatabase, openLedgerForWriting, type SqliteDatabase } from "../src/database.js";
 import { diagnoseSaldo } from "../src/doctor.js";
 import { applyMigrations, coreMigrations, listMigrations, migrateDatabase, VIEWS_HASH_KEY, viewsHash } from "../src/migrations.js";
 
@@ -118,6 +118,26 @@ describe("core migrations", () => {
     } finally { migrated.close(); }
   });
 
+  it("gives batches recorded before rules existed none, and lets them be undone (0007)", () => {
+    const databasePath = path.join(scratch(), "finance.db");
+    const db = openDatabase(databasePath);
+    seed(db);
+    const applied = createChangeBatch(db, { title: "Before rules", source: "cli", changes: [{ transactionId: "one", classification: "other" }] });
+    applyChangeBatch(db, applied.id);
+    // As a ledger migrated only up to 0006.
+    db.exec("ALTER TABLE change_batches DROP COLUMN rules_json");
+    db.prepare("DELETE FROM schema_migrations WHERE owner='core' AND version=7").run();
+    db.close();
+    assert.throws(() => openLedgerForWriting(databasePath), (error: unknown) => (error as { details?: { missingMigrations?: unknown } }).details?.missingMigrations !== undefined);
+    const migrated = openDatabase(databasePath);
+    try {
+      assert.deepEqual(getChangeBatch(migrated, applied.id)?.rules, []);
+      assert.equal(undoChangeBatch(migrated, applied.id).status, "undone");
+      assert.deepEqual(migrateDatabase(migrated), { applied: [], views: "unchanged" });
+    } finally { migrated.close(); }
+    openLedgerForWriting(databasePath).close();
+  });
+
   it("creates, applies and undoes a change batch on a core-only database with foreign keys on", () => {
     const db = openDatabase(":memory:");
     try {
@@ -138,7 +158,7 @@ describe("core migrations", () => {
     const migrate = (...args: string[]) => spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, ...args], { cwd: path.resolve("."), encoding: "utf8" });
     const first = migrate("migrate");
     assert.equal(first.status, 0, first.stderr);
-    assert.deepEqual(JSON.parse(first.stdout), { applied: [{ owner: "core", version: 1, name: "baseline" }, { owner: "core", version: 2, name: "change_batch_guards" }, { owner: "core", version: 3, name: "reattachment_candidates" }, { owner: "core", version: 4, name: "removed_transactions" }, { owner: "core", version: 5, name: "removed_card_installments" }, { owner: "core", version: 6, name: "link_card_bills" }], views: "applied" });
+    assert.deepEqual(JSON.parse(first.stdout), { applied: [{ owner: "core", version: 1, name: "baseline" }, { owner: "core", version: 2, name: "change_batch_guards" }, { owner: "core", version: 3, name: "reattachment_candidates" }, { owner: "core", version: 4, name: "removed_transactions" }, { owner: "core", version: 5, name: "removed_card_installments" }, { owner: "core", version: 6, name: "link_card_bills" }, { owner: "core", version: 7, name: "change_batch_rules" }], views: "applied" });
     assert.deepEqual(JSON.parse(migrate("migrate").stdout), { applied: [], views: "unchanged" });
 
     const db = connectDatabase(databasePath);
@@ -193,7 +213,7 @@ describe("core migrations", () => {
     reset.close();
     found = await schemaCheck();
     assert.equal(found.status, "fail");
-    assert.deepEqual(found.details, { missingMigrations: { core: [1, 2, 3, 4, 5, 6] }, viewsCurrent: true });
+    assert.deepEqual(found.details, { missingMigrations: { core: [1, 2, 3, 4, 5, 6, 7] }, viewsCurrent: true });
 
     const ahead = openDatabase(databasePath);
     ahead.prepare("INSERT INTO schema_migrations VALUES ('core', 99, 'from_a_newer_build', '2026-08-21')").run();

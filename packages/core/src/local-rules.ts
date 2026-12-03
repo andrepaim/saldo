@@ -32,12 +32,14 @@ export interface LocalRule {
 const RULE_COLUMNS = `id, description_key AS descriptionKey, account_type AS accountType, transaction_type AS direction,
   rail, classification, category, created_at AS createdAt`;
 
-// Same predicate the view uses, so counts describe exactly what the rule touches.
+/** The predicate the classification view (migrations/views.sql, local_rule_matches) uses to match rule `r` to
+ * transaction `t` of account `a`, so a count or a preview describes exactly what a rule touches. Change both together. */
+const ruleMatches = (r: string) => `${r}.description_key = lower(trim(COALESCE(t.description, t.description_raw, '')))
+    AND (${r}.account_type IS NULL OR ${r}.account_type = a.type)
+    AND (${r}.transaction_type IS NULL OR ${r}.transaction_type = t.transaction_type)
+    AND (${r}.rail IS NULL OR ${r}.rail = upper(COALESCE(t.operation_type, '')))`;
 const MATCHED_TRANSACTIONS = `(SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.id = t.account_id
-  WHERE r.description_key = lower(trim(COALESCE(t.description, t.description_raw, '')))
-    AND (r.account_type IS NULL OR r.account_type = a.type)
-    AND (r.transaction_type IS NULL OR r.transaction_type = t.transaction_type)
-    AND (r.rail IS NULL OR r.rail = upper(COALESCE(t.operation_type, ''))))`;
+  WHERE ${ruleMatches("r")})`;
 
 function optionalUpper(label: string, value: string | undefined, allowed?: readonly string[]) {
   if (value === undefined) return null;
@@ -55,7 +57,51 @@ function direction(value: string | undefined) {
   throw validationError(`Direction must be debit (out) or credit (in), received: ${value}`);
 }
 
-function readRule(db: SqliteDatabase, id: number) {
+/** A rule's key and scope as stored: `descriptionKey` is normalized as the view compares it (SQLite's lower() and
+ * trim()), the scope as `addLocalRule` stores it. */
+export interface LocalRuleKey {
+  descriptionKey: string;
+  accountType: string | null;
+  direction: string | null;
+  rail: string | null;
+}
+
+/** Validates a rule's description and scope (account type, direction, rail) as `addLocalRule` does, and normalizes
+ * them as it stores them. */
+export function localRuleKey(db: SqliteDatabase, input: Pick<LocalRuleInput, "description" | "accountType" | "direction" | "rail">): LocalRuleKey {
+  if (typeof input.description !== "string" || !input.description.trim()) throw validationError("Rule description cannot be empty.");
+  return {
+    descriptionKey: (db.prepare("SELECT lower(trim(?)) AS key").get(input.description) as { key: string }).key,
+    accountType: optionalUpper("Account type", input.accountType, ACCOUNT_TYPES),
+    direction: direction(input.direction),
+    rail: optionalUpper("Rail", input.rail),
+  };
+}
+
+const keyParameters = ({ descriptionKey, accountType, direction, rail }: LocalRuleKey) => ({ descriptionKey, accountType, direction, rail });
+
+/** The transactions a rule with this key matches now, newest first, by the view's own predicate. */
+export function localRuleMatches(db: SqliteDatabase, key: LocalRuleKey): string[] {
+  return db.prepare(`WITH r (description_key, account_type, transaction_type, rail) AS (SELECT @descriptionKey, @accountType, @direction, @rail)
+    SELECT t.id FROM r, transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE ${ruleMatches("r")} ORDER BY t.transaction_date DESC, t.id`).pluck().all(keyParameters(key)) as string[];
+}
+
+/** The oldest stored rule that can match a transaction this key matches and that sets a field `fields` names (its
+ * category, its classification), or none. The view takes each field from the oldest matching rule that sets it, so a
+ * new rule like this would not decide that field where the two meet. */
+export function overlappingLocalRule(db: SqliteDatabase, key: LocalRuleKey, fields: { category: boolean; classification: boolean }) {
+  return db.prepare(`SELECT ${RULE_COLUMNS}, ${MATCHED_TRANSACTIONS} AS matchedTransactions FROM local_rules r
+    WHERE r.description_key = @descriptionKey
+      AND (r.account_type IS NULL OR @accountType IS NULL OR r.account_type = @accountType)
+      AND (r.transaction_type IS NULL OR @direction IS NULL OR r.transaction_type = @direction)
+      AND (r.rail IS NULL OR @rail IS NULL OR r.rail = @rail)
+      AND ((@category AND r.category IS NOT NULL) OR (@classification AND r.classification IS NOT NULL))
+    ORDER BY r.id LIMIT 1`).get({ ...keyParameters(key), category: Number(fields.category), classification: Number(fields.classification) }) as LocalRule | undefined;
+}
+
+/** The stored rule with this ID, or none. */
+export function getLocalRule(db: SqliteDatabase, id: number) {
   return db.prepare(`SELECT ${RULE_COLUMNS}, ${MATCHED_TRANSACTIONS} AS matchedTransactions FROM local_rules r WHERE id = ?`).get(id) as LocalRule | undefined;
 }
 
@@ -90,17 +136,17 @@ export function addLocalRule(db: SqliteDatabase, input: LocalRuleInput) {
       WHERE description_key = lower(trim(@description)) AND account_type IS @accountType AND transaction_type IS @direction
         AND rail IS @rail AND classification IS @classification AND category IS @category
       ORDER BY id LIMIT 1`).get(values) as { id: number } | undefined;
-    if (existing) return { ...readRule(db, existing.id)!, created: false };
+    if (existing) return { ...getLocalRule(db, existing.id)!, created: false };
     const result = db.prepare(`INSERT INTO local_rules
       (description_key, account_type, transaction_type, rail, classification, category, created_at)
       VALUES (lower(trim(@description)), @accountType, @direction, @rail, @classification, @category, @createdAt)`)
       .run({ ...values, createdAt: new Date().toISOString() });
-    return { ...readRule(db, Number(result.lastInsertRowid))!, created: true };
+    return { ...getLocalRule(db, Number(result.lastInsertRowid))!, created: true };
   })();
 }
 
 export function deleteLocalRule(db: SqliteDatabase, id: number) {
-  const rule = readRule(db, id);
+  const rule = getLocalRule(db, id);
   if (!rule) throw new SaldoError("NOT_FOUND", `Local rule not found: ${id}`);
   db.prepare("DELETE FROM local_rules WHERE id = ?").run(id);
   return { id, deleted: true };

@@ -20,6 +20,8 @@ const legacyInline = fs.readFileSync(path.resolve("test/fixtures/manual-review-i
 const NEW = new Set(["schema_migrations", "sqlite_autoindex_schema_migrations_1", "change_batch_guards", "sqlite_autoindex_change_batch_guards_1",
   "reattachment_candidates", "sqlite_autoindex_reattachment_candidates_1", "idx_reattachment_candidates_status",
   "removed_transactions", "sqlite_autoindex_removed_transactions_1", "idx_removed_transactions_account"]);
+// Columns later migrations add to tables the old schema.sql had, as ALTER TABLE writes them into the table's SQL.
+const ADDED_COLUMNS: Record<string, Record<string, string>> = { change_batches: { rules_json: ", rules_json TEXT NOT NULL DEFAULT '[]'" } };
 
 const directories: string[] = [];
 const scratch = () => { const directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-migrations-")); directories.push(directory); return directory; };
@@ -34,12 +36,16 @@ function legacyDatabase(file: string, schema = legacySchema) {
   return db;
 }
 const schemaRows = (db: SqliteDatabase, columns = "type, name, tbl_name, sql") =>
-  (db.prepare(`SELECT ${columns} FROM sqlite_schema ORDER BY type, name`).all() as Array<{ name: string }>).filter((row) => !NEW.has(row.name));
+  (db.prepare(`SELECT ${columns} FROM sqlite_schema ORDER BY type, name`).all() as Array<{ name: string; type: string; sql?: string }>).filter((row) => !NEW.has(row.name))
+    .map((row) => row.type === "table" && row.sql && ADDED_COLUMNS[row.name]
+      ? { ...row, sql: Object.values(ADDED_COLUMNS[row.name]).reduce((sql, added) => sql.replace(added, ""), row.sql) } : row);
 const metadata = (db: SqliteDatabase) => db.prepare("SELECT key, value FROM schema_metadata WHERE key<>? ORDER BY key").all(VIEWS_HASH_KEY);
 const changes = (db: SqliteDatabase) => (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
 function dataHash(db: SqliteDatabase) {
   const tables = (db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT IN ('schema_migrations','schema_metadata') ORDER BY name").all() as Array<{ name: string }>).map((row) => row.name).filter((name) => !NEW.has(name));
-  return Object.fromEntries(tables.map((table) => [table, createHash("sha256").update(JSON.stringify(db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all())).digest("hex")]));
+  const columns = (table: string) => (db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).map((row) => row.name)
+    .filter((name) => !Object.hasOwn(ADDED_COLUMNS[table] ?? {}, name)).map((name) => `"${name}"`).join(", ");
+  return Object.fromEntries(tables.map((table) => [table, createHash("sha256").update(JSON.stringify(db.prepare(`SELECT ${columns(table)} FROM "${table}" ORDER BY rowid`).all())).digest("hex")]));
 }
 
 function seedLegacy(db: SqliteDatabase) {
@@ -76,6 +82,7 @@ describe("per-owner migrations", () => {
         { owner: "core", version: 4, name: "removed_transactions" },
         { owner: "core", version: 5, name: "removed_card_installments" },
         { owner: "core", version: 6, name: "link_card_bills" },
+        { owner: "core", version: 7, name: "change_batch_rules" },
         { owner: "engine", version: 1, name: "baseline" },
         { owner: "engine", version: 2, name: "plan_model_columns" },
         { owner: "engine", version: 3, name: "manual_review" },
@@ -157,7 +164,7 @@ describe("per-owner migrations", () => {
       return JSON.parse(result.stdout) as { applied: Array<{ owner: string; version: number }>; views: string };
     };
     const owners = (report: ReturnType<typeof migrate>) => report.applied.map((row) => `${row.owner}:${row.version}`);
-    assert.deepEqual(owners(migrate("packages/core/dist/src/cli/index.js")), ["core:1", "core:2", "core:3", "core:4", "core:5", "core:6"]);
+    assert.deepEqual(owners(migrate("packages/core/dist/src/cli/index.js")), ["core:1", "core:2", "core:3", "core:4", "core:5", "core:6", "core:7"]);
     const core = connectDatabase(file);
     assert.equal(core.prepare("SELECT 1 FROM sqlite_schema WHERE name LIKE 'plan_%' OR name LIKE 'classification_%'").get(), undefined);
     core.close();
@@ -169,18 +176,18 @@ describe("per-owner migrations", () => {
     const legacy = legacyDatabase(existing); seedLegacy(legacy); legacy.close();
     const result = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", existing, "migrate"], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).applied.length, 11);
+    assert.equal(JSON.parse(result.stdout).applied.length, 12);
     const doctor = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", existing, "--json", "doctor", "--local", "--config", path.join(scratch(), "missing")], { encoding: "utf8" });
     const schema = (JSON.parse(doctor.stdout) as { checks: Array<{ id: string; status: string; summary: string }> }).checks.find((entry) => entry.id === "database.schema");
     assert.equal(schema?.status, "pass");
-    assert.match(schema!.summary, /All 11 known migrations/);
+    assert.match(schema!.summary, /All 12 known migrations/);
   });
 
   it("let a ledger the core-only CLI created (as its sync does) need only engine migrations", () => {
     const file = path.join(scratch(), "finance.db");
     const core = spawnSync(process.execPath, ["packages/core/dist/src/cli/index.js", "--database", file, "migrate"], { encoding: "utf8" });
     assert.equal(core.status, 0, core.stderr);
-    assert.deepEqual((JSON.parse(core.stdout) as { applied: Array<{ owner: string; version: number }> }).applied.map((row) => `${row.owner}:${row.version}`), ["core:1", "core:2", "core:3", "core:4", "core:5", "core:6"]);
+    assert.deepEqual((JSON.parse(core.stdout) as { applied: Array<{ owner: string; version: number }> }).applied.map((row) => `${row.owner}:${row.version}`), ["core:1", "core:2", "core:3", "core:4", "core:5", "core:6", "core:7"]);
     const db = connectDatabase(file);
     try {
       const first = migrateEngineDatabase(db);

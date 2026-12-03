@@ -4,6 +4,7 @@ import { createCategory, findCategory, normalizeCategoryName } from "./categorie
 import { SaldoError, validationError } from "./errors.js";
 import { LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
+import { getLocalRule, localRuleKey, localRuleMatches, overlappingLocalRule, type LocalRule, type LocalRuleKey } from "./local-rules.js";
 
 export const CLASSIFICATIONS = ["expense", "income", "internal_transfer", "investment", "debt_payment", "other"] as const;
 export type Classification = typeof CLASSIFICATIONS[number];
@@ -16,15 +17,67 @@ export type OverridePatch = {
   note?: string | null;
 };
 
+/** A local rule a batch adds when it is applied (see local-rules.ts): every transaction whose description matches,
+ * within the optional scope, takes its category, its classification, or both, unless the transaction has its own. */
+export type BatchRuleInput = {
+  description: string;
+  category?: string;
+  classification?: Classification;
+  accountType?: string;
+  direction?: string;
+  rail?: string;
+};
+
 export type ChangeBatchInput = {
   title: string;
   summary?: string;
   source: ChangeSource;
   createCategories?: string[];
+  /** May be empty when the batch adds rules. */
   changes: Array<OverridePatch & { transactionId: string }>;
+  /** Local rules to add on Apply. */
+  rules?: BatchRuleInput[];
+  /** Refuse a rule that matches no transaction now. */
+  rulesMustMatch?: boolean;
   sessionId?: string;
   assistantMessageId?: number;
 };
+
+/** A rule as a batch stores it: as drafted; once applied, with the local rule it added; once undone, with what undo
+ * did to that rule. */
+export type BatchRule = LocalRuleKey & {
+  /** The description as given, trimmed; `descriptionKey` is what the view compares. */
+  description: string;
+  category: string | null;
+  classification: Classification | null;
+  ruleId?: number;
+  createdAt?: string;
+  /** removed: undo deleted the rule. changed: it was no longer as this batch added it, so undo left it. deleted: it
+   * had already been deleted. */
+  undo?: "removed" | "changed" | "deleted";
+};
+
+/** One transaction a draft's rule matches now. `outcome`, what applying the whole draft does to it through the rule:
+ * change, its category or classification changes because of the rule; same, it already shows what the rule sets;
+ * own, it keeps a category or classification set on the transaction itself, which wins over any rule; proposal, the
+ * draft's own change to that transaction sets it, and wins the same way. */
+export type RuleMatch = {
+  id: string; date: string; description: string; amount: number; currency: string;
+  category: string; classification: Classification; outcome: "change" | "same" | "own" | "proposal";
+};
+
+/** What a draft's rule does if applied now, computed when the batch is read. `conflict`: a stored rule that Apply
+ * refuses this one for (see `ruleConflict`). */
+export type RulePreview = {
+  count: number; changes: number; own: number; proposal: number;
+  /** The most recent matches, at most RULE_SAMPLE. */
+  sample: RuleMatch[];
+  conflict: string | null;
+};
+
+const MAX_BATCH_RULES = 50;
+const RULE_SAMPLE = 10;
+const MAX_RULE_DESCRIPTION = 500;
 
 type OverrideSnapshot = {
   exists: boolean;
@@ -52,6 +105,8 @@ export type ChangeBatch = {
   undoneAt: string | null;
   discardedAt: string | null;
   items: Array<{ transactionId: string; before: OverrideSnapshot; after: OverrideSnapshot; preview: Record<string, unknown> }>;
+  /** The rules the batch adds on Apply. For a draft, each carries `preview`, computed when the batch is read. */
+  rules: Array<BatchRule & { preview?: RulePreview }>;
 };
 
 const has = (value: object, key: string) => Object.hasOwn(value, key);
@@ -156,15 +211,152 @@ function writeSnapshot(db: SqliteDatabase, transactionId: string, snapshot: Over
     excluded: snapshot.excludeFromSpending == null ? null : Number(snapshot.excludeFromSpending), note: snapshot.note });
 }
 
+// --- Rules in a batch ----------------------------------------------------------
+// A batch may add local rules (see local-rules.ts) besides its transaction changes. A draft only stores them; Apply
+// adds them in the transaction that writes the changes and records each one's ID; Undo deletes exactly those, and
+// only while each is still as the batch added it. A rule is refused, when drafted and again at Apply, if a stored rule
+// already sets the same field for transactions it would match: the view takes each field from the oldest such rule,
+// so the new one would not do what the person approved.
+
+const sameScope = (left: string | null, right: string | null) => left === null || right === null || left === right;
+const rulesOverlap = (left: LocalRuleKey & { category: string | null; classification: Classification | null }, right: typeof left) =>
+  left.descriptionKey === right.descriptionKey && sameScope(left.accountType, right.accountType) && sameScope(left.direction, right.direction)
+    && sameScope(left.rail, right.rail) && ((left.category !== null && right.category !== null) || (left.classification !== null && right.classification !== null));
+const ruleScope = (rule: LocalRuleKey) => {
+  const parts = [rule.accountType, rule.direction, rule.rail].filter((part): part is string => part !== null);
+  return parts.length ? ` (${parts.join(", ")})` : "";
+};
+const ruleSets = (rule: { category: string | null; classification: Classification | null }) => [rule.category, rule.classification].filter((part) => part !== null).join(", ");
+
+/** The stored rule Apply refuses `rule` for, with the reason, or null. `when` says who reads the reason: the drafter
+ * (the chat's model) or the person pressing Apply. */
+function ruleConflict(db: SqliteDatabase, rule: BatchRule, when: "draft" | "apply"): { rule: LocalRule; message: string } | null {
+  const existing = overlappingLocalRule(db, rule, { category: rule.category !== null, classification: rule.classification !== null });
+  if (!existing) return null;
+  const same = existing.descriptionKey === rule.descriptionKey && existing.accountType === rule.accountType && existing.direction === rule.direction
+    && existing.rail === rule.rail && existing.category === rule.category && existing.classification === rule.classification;
+  const stored = `rule ${existing.id}: “${existing.descriptionKey}”${ruleScope(existing)} → ${ruleSets(existing)}`;
+  const reason = same ? `Saldo already has this rule (${stored}).` : `Saldo already has a rule for “${rule.description}” that this one would contradict (${stored}).`;
+  return { rule: existing, message: when === "draft"
+    ? `${reason} Leave this rule out of the proposal. Only the person can change or delete a stored rule, with saldo rule.`
+    : `${reason} Nothing was changed. Discard this proposal.` };
+}
+
+/** A string, or undefined for an absent or null field; anything else is refused. */
+function optionalText(label: string, value: unknown) {
+  if (value == null) return undefined;
+  if (typeof value !== "string") throw validationError(`${label} must be a string.`);
+  return value;
+}
+
+function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], categoryMap: Map<string, string>, mustMatch: boolean): BatchRule[] {
+  const rules = inputs.map((input): BatchRule => {
+    const description = (optionalText("Rule description", input.description) ?? "").trim();
+    if (!description) throw validationError("Rule description cannot be empty.");
+    if (description.length > MAX_RULE_DESCRIPTION) throw validationError(`A rule description cannot exceed ${MAX_RULE_DESCRIPTION} characters.`);
+    const categoryName = optionalText("A rule's category", input.category), classification = optionalText("A rule's classification", input.classification);
+    if (categoryName === undefined && classification === undefined) throw validationError(`The rule for “${description}” needs a category, a classification, or both.`);
+    if (classification !== undefined && !CLASSIFICATIONS.includes(classification as Classification)) throw validationError(`Invalid classification: ${classification}`);
+    let category: string | null = null;
+    if (categoryName !== undefined) {
+      const normalized = normalizeCategoryName(categoryName);
+      category = categoryMap.get(normalized.toLocaleLowerCase()) ?? null;
+      if (!category) throw validationError(`Unknown category: ${normalized}. Create or declare it first.`);
+    }
+    const key = localRuleKey(db, { description, accountType: optionalText("Account type", input.accountType),
+      direction: optionalText("Direction", input.direction), rail: optionalText("Rail", input.rail) });
+    const rule: BatchRule = { description, ...key, category, classification: (classification ?? null) as Classification | null };
+    const conflict = ruleConflict(db, rule, "draft");
+    if (conflict) throw new SaldoError("CONFLICT", conflict.message, 4, 409, { ruleId: conflict.rule.id });
+    if (mustMatch && !localRuleMatches(db, key).length) {
+      throw validationError(`No transaction has the description “${description}”${ruleScope(key)}. A rule must use a description exactly as a transaction stores it.`);
+    }
+    return rule;
+  });
+  rules.forEach((rule, index) => {
+    const other = rules.slice(0, index).find((earlier) => rulesOverlap(earlier, rule));
+    if (other) throw validationError(`Two rules in this batch set the same thing for “${rule.description}”. Keep one.`);
+  });
+  return rules;
+}
+
+type MatchRow = { id: string; date: string; description: string; amount: number; currency: string; category: string; classification: Classification;
+  importedCategory: string | null; overrideCategory: string | null; overrideClassification: Classification | null };
+
+/** What each of a draft's rules does if the draft is applied now, by the view's own predicate and precedence: a
+ * transaction's own category or classification (a stored override, or the one this draft's change to it sets) wins
+ * over every rule, and a transaction the bank put under "Credit card payment" stays a debt payment whatever a rule's
+ * classification says. */
+function previewRules(db: SqliteDatabase, rules: BatchRule[], items: ChangeBatch["items"]): Array<BatchRule & { preview: RulePreview }> {
+  if (!rules.length) return [];
+  const matched = rules.map((rule) => localRuleMatches(db, rule));
+  const rows = new Map((db.prepare(`
+    SELECT ct.id, substr(ct.transaction_date, 1, 10) AS date, ct.effective_description AS description, ROUND(ABS(ct.amount), 2) AS amount,
+      COALESCE(NULLIF(ct.currency_code, ''), NULLIF((SELECT a.currency_code FROM accounts a WHERE a.id = ct.account_id), ''), 'BRL') AS currency,
+      ct.effective_category AS category, ct.classification, ct.category_name AS importedCategory,
+      o.category_name AS overrideCategory, o.classification AS overrideClassification
+    FROM classified_transactions ct LEFT JOIN transaction_overrides o ON o.transaction_id = ct.id
+    WHERE ct.id IN (SELECT value FROM json_each(?))
+  `).all(JSON.stringify([...new Set(matched.flat())])) as MatchRow[]).map((row) => [row.id, row]));
+  const changed = new Map(items.map((item) => [item.transactionId, item]));
+  return rules.map((rule, index) => {
+    const matches = matched[index].flatMap((id): RuleMatch[] => {
+      const row = rows.get(id);
+      if (!row) return [];
+      const item = changed.get(id);
+      // What the transaction shows once the draft's own change to it is applied, before the rule: the draft's
+      // effective after, or what it shows now.
+      const after = item?.preview.after as { category?: unknown; classification?: unknown } | undefined;
+      const baseline = item ? { category: String(after?.category ?? ""), classification: after?.classification as Classification } : { category: row.category, classification: row.classification };
+      const own = item ? item.after : { category: row.overrideCategory, classification: row.overrideClassification };
+      const category = rule.category !== null && own.category == null ? rule.category : baseline.category;
+      const classification = rule.classification !== null && own.classification == null && row.importedCategory !== "Credit card payment" ? rule.classification : baseline.classification;
+      const shadowed = (rule.category !== null && own.category != null) || (rule.classification !== null && own.classification != null);
+      const outcome = category !== baseline.category || classification !== baseline.classification ? "change" : shadowed ? (item ? "proposal" : "own") : "same";
+      return [{ id, date: row.date, description: row.description, amount: row.amount, currency: row.currency, category: row.category, classification: row.classification, outcome }];
+    });
+    const count = (outcome: RuleMatch["outcome"]) => matches.filter((match) => match.outcome === outcome).length;
+    return { ...rule, preview: { count: matches.length, changes: count("change"), own: count("own"), proposal: count("proposal"),
+      sample: matches.slice(0, RULE_SAMPLE), conflict: ruleConflict(db, rule, "apply")?.message ?? null } };
+  });
+}
+
+/** Adds one of an applying batch's rules, as approved, and returns it with the rule's ID. */
+function addBatchRule(db: SqliteDatabase, rule: BatchRule, createdAt: string): BatchRule {
+  const conflict = ruleConflict(db, rule, "apply");
+  if (conflict) throw new SaldoError("CONFLICT", conflict.message, 4, 409, { ruleId: conflict.rule.id });
+  const category = rule.category === null ? null : findCategory(db, rule.category)?.name ?? null;
+  if (rule.category !== null && !category) throw new SaldoError("CONFLICT", `The category ${rule.category} no longer exists. Nothing was changed. Discard this proposal.`, 4, 409, { category: rule.category });
+  const result = db.prepare(`INSERT INTO local_rules (description_key, account_type, transaction_type, rail, classification, category, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(rule.descriptionKey, rule.accountType, rule.direction, rule.rail, rule.classification, category, createdAt);
+  return { ...rule, category, ruleId: Number(result.lastInsertRowid), createdAt };
+}
+
+/** Removes a rule an undone batch added, only if it is still exactly as added, and says what was done. */
+function removeBatchRule(db: SqliteDatabase, rule: BatchRule): BatchRule {
+  if (rule.ruleId === undefined) return rule;
+  const stored = getLocalRule(db, rule.ruleId);
+  if (!stored) return { ...rule, undo: "deleted" };
+  const same = stored.descriptionKey === rule.descriptionKey && stored.accountType === rule.accountType && stored.direction === rule.direction
+    && stored.rail === rule.rail && stored.category === rule.category && stored.classification === rule.classification && stored.createdAt === rule.createdAt;
+  if (!same) return { ...rule, undo: "changed" };
+  db.prepare("DELETE FROM local_rules WHERE id = ?").run(rule.ruleId);
+  return { ...rule, undo: "removed" };
+}
+
 export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
   if (!input || typeof input.title !== "string" || !Array.isArray(input.changes)) throw validationError("A batch requires a title and changes array.");
   if (!(["dashboard", "advisor", "cli"] as string[]).includes(input.source)) throw validationError(`Invalid change source: ${String(input.source)}`);
   if (input.summary != null && typeof input.summary !== "string") throw validationError("Batch summary must be a string.");
   const title = input.title.trim().replace(/\s+/g, " ");
   if (!title || title.length > 120) throw validationError("Batch title must contain 1 to 120 characters.");
-  if (!input.changes.length) throw validationError("A batch must contain at least one change.");
+  if (input.rules != null && !Array.isArray(input.rules)) throw validationError("rules must be an array.");
+  const ruleInputs = input.rules ?? [];
+  if (!input.changes.length && !ruleInputs.length) throw validationError("A batch must contain at least one change or rule.");
   if (input.changes.length > 500) throw validationError("A batch cannot contain more than 500 changes.");
   if (input.changes.some((change) => !change || typeof change !== "object")) throw validationError("Every batch change must be an object.");
+  if (ruleInputs.length > MAX_BATCH_RULES) throw validationError(`A batch cannot add more than ${MAX_BATCH_RULES} rules.`);
+  if (ruleInputs.some((rule) => !rule || typeof rule !== "object")) throw validationError("Every batch rule must be an object.");
 
   if (input.createCategories != null && !Array.isArray(input.createCategories)) throw validationError("createCategories must be an array.");
   if ((input.createCategories?.length ?? 0) > 50) throw validationError("A batch cannot create more than 50 categories.");
@@ -199,14 +391,15 @@ export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
         excludeFromSpending: Boolean(preview.excludeFromSpending), note: before.note,
       }, after: effectiveAfter(preview, after) } };
     });
+    const rules = prepareRules(db, ruleInputs, categoryMap, Boolean(input.rulesMustMatch));
 
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     db.prepare(`
       INSERT INTO change_batches
-        (id, title, summary, source, status, created_categories_json, session_id, assistant_message_id, created_at)
-      VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)
-    `).run(id, title, input.summary?.trim().slice(0, 500) || null, input.source, JSON.stringify(declared), input.sessionId ?? null, input.assistantMessageId ?? null, createdAt);
+        (id, title, summary, source, status, created_categories_json, rules_json, session_id, assistant_message_id, created_at)
+      VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)
+    `).run(id, title, input.summary?.trim().slice(0, 500) || null, input.source, JSON.stringify(declared), JSON.stringify(rules), input.sessionId ?? null, input.assistantMessageId ?? null, createdAt);
     const insert = db.prepare(`
       INSERT INTO change_batch_items (batch_id, transaction_id, position, before_json, after_json, preview_json)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -295,20 +488,22 @@ function categoriesToCreate(db: SqliteDatabase, declared: string[]) {
 
 export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | null {
   const row = db.prepare(`
-    SELECT id, title, summary, source, status, created_categories_json AS createdCategoriesJson,
+    SELECT id, title, summary, source, status, created_categories_json AS createdCategoriesJson, rules_json AS rulesJson,
       session_id AS sessionId, assistant_message_id AS assistantMessageId,
       created_at AS createdAt, applied_at AS appliedAt, undone_at AS undoneAt, discarded_at AS discardedAt
     FROM change_batches WHERE id = ?
-  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "items"> & { createdCategoriesJson: string } | undefined;
+  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "items" | "rules"> & { createdCategoriesJson: string; rulesJson: string } | undefined;
   if (!row) return null;
-  const { createdCategoriesJson, ...batch } = row;
-  const items = db.prepare(`SELECT transaction_id AS transactionId, before_json AS beforeJson, after_json AS afterJson, preview_json AS previewJson FROM change_batch_items WHERE batch_id = ? ORDER BY position`).all(id) as Array<Record<string, unknown>>;
-  const createdCategories = parseJson<string[]>(createdCategoriesJson);
+  const { createdCategoriesJson, rulesJson, ...batch } = row;
+  const rows = db.prepare(`SELECT transaction_id AS transactionId, before_json AS beforeJson, after_json AS afterJson, preview_json AS previewJson FROM change_batch_items WHERE batch_id = ? ORDER BY position`).all(id) as Array<Record<string, unknown>>;
+  const items = rows.map((item) => ({ transactionId: String(item.transactionId), before: parseJson<OverrideSnapshot>(item.beforeJson), after: parseJson<OverrideSnapshot>(item.afterJson), preview: parseJson<Record<string, unknown>>(item.previewJson) }));
+  const createdCategories = parseJson<string[]>(createdCategoriesJson), rules = parseJson<BatchRule[]>(rulesJson);
   return {
     ...batch,
     createdCategories,
     pendingCategories: batch.status === "draft" ? categoriesToCreate(db, createdCategories) : [],
-    items: items.map((item) => ({ transactionId: String(item.transactionId), before: parseJson<OverrideSnapshot>(item.beforeJson), after: parseJson<OverrideSnapshot>(item.afterJson), preview: parseJson<Record<string, unknown>>(item.previewJson) })),
+    items,
+    rules: batch.status === "draft" ? previewRules(db, rules, items) : rules,
   };
 }
 
@@ -316,7 +511,7 @@ export function listChangeBatches(db: SqliteDatabase, filters: { status?: string
   const limit = Math.min(200, Math.max(1, filters.limit ?? 50));
   return db.prepare(`
     SELECT b.id, b.title, b.summary, b.source, b.status, b.created_at AS createdAt, b.applied_at AS appliedAt,
-      b.undone_at AS undoneAt, b.discarded_at AS discardedAt, COUNT(i.transaction_id) AS changeCount
+      b.undone_at AS undoneAt, b.discarded_at AS discardedAt, COUNT(i.transaction_id) AS changeCount, json_array_length(b.rules_json) AS ruleCount
     FROM change_batches b LEFT JOIN change_batch_items i ON i.batch_id = b.id
     WHERE (@status IS NULL OR b.status = @status) AND (@source IS NULL OR b.source = @source)
     GROUP BY b.id ORDER BY b.created_at DESC LIMIT @limit
@@ -361,9 +556,10 @@ export function applyChangeBatch(db: SqliteDatabase, id: string) {
       applyReattachment(db, reattach, batch.id, appliedAt);
       requireSnapshot(db, item.transactionId, item.after);
     }
+    const rules = batch.rules.map(({ preview: _preview, ...rule }) => addBatchRule(db, rule, appliedAt));
     // Still a draft as it is marked applied, or nothing is: another connection may have discarded it meanwhile.
-    if (db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=? WHERE id=? AND status='draft'")
-      .run(appliedAt, JSON.stringify(created), id).changes !== 1) throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${requireBatch(db, id).status}.`);
+    if (db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=?, rules_json=? WHERE id=? AND status='draft'")
+      .run(appliedAt, JSON.stringify(created), JSON.stringify(rules), id).changes !== 1) throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${requireBatch(db, id).status}.`);
   })();
   return getChangeBatch(db, id)!;
 }
@@ -422,13 +618,16 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
       undoReattachment(db, reattach, undoneAt);
       requireSnapshot(db, item.transactionId, item.before);
     }
+    // The rules this batch added, each only while it is still as added; the others are left and reported.
+    const rules = [...batch.rules].reverse().map((rule) => removeBatchRule(db, rule)).reverse();
     // Only categories this batch created, and only while nothing else refers to them.
     for (const category of batch.createdCategories) {
       const inUse = db.prepare("SELECT 1 FROM transaction_overrides WHERE category_name = ? COLLATE NOCASE LIMIT 1").get(category)
-        ?? db.prepare("SELECT 1 FROM transactions WHERE category_name = ? COLLATE NOCASE LIMIT 1").get(category);
+        ?? db.prepare("SELECT 1 FROM transactions WHERE category_name = ? COLLATE NOCASE LIMIT 1").get(category)
+        ?? db.prepare("SELECT 1 FROM local_rules WHERE category = ? COLLATE NOCASE LIMIT 1").get(category);
       if (!inUse) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category);
     }
-    db.prepare("UPDATE change_batches SET status='undone', undone_at=? WHERE id=?").run(undoneAt, id);
+    db.prepare("UPDATE change_batches SET status='undone', undone_at=?, rules_json=? WHERE id=?").run(undoneAt, JSON.stringify(rules), id);
   })();
   return getChangeBatch(db, id)!;
 }
