@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type Database from "better-sqlite3";
-import { getActivity, getCardSpending, getFlows, getFlowTransactions, getOverview, getSpendingAudit } from "../src/analytics.js";
+import { getActivity, getCardSpending, getFlows, getFlowTransactions, getOverview, getSpendingAudit, transactionMerchant } from "../src/analytics.js";
 import { openDatabase } from "../src/database.js";
 
 const period = { from: "2026-05-01", to: "2026-07-31" };
@@ -123,6 +123,14 @@ describe("spending and income flows", () => {
     // Installments of one purchase are one merchant.
     const groceries = getFlows(db, { ...period, direction: "spending", category: "Groceries" });
     assert.deepEqual(groceries.breakdown?.rows.map((row) => [row.label, row.count]), [["Green Grocer", 2]]);
+  });
+
+  it("names one transaction's merchant as its breakdown does, and nothing for an unknown one", () => {
+    assert.equal(transactionMerchant(db, "grocer-1"), "Green Grocer", "without the installment marker");
+    assert.equal(transactionMerchant(db, "pix-meal"), "Ana Example", "the counterparty, spaces collapsed");
+    assert.equal(transactionMerchant(db, "pix-in"), "Carla Example", "the payer of money coming in");
+    assert.equal(transactionMerchant(db, "diner"), "Night Diner");
+    assert.equal(transactionMerchant(db, "nowhere"), null);
   });
 
   it("stops the breakdown at a merchant and lists its transactions", () => {

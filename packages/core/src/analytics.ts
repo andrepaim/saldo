@@ -886,7 +886,16 @@ const flowCategory = (row: FlowRow) => row.uncategorized ? UNCATEGORIZED : row.c
 // Who was paid, or who paid: the counterparty a PIX or transfer names (or Magie found), else the description without
 // its installment marker, so the instalments of one purchase and the payments to one person group together.
 // A row with neither has a fixed name, so it can still be opened.
-const flowMerchant = (row: FlowRow) => (row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description)) || NO_DESCRIPTION;
+const merchantName = (row: Pick<FlowRow, "counterparty" | "description">) => (row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description));
+const flowMerchant = (row: FlowRow) => merchantName(row) || NO_DESCRIPTION;
+
+/** The merchant the Spending page shows for one transaction (flowMerchant's rule), or null when there is no such
+ * transaction or it names nothing: no counterparty and no description beyond the view's own "Transaction". */
+export function transactionMerchant(db: SqliteDatabase, id: string): string | null {
+  const row = db.prepare(`SELECT COALESCE(NULLIF(ct.effective_description, 'Transaction'), '') AS description, ${counterpartyExpression()} AS counterparty
+    FROM classified_transactions ct WHERE ct.id = ?`).get(id) as Pick<FlowRow, "counterparty" | "description"> | undefined;
+  return row ? merchantName(row) || null : null;
+}
 
 // What a request's filters select, and the ledger facts every flow read shares: the main currency (the one most
 // accounts use, so amounts are only ever added within one currency) and the card accounts that can be sources.
