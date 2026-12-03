@@ -117,7 +117,14 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
   useEffect(() => {
     if (!listing) return;
     let current = true;
-    api<Listing>(`/api/flows/transactions?${pageQuery}`).then((body) => { if (current) setList({ pageQuery, body }); })
+    // A refresh can leave fewer rows than the page starts at (a sync removed or recategorized some): go to the last
+    // page that still has rows instead of showing an empty one with no way back.
+    api<Listing>(`/api/flows/transactions?${pageQuery}`).then((body) => {
+      if (!current) return;
+      const last = Math.max(0, Math.ceil(body.total / PAGE_SIZE) - 1);
+      if (page > last) setPaging({ listScope, page: last });
+      else setList({ pageQuery, body });
+    })
       .catch((reason) => { if (current) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { current = false; };
   }, [listing, pageQuery, dataVersion]);

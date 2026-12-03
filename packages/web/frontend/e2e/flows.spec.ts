@@ -172,6 +172,31 @@ test.describe("spending and income", () => {
     await expect(page).toHaveURL(/#spending\?category=Shopping$/);
   });
 
+  test("a refresh that leaves fewer rows than the open page goes to the last page left", async ({ page }) => {
+    // Stand for a sync that took ten rows out of the scope: a new sync time, and a listing that stops at 50.
+    let synced = false;
+    await page.route("**/api/meta", async (route) => {
+      const body = await (await route.fetch()).json();
+      await route.fulfill({ json: synced ? { ...body, lastSyncedAt: `${daysAgo(0)}T23:59:59Z` } : body });
+    });
+    await page.route("**/api/flows/transactions?*", async (route) => {
+      const body = await (await route.fetch()).json() as { total: number; rows: unknown[] };
+      if (!synced) return route.fulfill({ json: body });
+      const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
+      await route.fulfill({ json: { total: 50, rows: offset >= 50 ? [] : body.rows } });
+    });
+    await page.goto("/#spending?category=Shopping&view=transactions");
+    const table = page.locator(".flow-table tbody tr");
+    await expect(table).toHaveCount(50);
+    await page.getByRole("button", { name: "Next →" }).click();
+    await expect(page.getByText(`Page 2 of ${Math.ceil(seeded.fillerCount / 50)}`)).toBeVisible();
+    await expect(table).toHaveCount(seeded.fillerCount - 50);
+    synced = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(table).toHaveCount(50);
+    await expect(page.locator(".pagination")).toHaveCount(0);
+  });
+
   test("Income has the same drill-down, through what the money was received through", async ({ page }) => {
     await page.goto("/#income");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Income");

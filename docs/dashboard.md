@@ -47,8 +47,10 @@ range in the top bar:
   transactions, with a breadcrumb back up. The browser's Back button walks up
   too, and a reload keeps the place: it lives in the URL after the page name,
   as in `#spending?category=Groceries`. Above a merchant, **View all
-  transactions** lists the current scope. Opening a transaction shows its
-  details; nothing on these pages changes the ledger.
+  transactions** lists the current scope, 50 to a page; when a sync leaves
+  fewer transactions than the page shown starts at, the list moves to its last
+  page. Opening a transaction shows its details; nothing on these pages changes
+  the ledger.
 - **Uncategorized** sits apart from the ranked categories with its amount and
   count. A transaction with no category, a blank one or one named
   Uncategorized in any case is uncategorized, as a search for the category
