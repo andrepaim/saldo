@@ -178,7 +178,9 @@ describe("company_lookup", () => {
     assert.deepEqual(results(notFound.output), [{ transactionId: "t-missing", kind: "company", cnpj: MISSING, error: "The public company registry has no company with this CNPJ." }]);
     clearCache();
     const offline = await bridge(fakeRegistry(async () => { throw new TypeError("fetch failed"); })).run(call({ transactionIds: ["t-bakery", "t-refund"] }));
-    assert.equal(offline.ok, true);
+    // No transaction got an answer: the call failed, and the model still reads why for each.
+    assert.equal(offline.ok, false);
+    assert.equal(notFound.ok, true, "\"not found\" is the registry's answer");
     assert.deepEqual(results(offline.output).map((item) => item.error), [
       "The company registry could not be reached. Check the internet connection, or try again later.",
       "The company registry could not be reached. Check the internet connection, or try again later.",
@@ -300,6 +302,26 @@ describe("company_lookup", () => {
     assert.ok(!second.input.at(-1).output.includes(PERSON));
     assert.deepEqual(registry.sent.map((request) => request.url), [`https://minhareceita.org/${BAKERY}`]);
     assert.ok(!network.requests.some((request) => request.url.includes("minhareceita")), "the registry is reached only through the host's fetch");
+  });
+
+  it("shows a lookup the registry could not answer at all as failed, and still gives the model each error", async () => {
+    clearCache();
+    const at = new Date(2026, 10, 28, 10);
+    const turn = async (transactionIds: string[]) => {
+      const network = recordingFetch((_request, index) => sseResponse(index === 0 ? toolRequest(callItem(COMPANY_LOOKUP_TOOL, { transactionIds })) : answer("I could not look those up.")));
+      const assistant = createAssistantService({ secrets: connectedStore(at), capabilities, context: read, companies: { fetch: fakeRegistry(() => new Response("{}", { status: 503 })).fetch, spacingMs: 0 },
+        openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at });
+      const events: TurnEvent[] = [];
+      for await (const event of assistant.turn({ history: [], question: "What are these payments?", signal: new AbortController().signal })) events.push(event);
+      return { statuses: events.flatMap((event) => event.type === "tool" ? [event.status] : []), results: results(network.responses()[1].input.at(-1).output) };
+    };
+    const failed = await turn(["t-bakery", "t-alpha"]);
+    assert.deepEqual(failed.statuses, ["started", "failed"]);
+    assert.deepEqual(failed.results.map((item) => item.error), [
+      "The company registry could not be reached. Check the internet connection, or try again later.", "The company registry could not be reached. Check the internet connection, or try again later.",
+    ]);
+    // One that it could answer (a person needs no request) is not a failure.
+    assert.deepEqual((await turn(["t-bakery", "t-person"])).statuses, ["started", "done"]);
   });
 
   it("tells the model how to use it only when it is offered", () => {

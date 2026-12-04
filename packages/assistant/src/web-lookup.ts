@@ -267,12 +267,13 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
 /** Runs one call. Everything it needs from `db` is read before the first await, so the bridge may close it as soon as
  * the call is stopped. `sources` is what the person may be shown: the same list the model gets. */
 export async function lookupCompanyOnWeb(db: SqliteDatabase, args: z.infer<typeof input>, search: WebSearch, signal?: AbortSignal):
-  Promise<{ value: Record<string, unknown>; sources: WebSource[] }> {
+  Promise<{ value: Record<string, unknown>; sources: WebSource[]; failed?: boolean }> {
   const { transactionId } = args;
   const searched = searchedName(db, transactionId);
-  if (!searched) return { value: { transactionId, kind: "unknown", error: "There is no transaction with this id." }, sources: [] };
+  if (!searched) return { value: { transactionId, kind: "unknown", error: "There is no transaction with this id." }, sources: [], failed: true };
   if (searched.kind !== "company") return { value: { transactionId, kind: searched.kind }, sources: [] };
   const outcome = await search(searched.name, signal);
-  if (!outcome.ok) return { value: { transactionId, kind: "company", searchedFor: searched.name, error: outcome.error }, sources: [] };
+  // A lookup error is the call's result for the model, and a failed lookup for the person.
+  if (!outcome.ok) return { value: { transactionId, kind: "company", searchedFor: searched.name, error: outcome.error }, sources: [], failed: true };
   return { value: { transactionId, kind: "company", searchedFor: searched.name, summary: outcome.summary, sources: outcome.sources, note: NOTE }, sources: outcome.sources };
 }

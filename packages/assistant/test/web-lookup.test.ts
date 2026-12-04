@@ -434,6 +434,8 @@ describe("company_web_lookup", () => {
     assert.equal(events.at(-1)?.type, "done");
     assert.deepEqual(outputs(mains()[1]!.json), [{ transactionId: "t-card", kind: "company", searchedFor: "LOJA CANARIO", error: "ChatGPT's web lookup could not be reached. Try again later." }]);
     assert.ok(!events.some((event) => event.type === "sources"));
+    // The activity line says it failed; the model still has the structured error above.
+    assert.deepEqual(events.filter((event) => event.type === "tool"), [{ type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "started" }, { type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "failed" }]);
   });
 
   it(`allows ${MAX_WEB_LOOKUPS_PER_TURN} lookups a question, each counted in the turn's tool budget`, async () => {
