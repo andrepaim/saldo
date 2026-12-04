@@ -251,15 +251,19 @@ chatting**. It says:
   registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a
   person's CPF, a name or an amount.
 - To find out what a company is, Saldo may also ask ChatGPT to search the web
-  for the name your bank shows for it. Only that name is sent in the search,
-  never an amount, a date or anything else from your ledger, and Saldo does not
-  search for a payment it can tell went to a person.
+  for one name: for a credit card purchase, the merchant's name as Saldo shows
+  it; for any other payment, only the company name your bank recorded with the
+  company's CNPJ. Only that name is sent in the search, never an amount, a
+  date, a PIX message or anything else from your ledger. A transfer or bill
+  with no company's CNPJ is never searched, nor a payment Saldo can tell went
+  to a person.
 - Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
   never given to the assistant.
 - The assistant cannot change anything by itself. It can propose category
   corrections, which appear in the chat: nothing changes until you press
-  Apply, and an applied proposal can be undone. Nothing at your bank ever
-  changes.
+  Apply, and an applied proposal can be undone. Applying a proposal can also
+  save a rule that categorizes matching transactions from then on, new ones
+  included. Nothing at your bank ever changes.
 - Chats are not saved. Quitting Saldo or starting a new chat clears them.
 - Answers can be wrong. Check important figures in the other pages.
 
@@ -312,8 +316,8 @@ governed by your ChatGPT account and OpenAI's terms, not by Saldo.
 
 Separately, signing in and listing your models talk to OpenAI's sign-in and
 API servers, with no ledger data. A web lookup ([below](#on-the-web)) is a
-request of its own to OpenAI that carries one merchant name, Saldo's fixed
-question and the web search, and none of the above.
+request of its own to OpenAI that carries one name, Saldo's fixed question and
+the web search, and none of the above.
 
 ### What the assistant can do
 
@@ -418,25 +422,36 @@ when a category is a guess from a web lookup: web pages can be wrong, and a
 name can belong to more than one business.
 
 - **What is sent, and to whom.** The search is a separate request to ChatGPT,
-  on your plan, that carries only the name the Spending page shows for that
-  transaction (the payee's name, or else the description without an
-  instalment marker such as "03/10"), cut to 80 characters, inside a fixed
-  question that Saldo wrote. Nothing else from your ledger goes with it: no
-  amount, date, account, category, PIX message or other transaction, and not
-  the conversation. The assistant cannot choose what is searched: it names one
+  on your plan, that carries one name inside a fixed question that Saldo
+  wrote. For a purchase on a credit card it is the merchant's name the
+  Spending page shows (the payee's name, or else the description without an
+  instalment marker such as "03/10"). For any other payment it is only the
+  company name your bank recorded with the company's CNPJ; a PIX, transfer or
+  boleto with no such name, and a purchase on a bank account (a debit-card
+  purchase cannot be told apart reliably), are not searched, so a description
+  someone else wrote, such as a PIX message, never is. The name is cut to 80
+  characters. Nothing else from your ledger goes with it: no amount, date,
+  account, category, PIX message or other transaction, and not the
+  conversation. The assistant cannot choose what is searched: it names one
   transaction, and Saldo reads the name. The search runs on ChatGPT's own
   search index rather than fetching pages live, and OpenAI's search service
   sees the name.
 - **People are not searched.** Saldo searches nothing for a payment to a CPF,
   for a name that is yours or that your ledger has seen paid to or from a CPF,
-  or for a PIX or transfer that does not name a company's CNPJ. The assistant
-  is told only that it was a person, or that there was nothing to search, and
-  asks you. A card merchant's name can still be a person's own name (a small
-  trader's, say) that Saldo has no way to recognize.
-- **Limits.** One question makes at most five web lookups. Each stops after
-  three searches, 45 seconds, or an answer longer than about 1,500 characters,
-  and Stop cancels it. A lookup that fails is just that: the assistant is told
-  it could not look it up and answers anyway.
+  or one that holds a CPF. The assistant is told only that it was a person, or
+  that there was nothing to search, and asks you. A merchant's or company's
+  name can still be a person's own name (a small trader's, say) that Saldo has
+  no way to recognize.
+- **Limits.** One question makes at most five web lookups. Saldo cannot limit
+  how many searches ChatGPT runs for one; it rejects an answer that reports
+  more than three, one larger than Saldo reads, one longer than about 1,500
+  characters, or one that takes over 45 seconds, and Stop cancels it. A lookup
+  that fails is just that: the answer shows **Could not look on the web for
+  what a company is**, and the assistant is told why and answers anyway.
+- **Your sign-in is left alone.** A web lookup never renews or changes your
+  ChatGPT sign-in. If the sign-in is about to be renewed, the lookup is not sent
+  and the assistant is told it is not available right now; the chat renews the
+  sign-in on its own next request, as it always does.
 - **When your plan does not offer it.** Some ChatGPT accounts cannot use web
   search this way. The first time ChatGPT refuses, the assistant is told "Web
   lookup is not available for this ChatGPT account.", and Saldo stops offering
@@ -810,8 +825,9 @@ never touched (the status changes are conditional updates). The page treats
 the cards of a stopped or failed answer the same way: it discards them too and
 no longer offers Apply.
 
-`companies.ts` defines `company_lookup`, the only tool that makes network
-requests, so it too is not a registry capability: `saldo mcp` never lists it,
+`companies.ts` defines `company_lookup`, one of the two tools that make
+network requests (`company_web_lookup`, below, is the other), so it too is
+not a registry capability: `saldo mcp` never lists it,
 and the bridge offers it only when the host passes `companies` (the backend
 gives Node's `fetch`, so requests leave from the backend process and none of
 the window's request filters see them; the app has no proxy setting or host
@@ -822,26 +838,33 @@ security property: transaction text is untrusted input to the model, so the
 model must have no way to make the app send text to an outside host. For each
 ID the tool reads `transactions.payment_data_json` and takes the receiver's
 `documentNumber` for money going out (`DEBIT`, or a negative amount when the
-type is missing) and the payer's for money coming in. A document typed `CPF`,
-or of 11 digits, is `{ kind: "individual" }` with no request and no number in
-the result; a missing, unreadable or invalid one, or an unknown ID, is
+type is missing) and the payer's for money coming in. A document that core's
+`isPersonDocument` (`company-registry.ts`) calls a person's, typed `CPF` in any
+case or of 11 digits, is `{ kind: "individual" }` with no request and no number
+in the result; a missing, unreadable or invalid one, or an unknown ID, is
 `{ kind: "unknown" }`. Only a CNPJ that `normalizeCnpj` in
 `packages/core/src/company-registry.ts` accepts (14 characters, letters
 allowed in the first 12 for the 2026 alphanumeric form, Receita Federal's
 check digits) is looked up, as `GET https://minhareceita.org/<CNPJ>` with
 `redirect: "manual"` (any 3xx, or an answer from another origin, is refused),
 an 8-second timeout, a 1 MiB cap, `Accept: application/json` and a
-`Saldo/<version>` User-Agent. At most two requests are in flight, 150 ms
-apart; the first 429 ends the batch with a per-item error, as do 404 (no such
+`Saldo/<version>` User-Agent. At most two requests are in flight, and starts
+go through one queue, each at least 150 ms after the one before it actually
+started (the clock and the wait can be injected, for tests); the first 429
+ends the batch with a per-item error, as do 404 (no such
 company), 5xx, network failures and timeouts, each as a plain sentence. The
 answer is parsed with zod into Saldo's own record (partners, addresses and
 contacts are dropped) and its text is stripped of control and format
 characters and of CPF-shaped numbers (a sole trader's company, an MEI, is
-registered under the owner's name and CPF) and cut to fixed lengths. The bridge's abort signal reaches the
+registered under the owner's name and CPF: 3, 3, 3 and 2 digits, apart by
+nothing or a dot, slash or dash with spaces allowed, and not part of a longer
+number by digit boundaries) and cut to fixed lengths. The bridge's abort signal reaches the
 requests, so a stopped answer cancels them; everything the tool needs from the
 read connection is read before its first request, since the bridge closes that
 connection as soon as the call is stopped. The result goes through
-`sanitizeToolValue` and the size caps like any other. Answers are cached in
+`sanitizeToolValue` and the size caps like any other; a call in which no
+transaction got an answer (all registry failures or unknown IDs; a person,
+`unknown` or not found is an answer) is reported to the page as `failed`. Answers are cached in
 `company_registry` (core migration 8: CNPJ, `found` or `not_found`, the record
 as validated JSON, source, `fetched_at`): a found company for 180 days, a
 not-found answer for a day, and an expired entry whose refresh fails is served
@@ -856,20 +879,36 @@ returned but not saved), and given only when `SALDO_READ_ONLY` is off.
 `web-lookup.ts` defines `company_web_lookup`, offered when the host passes
 `webLookup: true` to the service (the backend does); like `company_lookup` it
 is not a registry capability. It is a sealed lookup. The strict schema takes
-one `transactionId`. `searchedName` reads, before any request: the
-counterparty's document with `counterpartyDocument` from `companies.ts` (a CPF
-is `{ kind: "individual" }`), the merchant with core's `transactionMerchant`
-(`packages/core/src/analytics.ts`, the Spending page's `flowMerchant` rule: the
-counterparty, else the description without its instalment marker), cleaned of
-control and format characters and cut to 80 characters (`MAX_LOOKUP_NAME`).
-A name equal to one of `readRedactionNames`'s `ownerNames` or `personNames`
-(accents, case and punctuation folded), or holding a known name of two words
-or more as whole words, is `individual`; a PIX, TED or DOC whose counterparty
-is not a CNPJ, or a transaction with no letters to search, is
-`{ kind: "unknown" }`. Nothing else of the transaction is read. The search is
+one `transactionId`. `searchedName` reads, before any request, from
+`classified_transactions`: the counterparty's document with
+`counterpartyDocument` from `companies.ts` (a person's is
+`{ kind: "individual" }`; a CNPJ comes with the name stored beside it). The
+candidate is that stored name when the counterparty is a CNPJ; otherwise, only
+for a card purchase (`cardPurchase`: account type `CREDIT`, no payer or
+receiver in the payment data, neither `operation_type` nor the payment data's
+`paymentMethod` a transfer rail (`PIX`, `TED`, `DOC`, `TEF`, `TRANSF...`) or a
+bill (`BOLETO`, `CONVENIO`, `ARRECADA...`), and no description, raw or
+effective, naming `pix`, `ted`, `doc`, `tef` or `transf...`), the merchant from
+core's `transactionMerchant` (`packages/core/src/analytics.ts`, the Spending
+page's `flowMerchant` rule: the counterparty, else the description without its
+instalment marker); for anything else there is none and the result is
+`{ kind: "unknown" }`. The candidate is cleaned of control and format
+characters and checked whole: a CPF-shaped number in it (`containsCpf`, the
+registry text's rule), or a name equal to one of `readRedactionNames`'s
+`ownerNames` or `personNames` (accents, case and punctuation folded; person
+names come from `isPersonDocument`, the rule `company_lookup` uses), or
+holding a known name of two words or more as whole words, is `individual`;
+only then is it cut to 80 characters (`MAX_LOOKUP_NAME`), and one with no
+letters is `unknown`. Nothing else of the transaction is read. The search is
 `createWebSearch`: one Responses request through the same client and session,
-under the turn's `connectionId`, model and abort signal, with
-`retryUnauthorized: false` so a 401 forces no refresh. Its body comes only from
+under the turn's `connectionId`, model and abort signal, with `refresh: false`
+and `maxBytes`. With `refresh: false` the session's `accessToken` returns the
+current token only while it is valid for that connection, not within the
+two-minute refresh margin and with no refresh under way; otherwise it fails
+`unavailable` with code `sign_in_not_current` and nothing is sent, so a lookup
+never refreshes the sign-in nor changes the stored tokens, and a 401 forces no
+refresh either. The lookup then says "The web lookup is not available right
+now. Try again in a moment." Its body comes only from
 `webLookupRequest` in `chatgpt/protocol.ts`: `model`, the fixed
 `WEB_LOOKUP_INSTRUCTIONS`, one user item (`webLookupQuestion`: the name as a
 JSON string inside fixed words), `tools: [{ type: "web_search",
@@ -880,25 +919,35 @@ tools, in `tools`, a namespace or an `additional_tools` item) unless it is one
 of those (`carriesHostedTool`, `isSealedLookup`; the error is `internal` with
 code `hosted_tool_refused`). So a request that carries the ledger tools, the
 conversation or a tool result can never offer web search, and the lookup's
-model never sees the ledger. The stream is read with our limits: more than
-three `web_search_call` items (`MAX_SEARCHES`), 45 seconds
-(`LOOKUP_DEADLINE_MS`), more than 1,500 characters of text
-(`MAX_SUMMARY_CHARS`) or the turn's Stop each end it, each read is raced
-against the signal, and unknown events and item types are ignored. A function
-call, an empty answer, a cut-off stream or any error becomes a plain lookup
-error; nothing the lookup does can end the turn. Sources are taken only from
-the message's `url_citation` annotations and the search actions'
-`action.sources` (never parsed out of the text), kept only when `https:`, with
-no credentials and at most 500 characters, titles cleaned and cut to 120
+model never sees the ledger. The stream is read with our limits. Saldo cannot
+limit how many searches the provider runs; it stops reading, and rejects, a
+response that reports more than three `web_search_call` items
+(`MAX_SEARCHES`), streamed or in the completed output. It also rejects one
+over 1 MiB (`MAX_RESPONSE_BYTES`, counted by the event-stream parser before it
+buffers a chunk, which ends the stream with `stream_too_large`) or 32 output
+items (`MAX_ITEMS`), and 45 seconds (`LOOKUP_DEADLINE_MS`), more than 1,500
+characters of text (`MAX_SUMMARY_CHARS`) or the turn's Stop each end it; each
+read is raced against the signal, and unknown events and item types are
+ignored. For every request, the parser refuses an event frame over 4 MiB
+before parsing it, and the client reads at most 64 KiB of a failed request's
+body for its error code. A function call, an empty answer, a cut-off stream or
+any error becomes a plain lookup error; nothing the lookup does can end the
+turn. Sources are taken only from the answer's `url_citation` annotations:
+never parsed out of the text, and never from a search action's
+`action.sources`, which names pages the answer may not rest on (it is parsed,
+for the live check's counts, and dropped). They are kept only when `https:`,
+with no credentials and at most 500 characters, titles cleaned and cut to 120
 characters, at most five (`MAX_SOURCES`). The result is `{ transactionId, kind:
 "company", searchedFor, summary, sources, note }` or `{ transactionId, kind:
 "company", searchedFor, error }`, through `sanitizeToolValue` and the size caps
-and turn budget like any other; a bridge runs at most five
+and turn budget like any other; a call that ends in an error is reported to
+the page as `failed`, its error still the model's result. A bridge runs at most five
 (`MAX_WEB_LOOKUPS_PER_TURN`, then `TOO_MANY_WEB_LOOKUPS`). The bridge checks the
 sources again and the turn emits `{ type: "sources", sources }` with them; the
 page checks them a third time, lists at most 25 an answer and opens one as a
-`target="_blank"` link, which the window's `setWindowOpenHandler` hands to
-`shell.openExternal` (https only) and denies. `FormattedText` still renders no
+`target="_blank"` link, which the window's `setWindowOpenHandler` answers with
+`openOutside` (`guards.ts`): it hands the URL to `shell.openExternal` when it is
+https with no credentials, and denies the window either way. `FormattedText` still renders no
 links or images. A refusal of the capability
 (`subscription_sharing_unsupported_capability`, any `entitlement` failure, or
 a request error whose `param` names `tools`) gives "Web lookup is not available
@@ -1150,7 +1199,7 @@ the sealed lookup once, for a well-known public brand's name fixed in the
 script, and prints shapes only: whether your plan accepted the request or the
 status, code and parameter it refused it with, the output item types, the
 search action types (`search`, `open_page`, `find_in_page`), how many searches
-ran, whether `url_citation` annotations came back and how many https sources
+the response reported, whether `url_citation` annotations came back and how many https sources
 Saldo kept, whether Saldo's own limits stopped it, and for a failure the
 sentence the app would show. It never prints the answer's text, a URL or a
 token. It passes when the lookup was accepted and usable. A refusal fails the

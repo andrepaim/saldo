@@ -3,7 +3,7 @@ import { connectedAccount, type HostMock, MODELS, mockDesktopHost, signedOut, ss
 import { controlUrl } from "./control.mjs";
 import { daysAgo, seeded } from "./fixture.mjs";
 
-const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "7"));
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "8"));
 const ask = async (page: Page, question: string) => {
   await page.getByLabel("Your question").fill(question);
   await page.getByLabel("Your question").press("Enter");
@@ -31,11 +31,11 @@ test.describe("desktop chat", () => {
     await expect(notice).toContainText("The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.");
     await expect(notice).toContainText("Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.");
     await expect(notice).toContainText("To find out what a company is, Saldo may look up its CNPJ in a public company registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a person's CPF, a name or an amount.");
-    await expect(notice).toContainText("To find out what a company is, Saldo may also ask ChatGPT to search the web for the name your bank shows for it. Only that name is sent in the search, never an amount, a date or anything else from your ledger, and Saldo does not search for a payment it can tell went to a person.");
+    await expect(notice).toContainText("To find out what a company is, Saldo may also ask ChatGPT to search the web for one name: for a credit card purchase, the merchant's name as Saldo shows it; for any other payment, only the company name your bank recorded with the company's CNPJ. Only that name is sent in the search, never an amount, a date, a PIX message or anything else from your ledger. A transfer or bill with no company's CNPJ is never searched, nor a payment Saldo can tell went to a person.");
     await expect(notice).not.toContainText("masked by an automatic filter");
     await expect(notice).not.toContainText("If you ask about a name");
     await expect(notice).not.toContainText("before anything leaves this computer");
-    await expect(notice).toContainText("The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Nothing at your bank ever changes.");
+    await expect(notice).toContainText("The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Applying a proposal can also save a rule that categorizes matching transactions from then on, new ones included. Nothing at your bank ever changes.");
     await expect(notice).not.toContainText("can only read");
     await expect(page.getByLabel("Your question")).toHaveCount(0);
     await page.getByRole("button", { name: "I understand, start chatting" }).click();
@@ -50,8 +50,8 @@ test.describe("desktop chat", () => {
     await page.goto("/#settings");
     // "accepted" is the first version; "2" the one that said only a name the user asked about is searched; "3" the one
     // that said the assistant can only read; "4" the one that said names were masked; "5" the one that did not mention
-    // the company registry; "6" the one that did not mention the web lookup.
-    for (const version of ["accepted", "2", "3", "4", "5", "6"]) {
+    // the company registry; "6" the one that did not mention the web lookup; "7" the one that did not mention rules.
+    for (const version of ["accepted", "2", "3", "4", "5", "6", "7"]) {
       await page.evaluate((value) => localStorage.setItem("saldo-chat-notice", value), version);
       await page.goto("/#chat"); await page.reload();
       await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();

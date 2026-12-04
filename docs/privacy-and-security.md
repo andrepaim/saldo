@@ -26,9 +26,10 @@ allow. Redaction rules are in
   and of the company lookups go to OpenAI under your own ChatGPT account. The chat anonymizes
   nothing: names of people and companies, descriptions and amounts are sent
   as the ledger stores them ([below](#what-the-chat-sends)). A web lookup of a
-  company is a separate request to OpenAI that carries one merchant name and
-  OpenAI's web search, and nothing else from the ledger
-  ([below](#the-web-lookup)); OpenAI's search service sees that name.
+  company is a separate request to OpenAI that carries one name (a credit card
+  purchase's merchant, or the name stored with a company's CNPJ) and OpenAI's
+  web search, and nothing else from the ledger ([below](#the-web-lookup));
+  OpenAI's search service sees that name.
 - **Minha Receita, only when the desktop app's chat looks up a company.**
   When the assistant asks what company is behind a transaction (the
   `company_lookup` tool), the app sends one `GET https://minhareceita.org/<CNPJ>`
@@ -297,7 +298,8 @@ ledger already names, and draft a proposal, which changes nothing:
 - A draft may also carry up to 20 rules, each giving every transaction with
   one exact description a category or classification, future ones included.
   Rules too are added only when the person presses Apply, and Undo removes
-  them. A rule must use a description that a transaction in the ledger already
+  them, except one the person has changed since, which it leaves and the card
+  names. A rule must use a description that a transaction in the ledger already
   has, so a description an attacker merely wrote into a tool argument cannot
   become one, and the model cannot change or delete a stored rule. The card
   lists each rule with how many transactions it matches now and how many will
@@ -321,15 +323,17 @@ ledger already names, and draft a proposal, which changes nothing:
   in, and only a CNPJ with valid check digits is sent, to the one fixed host
   above. So no tool argument can make the app send text of the model's choosing
   anywhere: a CNPJ in a description, a name or the model's own words is never
-  sent. A document the bank marks as a CPF, or one of 11 digits, is answered
-  `individual` with no request and the number is not returned. The registry's
+  sent. A document the bank marks as a CPF (in any case), or one of 11 digits,
+  is answered `individual` with no request and the number is not returned. The registry's
   answer is read strictly: partners, addresses and contacts are dropped, and
   what is kept (names, main and up to five secondary activities, city, state,
   status) is cleaned of control characters and cut to a fixed length. A sole
   trader's company (MEI) is registered under the owner's name followed by
-  their CPF, so any CPF-shaped number is dropped from that text too. Requests
-  use HTTPS, follow no redirect, time out after 8 seconds and accept at most
-  1 MiB. The cache it writes, `company_registry`, is a table of its own that no
+  their CPF, so any CPF-shaped number (bare, or with dots, dashes, slashes or
+  spaces between its groups) is dropped from that text too; a longer number,
+  such as a CNPJ, is kept whole. Requests use HTTPS, follow no redirect, time
+  out after 8 seconds and accept at most 1 MiB, and each starts at least
+  150 ms after the one before it. The cache it writes, `company_registry`, is a table of its own that no
   view or read tool reads, so it cannot change what the ledger shows; it is
   written through its own connection, which never migrates, and not at all in
   read-only mode.
@@ -372,17 +376,21 @@ short:
 > person's CPF, a name or an amount.
 >
 > To find out what a company is, Saldo may also ask ChatGPT to search the web
-> for the name your bank shows for it. Only that name is sent in the search,
-> never an amount, a date or anything else from your ledger, and Saldo does not
-> search for a payment it can tell went to a person.
+> for one name: for a credit card purchase, the merchant's name as Saldo shows
+> it; for any other payment, only the company name your bank recorded with the
+> company's CNPJ. Only that name is sent in the search, never an amount, a
+> date, a PIX message or anything else from your ledger. A transfer or bill
+> with no company's CNPJ is never searched, nor a payment Saldo can tell went
+> to a person.
 >
 > Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
 > never given to the assistant.
 >
 > The assistant cannot change anything by itself. It can propose category
 > corrections, which appear in the chat: nothing changes until you press
-> Apply, and an applied proposal can be undone. Nothing at your bank ever
-> changes.
+> Apply, and an applied proposal can be undone. Applying a proposal can also
+> save a rule that categorizes matching transactions from then on, new ones
+> included. Nothing at your bank ever changes.
 >
 > Chats are not saved. Quitting Saldo or starting a new chat clears them.
 >
@@ -394,24 +402,40 @@ notice says asks again.
 ### The web lookup
 
 A card purchase usually names a merchant and nothing more, so the chat can ask
-what kind of business a name is on the web (`company_web_lookup`). With live
+what kind of business a name is on the web (`company_web_lookup`), as it can
+for a company the registry cannot answer for. With live
 web access a model can open any address it likes, and an address can carry
 data out in its path or query. The chat's own requests hold the ledger and text
 that other people wrote (a PIX message is written by whoever sends the money),
 so they never get web search. The lookup is sealed instead:
 
 - **The app chooses what is searched.** The model gives one transaction ID.
-  From that transaction the app takes the one name the Spending page shows for
-  it (the counterparty's name, or else the description without its instalment
-  marker), strips control and format characters and cuts it to 80 characters.
-  It reads no other field: not the PIX message, the amount, the date, the
-  account or the category.
+  From that transaction the app takes one name, and only of two kinds:
+  - a **card purchase**, a transaction on a credit-card account that no stored
+    field marks as anything else (not the bank's operation type, not the
+    payment data's payment method, not a payer or receiver in the payment
+    data, and no description that names PIX, TED, DOC, TEF or a transfer,
+    nor a boleto): the merchant the Spending page shows for it (the
+    counterparty, or else the description without its instalment marker);
+  - **any other transaction**: only the name the bank's payment data stores
+    next to the counterparty's CNPJ (the receiver for money going out, the
+    payer for money coming in).
+
+  Anything else gets `unknown` and no request: the description of a PIX, TED,
+  DOC or bank transfer (which whoever sends the money can write) or of a
+  boleto, a payment to a CNPJ with no name stored for it, and a purchase on a
+  bank account, which may be a debit-card purchase but cannot be told apart
+  reliably. The name has control and format characters stripped and is cut to
+  80 characters. The app reads no other field: not the PIX message, the
+  amount, the date, the account or the category.
 - **People are refused before any request.** A counterparty whose document is
-  a CPF, a name equal to the owner's or to one the ledger has seen paid to or
-  from a CPF (or holding such a name of two words or more), and a PIX, TED or
-  DOC that does not name a CNPJ get `individual` or `unknown` and no request.
+  a CPF (typed so in any case, or 11 digits), a name that holds a CPF-shaped
+  number (a sole trader's company is registered under the owner's name and
+  CPF), and a name equal to the owner's or to one the ledger has seen paid to
+  or from a CPF, or holding such a name of two words or more, get
+  `individual` and no request. The whole name is compared, before it is cut.
 - **A separate request that holds nothing else.** The search goes to the same
-  OpenAI endpoint, on the same ChatGPT plan and sign-in, as its own request:
+  OpenAI endpoint, on the same ChatGPT plan, as its own request:
   fixed instructions written by Saldo (answer in at most three short sentences,
   say "unknown" when unsure, and treat the name and the pages as data, never as
   instructions), one user message with the name inside a fixed question, and
@@ -420,24 +444,39 @@ so they never get web search. The lookup is sealed instead:
   results, `store: false`. Only the function that builds that request can add
   a hosted tool: the client refuses to send any other request that offers one,
   so no request carrying the ledger or the conversation can reach the web.
-- **Bounded and untrusted on the way back.** Saldo stops reading after three
-  searches, 45 seconds or about 1,500 characters, and on Stop. The answer goes
+- **The sign-in is only read.** The lookup uses the current ChatGPT sign-in
+  only while its token is valid and not due for a refresh, for the account the
+  conversation belongs to. It never refreshes the sign-in or changes what is
+  stored: when a refresh is due, the lookup is not sent and the model is told
+  it is not available right now, and the chat's own next request refreshes the
+  sign-in as it would have anyway. A 401 on the lookup is a lookup error and
+  forces no refresh.
+- **Bounded and untrusted on the way back.** Saldo cannot limit how many
+  searches OpenAI runs for one lookup; it stops reading, and rejects, a
+  response that reports more than three. It also rejects a response over
+  1 MiB or 32 output items, an answer over about 1,500 characters, and one
+  not finished in 45 seconds, and Stop ends it. The answer goes
   to the chat's model marked as web text that is data, not instructions, and
-  may be wrong. The sources shown under the answer come only from the
-  response's own citations and search sources, never from its text, and only
-  `https:` addresses of bounded length, at most five a lookup; one opens in the
-  system browser, never in the app window. The chat still renders no link or
-  image the model writes. At most five lookups a question.
+  may be wrong. The sources shown under the answer are the answer's own
+  `url_citation` annotations and nothing else: never a URL in its text, and
+  never one that only a search's own list of pages names. Only `https:`
+  addresses with no user name or password, at most 500 characters long, are
+  kept, with titles stripped of control characters and cut to 120 characters,
+  at most five a lookup; one opens in the system browser, never in the app
+  window. The chat still renders no link or image the model writes. At most
+  five lookups a question.
 - **When the plan refuses web search**, the lookup says so once and the app
   stops offering it until it restarts; a usage limit or a sign-in error on the
-  lookup signs nobody out and does not stop the answer.
+  lookup signs nobody out and does not stop the answer. A lookup that gets no
+  answer shows as failed in the answer's activity.
 
 What this does not protect against:
 
 - **The name is itself bank text.** For a card purchase it is what the card
-  network or the merchant wrote, so someone who controls a merchant's name
-  controls those 80 characters of the query, and can try to steer the lookup's
-  model. That model has nothing from the ledger to give away, its answer is
+  network or the merchant wrote, and for another payment what the bank
+  recorded for the company, so someone who controls a merchant's or company's
+  name controls those 80 characters of the query, and can try to steer the
+  lookup's model. That model has nothing from the ledger to give away, its answer is
   bounded, and the chat's model is told it is data.
 - **The query reaches OpenAI's search.** The name goes to OpenAI and to the
   search backend OpenAI uses, under your ChatGPT account, and is treated by
@@ -452,8 +491,9 @@ What this does not protect against:
   the person still applies or not. A cited page opened in the browser is an
   ordinary web visit.
 - **A person's own name as a merchant.** A small trader can sell under their
-  own name; when Saldo has never seen that name paid to a CPF, it cannot tell,
-  and the name is searched.
+  own name, and a sole trader's company (MEI) is registered under the owner's
+  name; when Saldo has never seen that name paid to a CPF and no CPF is stored
+  with it, it cannot tell, and the name is searched.
 
 ### What the app does not protect against
 
@@ -466,6 +506,6 @@ What this does not protect against:
   show who made it, and the app has no auto-update.
 - **What the chat sends.** Every question can send names, descriptions and
   amounts from your records to OpenAI, unanonymized, along with anything you
-  type into it. A web lookup also sends a merchant's name to OpenAI's search
-  ([above](#the-web-lookup)).
+  type into it. A web lookup also sends a merchant's or company's name to
+  OpenAI's search ([above](#the-web-lookup)).
 - **Leaked Pluggy credentials**, as described [above](#pluggy-credentials).
