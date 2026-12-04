@@ -164,12 +164,12 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       const summary = lookupName(text || messages.map(messageText).join(" "));
       if (summary.length > MAX_SUMMARY_CHARS) { stopped = "length"; return finish(fail(MESSAGES.length)); }
       if (!summary) return finish(fail(MESSAGES.empty));
-      // Sources only from what the response marks as its sources, never from its text: its citations first, then the
-      // search actions' source lists.
+      // Sources only from the answer's own url_citation annotations: never from its text, and never from a search
+      // action's source list, which names pages the answer may not rest on.
       const citations = messages.flatMap(urlCitations);
       report.citations = citations.length;
       const sources = new Map<string, WebSource>();
-      for (const { url, title } of [...citations, ...searches.flatMap((search) => search.sources.map((url) => ({ url, title: null })))]) {
+      for (const { url, title } of citations) {
         const source = webSource(url, title);
         if (source && !sources.has(source.url) && sources.size < MAX_SOURCES) sources.set(source.url, source);
       }

@@ -302,23 +302,28 @@ describe("company_web_lookup", () => {
       return { search: createWebSearch({ provider, model: "model-a", connectionId: "connection-1", ...options, onReport: (report) => reports.push(report) }), reports };
     };
 
-    it("keeps at most five https sources, only from citations and search actions, never from the text", async () => {
+    it("keeps at most five https sources, only from the message's citations, never from the text or a search action's list", async () => {
       const long = `https://long.example/${"a".repeat(600)}`;
       const text = "It is a pet shop. [Click here](https://evil.example/link) ![x](https://evil.example/x.png) https://bare.example/page";
       const annotations = [citation("https://one.example/a", "One\u0007 page"), citation("http://plain.example/"), citation("javascript:alert(1)"), citation(long), citation(`https://user:pass${"@"}creds.example/`),
-        citation("https://one.example/a", "Again"), citation("https://two.example/", null), citation("https://three.example/")];
-      const { provider } = fakeProvider(await parsed(sealedEvents({ text, annotations, searches: [search("a", [{ type: "url", url: "https://four.example/" }, { type: "url", url: "https://five.example/" }, { type: "url", url: "https://six.example/" }])] })));
+        citation("https://one.example/a", "Again"), citation("https://two.example/", null), citation("https://three.example/"), citation("https://four.example/"), citation("https://five.example/"), citation("https://six.example/")];
+      const actionOnly = [{ type: "url", url: "https://action-only.example/" }, { type: "url", url: "https://four.example/" }];
+      const { provider } = fakeProvider(await parsed(sealedEvents({ text, annotations, searches: [search("a", actionOnly)] })));
       const { search: run, reports } = searchFor(provider);
       const outcome = await run("LOJA CANARIO");
       assert.ok(outcome.ok);
       assert.equal(outcome.summary, text);
       assert.deepEqual(outcome.sources, [
         { title: "One page", url: "https://one.example/a" }, { title: "two.example", url: "https://two.example/" }, { title: "Invented page", url: "https://three.example/" },
-        { title: "four.example", url: "https://four.example/" }, { title: "five.example", url: "https://five.example/" },
+        { title: "Invented page", url: "https://four.example/" }, { title: "Invented page", url: "https://five.example/" },
       ]);
       assert.equal(outcome.sources.length, MAX_SOURCES);
-      assert.ok(!JSON.stringify(outcome.sources).includes("evil.example") && !JSON.stringify(outcome.sources).includes("bare.example"));
+      for (const host of ["evil.example", "bare.example", "action-only.example"]) assert.ok(!JSON.stringify(outcome.sources).includes(host), host);
       assert.deepEqual(reports, [{ accepted: true, outputTypes: ["web_search_call", "message"], actionTypes: ["search"], searches: 1, citations: annotations.length, sources: 5, stopped: undefined }]);
+      // A URL that only a search action lists is never a source, even with no citation at all.
+      const { provider: uncited } = fakeProvider(await parsed(sealedEvents({ annotations: [], searches: [search("a", actionOnly)] })));
+      const bare = await searchFor(uncited).search("LOJA CANARIO");
+      assert.deepEqual(bare.ok && bare.sources, []);
     });
 
     it(`stops reading after ${MAX_SEARCHES} searches`, async () => {
