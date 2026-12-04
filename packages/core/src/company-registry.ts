@@ -289,14 +289,16 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 });
 
 /** Looks up CNPJs that `normalizeCnpj` accepted, each once: a fresh cache entry is served as it is, anything else is
- * fetched, at most MAX_IN_FLIGHT at a time and SPACING_MS apart. When a refresh fails, an older entry for a company is
+ * fetched, at most MAX_IN_FLIGHT at a time and each start at least SPACING_MS after the one before it actually started. When a refresh fails, an older entry for a company is
  * served marked stale. The first answer that asks Saldo to slow down (HTTP 429) ends the batch: what was not started
  * gets a rate-limited error. Returns every CNPJ's outcome and the entries to save, which the caller writes (or, in
  * read-only mode, does not). Throws the signal's reason when it fires. */
 export async function lookupCompanies(input: {
   cnpjs: string[]; cached: Map<string, CompanyCacheEntry>; client: CompanyRegistryClient; now?: () => Date; signal?: AbortSignal; spacingMs?: number;
+  /** The clock the spacing is measured on (milliseconds), and the wait; tests pass virtual ones. */
+  clock?: () => number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }): Promise<{ results: Map<string, CompanyLookup>; save: CompanyCacheEntry[] }> {
-  const now = input.now ?? (() => new Date()), spacing = input.spacingMs ?? SPACING_MS;
+  const now = input.now ?? (() => new Date()), spacing = input.spacingMs ?? SPACING_MS, clock = input.clock ?? Date.now, pause = input.sleep ?? sleep;
   const results = new Map<string, CompanyLookup>(), save: CompanyCacheEntry[] = [], queue: string[] = [];
   const served = (entry: CompanyCacheEntry, stale: boolean): CompanyLookup => entry.status === "found"
     ? { status: "found", record: entry.record, source: entry.source, fetchedAt: entry.fetchedAt, stale }
@@ -305,11 +307,21 @@ export async function lookupCompanies(input: {
     const entry = input.cached.get(cnpj);
     if (entry && fresh(entry, now())) results.set(cnpj, served(entry, false)); else queue.push(cnpj);
   }
-  let limited = false, lastStart = 0;
+  let limited = false, lastStart = Number.NEGATIVE_INFINITY;
+  // One queue for every start: each waits for the one before it to have started, then until `spacing` after the time it
+  // actually did, so a wait that ends late never brings the next start closer.
+  let gate: Promise<void> = Promise.resolve();
+  const started = () => {
+    const turn = gate.then(async () => {
+      const wait = lastStart + spacing - clock();
+      if (wait > 0) await pause(wait, input.signal);
+      lastStart = clock();
+    });
+    gate = turn.catch(() => undefined);
+    return turn;
+  };
   const one = async (cnpj: string) => {
-    const wait = lastStart + spacing - Date.now();
-    lastStart = Math.max(Date.now(), lastStart + spacing);
-    if (wait > 0) await sleep(wait, input.signal);
+    await started();
     if (limited) { results.set(cnpj, { status: "error", reason: "rate_limited", message: FAILURES.rate_limited }); return; }
     try {
       const answer = await input.client.lookup(cnpj, input.signal);

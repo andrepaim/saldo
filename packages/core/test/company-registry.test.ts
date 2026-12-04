@@ -291,14 +291,24 @@ describe("company registry cache", () => {
     assert.equal(save.length, many.length - limited.length);
   });
 
-  it("spaces requests apart", async () => {
+  it("starts each request at least the spacing after the one before it actually started, however late a wait ends", async () => {
+    // Virtual time: a sleep ends when the test moves the clock to it, the first one 39 ms late, as on a busy machine.
+    let now = 1_000, sleeps = 0;
+    const timers: Array<{ at: number; resolve: () => void }> = [];
+    const sleep = (ms: number) => new Promise<void>((resolve) => { timers.push({ at: now + ms + (sleeps++ === 0 ? 39 : 0), resolve }); });
     const starts: number[] = [];
-    const { client: registry } = client((url) => { starts.push(Date.now()); return json(answer(url.slice(-14))); });
-    await lookupCompanies({ cnpjs: [NUMERIC, OTHER, ALPHA], cached: new Map(), client: registry, now: () => at, spacingMs: 40 });
-    assert.equal(starts.length, 3);
-    // Starts are scheduled 40 ms apart, so the third is due 80 ms after the first. A busy machine can start the first one
-    // late, which shortens a gap; all three at once would be a span of a few milliseconds.
-    assert.deepEqual(starts, [...starts].sort((a, b) => a - b));
-    assert.ok(starts[2]! - starts[0]! >= 40, `${starts[2]! - starts[0]!} ms`);
+    const { client: registry } = client((url) => { starts.push(now); return json(answer(url.slice(-14))); });
+    const many = [NUMERIC, OTHER, ALPHA, cnpj("555555550010"), cnpj("555555550011")];
+    let finished = false;
+    const done = lookupCompanies({ cnpjs: many, cached: new Map(), client: registry, now: () => at, spacingMs: 40, clock: () => now, sleep }).finally(() => { finished = true; });
+    for (let step = 0; !finished && step < 1_000; step++) {
+      await new Promise((resolve) => setImmediate(resolve));
+      timers.sort((a, b) => a.at - b.at);
+      const next = timers.shift();
+      if (next) { now = Math.max(now, next.at); next.resolve(); }
+    }
+    assert.equal((await done).results.size, many.length);
+    assert.equal(starts.length, many.length);
+    for (let index = 1; index < starts.length; index++) assert.ok(starts[index]! - starts[index - 1]! >= 40, `starts ${starts.join(", ")}`);
   });
 });
