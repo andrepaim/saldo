@@ -52,6 +52,9 @@ export type BatchRule = LocalRuleKey & {
   classification: Classification | null;
   ruleId?: number;
   createdAt?: string;
+  /** The random `uid` Apply gave the rule it added (core migration 0009), which no other rule ever has. A batch applied
+   * before that migration has none, and undo recognizes its rule by ID, creation time and columns alone. */
+  ruleUid?: string;
   /** removed: undo deleted the rule. changed: it was no longer as this batch added it, so undo left it. deleted: it
    * had already been deleted. */
   undo?: "removed" | "changed" | "deleted";
@@ -327,18 +330,22 @@ function addBatchRule(db: SqliteDatabase, rule: BatchRule, createdAt: string): B
   if (conflict) throw new SaldoError("CONFLICT", conflict.message, 4, 409, { ruleId: conflict.rule.id });
   const category = rule.category === null ? null : findCategory(db, rule.category)?.name ?? null;
   if (rule.category !== null && !category) throw new SaldoError("CONFLICT", `The category ${rule.category} no longer exists. Nothing was changed. Discard this proposal.`, 4, 409, { category: rule.category });
-  const result = db.prepare(`INSERT INTO local_rules (description_key, account_type, transaction_type, rail, classification, category, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(rule.descriptionKey, rule.accountType, rule.direction, rule.rail, rule.classification, category, createdAt);
-  return { ...rule, category, ruleId: Number(result.lastInsertRowid), createdAt };
+  const ruleUid = randomUUID();
+  const result = db.prepare(`INSERT INTO local_rules (description_key, account_type, transaction_type, rail, classification, category, created_at, uid)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(rule.descriptionKey, rule.accountType, rule.direction, rule.rail, rule.classification, category, createdAt, ruleUid);
+  return { ...rule, category, ruleId: Number(result.lastInsertRowid), createdAt, ruleUid };
 }
 
-/** Removes a rule an undone batch added, only if it is still exactly as added, and says what was done. */
+/** Removes a rule an undone batch added, only if it is still exactly as added, and says what was done. A rule is the
+ * one the batch added by its `uid`, which no other rule has (SQLite hands a deleted highest ID out again); a batch
+ * applied before rules had one is matched by ID, creation time and columns alone. */
 function removeBatchRule(db: SqliteDatabase, rule: BatchRule): BatchRule {
   if (rule.ruleId === undefined) return rule;
   const stored = getLocalRule(db, rule.ruleId);
   if (!stored) return { ...rule, undo: "deleted" };
   const same = stored.descriptionKey === rule.descriptionKey && stored.accountType === rule.accountType && stored.direction === rule.direction
-    && stored.rail === rule.rail && stored.category === rule.category && stored.classification === rule.classification && stored.createdAt === rule.createdAt;
+    && stored.rail === rule.rail && stored.category === rule.category && stored.classification === rule.classification && stored.createdAt === rule.createdAt
+    && (rule.ruleUid === undefined || db.prepare("SELECT uid FROM local_rules WHERE id = ?").pluck().get(rule.ruleId) === rule.ruleUid);
   if (!same) return { ...rule, undo: "changed" };
   db.prepare("DELETE FROM local_rules WHERE id = ?").run(rule.ruleId);
   return { ...rule, undo: "removed" };
@@ -602,11 +609,13 @@ export type UndoChangeBatchOptions = {
 };
 
 export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoChangeBatchOptions = {}) {
-  const batch = requireBatch(db, id);
-  if (batch.status !== "applied") throw new SaldoError("CONFLICT", `Only applied batches can be undone; this batch is ${batch.status}.`);
-  const blocking = listChangeBatchGuards(db, id).find((guard) => guard.owner !== options.owner);
-  if (blocking) throw new SaldoError("CONFLICT", blocking.message);
+  // Read and checked in the write transaction that undoes it, begun at once: of two undos that start together, the
+  // second finds the batch undone and changes nothing, so the record of what the first did to its rules stays.
   db.transaction(() => {
+    const batch = requireBatch(db, id);
+    if (batch.status !== "applied") throw new SaldoError("CONFLICT", `Only applied batches can be undone; this batch is ${batch.status}.`);
+    const blocking = listChangeBatchGuards(db, id).find((guard) => guard.owner !== options.owner);
+    if (blocking) throw new SaldoError("CONFLICT", blocking.message);
     if (options.owner !== undefined) removeChangeBatchGuard(db, id, options.owner);
     for (const item of batch.items) {
       if (!snapshotEqual(currentSnapshot(db, item.transactionId), item.after)) throw new SaldoError("CONFLICT", `Transaction changed after this batch was applied: ${item.transactionId}`, 4, 409, { transactionId: item.transactionId });
@@ -627,8 +636,10 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
         ?? db.prepare("SELECT 1 FROM local_rules WHERE category = ? COLLATE NOCASE LIMIT 1").get(category);
       if (!inUse) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category);
     }
-    db.prepare("UPDATE change_batches SET status='undone', undone_at=?, rules_json=? WHERE id=?").run(undoneAt, JSON.stringify(rules), id);
-  })();
+    if (db.prepare("UPDATE change_batches SET status='undone', undone_at=?, rules_json=? WHERE id=? AND status='applied'").run(undoneAt, JSON.stringify(rules), id).changes !== 1) {
+      throw new SaldoError("CONFLICT", `Only applied batches can be undone; this batch is ${requireBatch(db, id).status}.`);
+    }
+  }).immediate();
   return getChangeBatch(db, id)!;
 }
 

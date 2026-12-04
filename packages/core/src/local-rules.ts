@@ -1,6 +1,7 @@
 // Personal classification data that lives in the user's own ledger instead of
 // in the shared view definition: owner name aliases (self-transfer detection)
 // and one-off local rules keyed on an exact normalized description.
+import { randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { findCategory } from "./categories.js";
 import { CLASSIFICATIONS, type Classification } from "./changes.js";
@@ -138,9 +139,9 @@ export function addLocalRule(db: SqliteDatabase, input: LocalRuleInput) {
       ORDER BY id LIMIT 1`).get(values) as { id: number } | undefined;
     if (existing) return { ...getLocalRule(db, existing.id)!, created: false };
     const result = db.prepare(`INSERT INTO local_rules
-      (description_key, account_type, transaction_type, rail, classification, category, created_at)
-      VALUES (lower(trim(@description)), @accountType, @direction, @rail, @classification, @category, @createdAt)`)
-      .run({ ...values, createdAt: new Date().toISOString() });
+      (description_key, account_type, transaction_type, rail, classification, category, created_at, uid)
+      VALUES (lower(trim(@description)), @accountType, @direction, @rail, @classification, @category, @createdAt, @uid)`)
+      .run({ ...values, createdAt: new Date().toISOString(), uid: randomUUID() });
     return { ...getLocalRule(db, Number(result.lastInsertRowid))!, created: true };
   })();
 }

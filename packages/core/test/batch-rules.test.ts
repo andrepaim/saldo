@@ -168,6 +168,37 @@ describe("rules in a change batch", () => {
     assert.deepEqual(listLocalRules(db), []);
   });
 
+  it("undo leaves a rule recreated with the same ID and time as the one it added", () => {
+    const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
+    const [added] = applyChangeBatch(db, draft.id).rules;
+    deleteLocalRule(db, added.ruleId!);
+    // Recreated in the same millisecond: SQLite hands the deleted highest ID out again.
+    const again = addLocalRule(db, { description: CLEANER, category: "Health" });
+    db.prepare("UPDATE local_rules SET created_at = ? WHERE id = ?").run(added.createdAt, again.id);
+    assert.equal(again.id, added.ruleId);
+    assert.deepEqual(undoChangeBatch(db, draft.id).rules.map((rule) => rule.undo), ["changed"]);
+    assert.deepEqual(listLocalRules(db).map((rule) => rule.id), [again.id]);
+  });
+
+  it("lets only one of two undos that start together undo a batch, so the record of what it removed stays", () => {
+    const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
+    applyChangeBatch(db, draft.id);
+    // The other undo runs to the end after this one has started and before it opens its transaction, as one on
+    // another connection can.
+    const transaction = db.transaction.bind(db);
+    let raced = false;
+    const race = () => { if (!raced) { raced = true; assert.equal(undoChangeBatch(db, draft.id).rules[0].undo, "removed"); } };
+    db.transaction = ((fn: (...args: never[]) => unknown) => {
+      const run = transaction(fn);
+      return Object.assign((...args: never[]) => { race(); return run(...args); }, { ...run, immediate: (...args: never[]) => { race(); return run.immediate(...args); } });
+    }) as unknown as typeof db.transaction;
+    try {
+      assert.throws(() => undoChangeBatch(db, draft.id), conflict(/Only applied batches can be undone; this batch is undone/));
+    } finally { db.transaction = transaction; }
+    assert.equal(raced, true);
+    assert.deepEqual(getChangeBatch(db, draft.id)!.rules.map((rule) => rule.undo), ["removed"]);
+  });
+
   it("refuses at Apply a rule whose stored category was deleted meanwhile", () => {
     createCategory(db, "Invented short-lived");
     const draft = createChangeBatch(db, { title: "Gone", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Invented short-lived" }] });
