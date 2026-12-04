@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { allowNavigation, allowRequest, attachToken, backendOrigin, externalUrl, headersToSend, isRetryRequest, onBackend, pageToShow, TOKEN_HEADER } from "../src/guards.js";
+import { allowNavigation, allowRequest, attachToken, backendOrigin, externalUrl, headersToSend, isRetryRequest, onBackend, openOutside, pageToShow, TOKEN_HEADER } from "../src/guards.js";
 import { loginArguments } from "../src/login-item.js";
 
 const origin = backendOrigin(51234);
@@ -128,6 +128,16 @@ describe("external URLs", () => {
     for (const url of ["http://example.com/", "file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "ms-settings:privacy", "https://user:secret@203.0.113.7/", "mailto:", "", "https://"]) {
       assert.equal(externalUrl(url), null, url);
     }
+  });
+
+  it("hands a chat source opened in a new window to the system browser, exactly as it is, and never opens a window", () => {
+    const opened: string[] = [];
+    const open = (url: string) => opened.push(url);
+    assert.deepEqual(openOutside("https://pets.example/canario?a=1#part", open), { action: "deny" });
+    for (const url of ["http://plain.example/", "javascript:alert(1)", "https://user:pass@creds.example/", "file:///etc/passwd", "data:text/html,hi", "", "about:blank"]) {
+      assert.deepEqual(openOutside(url, open), { action: "deny" }, url);
+    }
+    assert.deepEqual(opened, ["https://pets.example/canario?a=1#part"]);
   });
 });
 

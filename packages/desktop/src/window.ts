@@ -1,5 +1,5 @@
 import { BrowserWindow, type Session, screen, shell } from "electron";
-import { allowNavigation, allowRequest, externalUrl, headersToSend, isRetryRequest } from "./guards.js";
+import { allowNavigation, allowRequest, headersToSend, isRetryRequest, openOutside } from "./guards.js";
 import { restoreBounds, type WindowBounds } from "./preferences.js";
 
 // The one window: the dashboard from the backend's origin, sandboxed, with nothing reachable outside that origin
@@ -41,8 +41,8 @@ export function createWindow(options: WindowOptions): BrowserWindow {
   });
   window.setMenu(null);
   const contents = window.webContents;
-  const open = (url: string) => { const target = externalUrl(url); if (target) void shell.openExternal(target); };
-  contents.setWindowOpenHandler(({ url }) => { open(url); return { action: "deny" }; });
+  const open = (url: string) => openOutside(url, (target) => void shell.openExternal(target));
+  contents.setWindowOpenHandler(({ url }) => open(url));
   contents.on("will-attach-webview", (event) => event.preventDefault());
   // A link the user follows off the dashboard opens in the browser; a redirect off it is only refused.
   const guard = (event: { preventDefault(): void }, url: string, followed: boolean) => {

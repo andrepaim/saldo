@@ -308,7 +308,8 @@ test.describe("desktop chat", () => {
       expect(outside).not.toBe(page);
       expect(page.url()).toBe(before);
       await expect(page.getByLabel("Your question")).toBeVisible();
-      expect(opened.every((url) => url === "https://pets.example/canario")).toBe(true);
+      // The one page asked for is the source the person clicked (a browser may also ask the site for its icon).
+      expect(opened.filter((url) => !url.endsWith("/favicon.ico"))).toEqual(["https://pets.example/canario"]);
     } finally { await stream.close(); }
   });
 
