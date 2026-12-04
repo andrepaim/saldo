@@ -24,9 +24,10 @@ import { AssistantError } from "../src/errors.js";
 import { buildInstructions } from "../src/instructions.js";
 import { createToolBridge } from "../src/tools.js";
 import {
-  COMPANY_WEB_LOOKUP_TOOL, createWebSearch, MAX_SEARCHES, MAX_SOURCES, MAX_SUMMARY_CHARS, MAX_WEB_LOOKUPS_PER_TURN, NOT_AVAILABLE, type WebLookupReport, type WebSearch,
+  COMPANY_WEB_LOOKUP_TOOL, createWebSearch, MAX_ITEMS, MAX_RESPONSE_BYTES, MAX_SEARCHES, MAX_SOURCES, MAX_SUMMARY_CHARS, MAX_WEB_LOOKUPS_PER_TURN, NOT_AVAILABLE, type WebLookupReport,
+  type WebSearch,
 } from "../src/web-lookup.js";
-import { answer, callItem, chunked, completed, connectedStore, frames, itemDone, type Recorded, recordingFetch, RESPONSES, sseResponse, textDelta, TOKEN, toolRequest } from "./helpers.js";
+import { answer, callItem, chunked, completed, connectedStore, encoder, frames, itemDone, type Recorded, recordingFetch, RESPONSES, sseResponse, textDelta, TOKEN, toolRequest } from "./helpers.js";
 
 const at = new Date(2026, 10, 28, 10);
 const capabilities = [...coreCapabilities, ...engineCapabilities];
@@ -330,12 +331,33 @@ describe("company_web_lookup", () => {
     it(`stops reading after ${MAX_SEARCHES} searches`, async () => {
       const { provider, state } = fakeProvider(await parsed(sealedEvents({ searches: [search("a"), search("bb"), search("ccc"), search("dddd"), search("eeeee")] })));
       const { search: run, reports } = searchFor(provider);
-      assert.deepEqual(await run("LOJA CANARIO"), { ok: false, error: `The web lookup needed more than ${MAX_SEARCHES} searches and was stopped.` });
+      assert.deepEqual(await run("LOJA CANARIO"), { ok: false, error: `The web lookup reported more than ${MAX_SEARCHES} searches, so its answer was left out.` });
       assert.equal(state.closed, true, "the stream was closed");
       assert.equal(reports[0]!.stopped, "searches");
       // A response that lists them only at the end is held to the same limit.
       const { provider: late } = fakeProvider([{ type: "completed", output: [search("a"), search("bb"), search("ccc"), search("dddd"), cited(SUMMARY)] as OutputItem[] }]);
       assert.equal((await searchFor(late).search("LOJA CANARIO")).ok, false);
+    });
+
+    it(`rejects a response over ${MAX_ITEMS} items or ${MAX_RESPONSE_BYTES} bytes, and reads no more of it`, async () => {
+      const size = { ok: false, error: "The web lookup's response was larger than Saldo reads, so it was left out." };
+      const reasoning = Array.from({ length: MAX_ITEMS + 1 }, (_, index) => ({ type: "reasoning", id: `rs_${index}`, summary: [] }));
+      const { provider, state } = fakeProvider([...reasoning.map((item) => ({ type: "item", item }) as StreamEvent), { type: "text", delta: SUMMARY }, { type: "completed", output: [cited(SUMMARY)] as OutputItem[] }]);
+      const { search: run, reports } = searchFor(provider);
+      assert.deepEqual(await run("LOJA CANARIO"), size);
+      assert.equal(state.closed, true);
+      assert.equal(reports[0]!.stopped, "size");
+      assert.deepEqual(await searchFor(fakeProvider([{ type: "completed", output: [...reasoning, cited(SUMMARY)] as OutputItem[] }]).provider).search("LOJA CANARIO"), size);
+      // Bytes, through the real client: events Saldo does not know are not kept, but they are counted.
+      const filler = Array.from({ length: 20 }, (_, index) => ({ type: "response.reasoning_summary_text.delta", item_id: `rs_${index}`, delta: "x".repeat(64 * 1024) }));
+      let pulled = 0;
+      const network = recordingFetch(() => { const body = encoder.encode(frames([...filler, ...sealedEvents()])); return new Response(new ReadableStream({ pull(controller) {
+        if (pulled >= body.length) { controller.close(); return; }
+        controller.enqueue(body.slice(pulled, pulled + 16 * 1024)); pulled += 16 * 1024;
+      } }), { status: 200, headers: { "content-type": "text/event-stream" } }); });
+      const client = createResponsesClient({ session: { accessToken: async () => "access-one" }, fetchImpl: network.fetchImpl });
+      assert.deepEqual(await createWebSearch({ provider: client, model: "model-a" })("LOJA CANARIO"), size);
+      assert.ok(pulled <= MAX_RESPONSE_BYTES + 64 * 1024, `read ${pulled} bytes`);
     });
 
     it("gives up at its deadline, on an answer over the length limit, and when the answer is stopped", async () => {
@@ -377,7 +399,7 @@ describe("company_web_lookup", () => {
     it("sends under the turn's connection and never refreshes the sign-in", async () => {
       const { provider, state } = fakeProvider(await parsed(sealedEvents()));
       await searchFor(provider).search("LOJA CANARIO");
-      assert.deepEqual(state.options, [{ connectionId: "connection-1", refresh: false }]);
+      assert.deepEqual(state.options, [{ connectionId: "connection-1", refresh: false, maxBytes: MAX_RESPONSE_BYTES }]);
     });
 
     it("leaves a sign-in due for refresh alone: the lookup is an error, nothing is sent or stored, and the chat's next request goes on as without it", async () => {

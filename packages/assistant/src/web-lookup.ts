@@ -14,8 +14,10 @@
  * any other), so the chat turn, which holds the ledger and text other people wrote, never reaches the web.
  *
  * What the search says goes back to the chat's model as data, with the sources taken only from the response's own
- * citations, never from its text. Limits enforced here, on the stream: three searches, a deadline, an answer length,
- * and the turn's Stop. Anything unexpected is a lookup error, never a failure of the turn.
+ * citations, never from its text. Limits enforced here, on the stream: a response that reports more than three searches
+ * is rejected (OpenAI runs the searches; Saldo cannot cap how many), and so is one over a byte or item budget, an answer
+ * over its length or past a deadline; the turn's Stop ends it. Anything unexpected is a lookup error, never a failure of
+ * the turn.
  */
 import { z } from "zod";
 import { transactionMerchant } from "@saldo/core/analytics";
@@ -32,8 +34,12 @@ import { AssistantError } from "./errors.js";
 export const COMPANY_WEB_LOOKUP_TOOL = "company_web_lookup";
 /** Calls one question may make. */
 export const MAX_WEB_LOOKUPS_PER_TURN = 5;
-/** Searches one lookup may make; the response is no longer read past them. */
+/** Searches a lookup's response may report. Saldo cannot limit how many searches OpenAI runs for it: it stops reading,
+ * and rejects, a response that reports more. */
 export const MAX_SEARCHES = 3;
+/** Bytes and output items of one lookup's response; past either it is rejected. A real answer is a few kilobytes. */
+export const MAX_RESPONSE_BYTES = 1024 * 1024;
+export const MAX_ITEMS = 32;
 export const LOOKUP_DEADLINE_MS = 45_000;
 /** Characters of the lookup's answer; a longer one is not used. */
 export const MAX_SUMMARY_CHARS = 1_500;
@@ -67,7 +73,7 @@ export interface WebLookupReport {
   citations: number;
   sources: number;
   /** Why our own limits stopped it, when they did. */
-  stopped?: "searches" | "deadline" | "length";
+  stopped?: "searches" | "deadline" | "length" | "size";
 }
 export type WebSearchOutcome = { ok: true; summary: string; sources: WebSource[] } | { ok: false; error: string; unsupported?: boolean };
 /** One sealed search for a name. It never throws. */
@@ -92,7 +98,8 @@ const MESSAGES = {
   unexpected: "The web lookup returned something Saldo does not use.",
   empty: "The web lookup gave no answer.",
   stopped: "The web lookup was stopped.",
-  searches: `The web lookup needed more than ${MAX_SEARCHES} searches and was stopped.`,
+  searches: `The web lookup reported more than ${MAX_SEARCHES} searches, so its answer was left out.`,
+  size: "The web lookup's response was larger than Saldo reads, so it was left out.",
   deadline: "The web lookup took too long and was stopped.",
   length: "The web lookup's answer was longer than Saldo uses, so it was left out.",
   cut: "The web lookup's answer was cut off.",
@@ -121,7 +128,7 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       const streamed: OutputItem[] = [];
       let text = "", completed: OutputItem[] | null = null;
       const searchCount = (items: OutputItem[]) => items.filter((item) => item.type === "web_search_call").length;
-      const events = closing = options.provider.stream(body, combined, { ...(options.connectionId === undefined ? {} : { connectionId: options.connectionId }), refresh: false });
+      const events = closing = options.provider.stream(body, combined, { ...(options.connectionId === undefined ? {} : { connectionId: options.connectionId }), refresh: false, maxBytes: MAX_RESPONSE_BYTES });
       // Each read also ends when the signal fires, so a stream that does not heed it cannot hold the lookup past its limits.
       const ended = new Promise<never>((_resolve, reject) => {
         const onAbort = () => reject(new AssistantError("cancelled"));
@@ -141,10 +148,15 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
             break;
           case "item": case "call":
             streamed.push(event.item);
+            if (streamed.length > MAX_ITEMS) { stop("size"); break read; }
             if (searchCount(streamed) > MAX_SEARCHES) { stop("searches"); break read; }
             break;
           case "completed": completed = event.output; break read;
-          case "failed": { const kind = classifyStreamFailure(event.code); throw new AssistantError(kind, undefined, { code: event.code }); }
+          case "failed": {
+            if (event.code === "stream_too_large" || event.code === "stream_frame_too_large") { stop("size"); break read; }
+            const kind = classifyStreamFailure(event.code);
+            throw new AssistantError(kind, undefined, { code: event.code });
+          }
           case "incomplete": report.failure = { kind: "incomplete", code: event.reason }; return finish(fail(MESSAGES.cut));
           default: report.failure = { kind: "interrupted" }; return finish(fail(MESSAGES.cut));
         }
@@ -153,6 +165,7 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       if (stopped) return finish(fail(MESSAGES[stopped]));
       if (!completed) { report.failure = { kind: "interrupted" }; return finish(fail(MESSAGES.cut)); }
       report.accepted = true;
+      if (completed.length > MAX_ITEMS) { stopped = "size"; return finish(fail(MESSAGES.size)); }
       const output = completed.length ? completed : streamed;
       report.outputTypes = output.map((item) => cleanCode(item.type) ?? "unknown");
       const searches = output.filter((item) => item.type === "web_search_call").map(webSearchAction);

@@ -148,6 +148,16 @@ describe("Responses event stream", () => {
     assert.deepEqual(await collect(chunked(frames([{ type: "response.incomplete", response: { incomplete_details: { reason: "content_filter" } } }]))), [{ type: "incomplete", reason: "content_filter" }]);
   });
 
+  it("refuses a frame over 4 MiB before parsing it, even when the chunk that brings it also ends it, and a response over its byte budget", async () => {
+    const huge = frames([textDelta("x".repeat(4 * 1024 * 1024 + 10)), completed()]);
+    for (const size of [Number.POSITIVE_INFINITY, 1024 * 1024]) assert.deepEqual(await collect(chunked(huge, size)), [{ type: "failed", code: "stream_frame_too_large" }], String(size));
+    const text = frames(events);
+    const budget = async (maxBytes: number, size: number) => { const list: StreamEvent[] = []; for await (const event of readResponseStream(chunked(text, size), { maxBytes })) list.push(event); return list; };
+    assert.deepEqual((await budget(encoder.encode(text).length, 7)).map((event) => event.type), ["text", "text", "item", "call", "completed"]);
+    for (const size of [1, 7, Number.POSITIVE_INFINITY]) assert.deepEqual((await budget(encoder.encode(text).length - 1, size)).at(-1), { type: "failed", code: "stream_too_large" }, String(size));
+    assert.deepEqual(await budget(10, Number.POSITIVE_INFINITY), [{ type: "failed", code: "stream_too_large" }], "nothing of a chunk over the budget is parsed");
+  });
+
   it("takes a last frame that has no blank line after it", async () => {
     const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(completed())}`)); controller.close(); } });
     assert.deepEqual(await collect(stream), [{ type: "completed", output: [] }]);
