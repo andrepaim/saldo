@@ -93,6 +93,23 @@ describe("company_web_lookup", () => {
     insert.run("t-card-untyped", "Yarrow Plenderby", null, null, null);
     insert.run("t-card-long-owner", `${"LOJA INVENTADA ".repeat(5)}QUILLON ZEBEDEE VANTORP`, null, null, null);
     insert.run("t-pix-sole-trader", "Pix enviado Veldrin", null, "PIX", pix({ name: `VELDRIN OSKATH ${dotted}`, documentNumber: { type: "CNPJ", value: SHOP } }));
+    // What is searched: a card purchase's merchant, else only a company's name stored beside its CNPJ; never other text.
+    const shop = { name: "LOJA DE EXEMPLO LTDA", documentNumber: { type: "CNPJ", value: SHOP } }, paid = (method: string, receiver?: unknown) => JSON.stringify({ payer: me, ...(receiver ? { receiver } : {}), paymentMethod: method });
+    insert.run("t-bank-text", "LOJA CANARIO", null, null, null);
+    insert.run("t-pix-method-memo", "Pix enviado 10/08 aluguel Plimth", null, null, paid("PIX", { documentNumber: { type: "CNPJ", value: SHOP } }));
+    insert.run("t-pix-method-person", "Pix enviado Plimth Sorrel", null, null, paid("PIX", { name: "Plimth Sorrel" }));
+    insert.run("t-transfer-same-bank", "Transferencia Plimth Sorrel", null, "TRANSFERENCIA_MESMA_INSTITUICAO", null);
+    insert.run("t-boleto", "BOLETO LOJA CANARIO", null, "BOLETO", null);
+    insert.run("t-boleto-company", "BOLETO 0001 Plimth", null, "BOLETO", paid("BOLETO", shop));
+    insert.run("t-card-pix", "LOJA CANARIO", null, null, paid("PIX"));
+    insert.run("t-card-pix-text", "PIX ENVIADO PLIMTH SORREL", null, null, null);
+    insert.run("t-card-ted", "LOJA CANARIO", null, "TED", null);
+    insert.run("t-card-boleto", "LOJA CANARIO", null, null, paid("BOLETO"));
+    insert.run("t-card-party", "LOJA CANARIO", null, null, JSON.stringify({ receiver: { name: "Plimth Sorrel" } }));
+    // Card purchases are on a credit-card account; the rest stay on the checking account.
+    db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('card', 'item-1', 'CREDIT', 'CREDIT_CARD', 'Invented Card', 0, 'BRL', '{}', '2026-08-20')").run();
+    db.prepare(`UPDATE transactions SET account_id = 'card' WHERE id IN ('t-card', 't-secret', 't-card-person', 't-card-owner', 't-blank', 't-long', 't-card-lower', 't-card-untyped', 't-card-long-owner',
+      't-card-pix', 't-card-pix-text', 't-card-ted', 't-card-boleto', 't-card-party')`).run();
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -231,6 +248,21 @@ describe("company_web_lookup", () => {
     assert.deepEqual(JSON.parse((await again.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-nowhere" }) })).output),
       { transactionId: "t-nowhere", kind: "unknown", error: "There is no transaction with this id." });
     assert.equal(searched, 0, "nothing was searched");
+  });
+
+  it("searches a card purchase's merchant, or a company's name stored beside its CNPJ, and never the description of anything else", async () => {
+    const names: string[] = [];
+    const run = async (transactionId: string) => JSON.parse((await createToolBridge(capabilities, read, { webLookup: async (name) => { names.push(name); return { ok: false, error: "offline" }; } })
+      .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+    assert.equal((await run("t-card")).searchedFor, "LOJA CANARIO");
+    assert.equal((await run("t-pix-company")).searchedFor, "PADARIA INVENTADA LTDA");
+    assert.equal((await run("t-boleto-company")).searchedFor, "LOJA DE EXEMPLO LTDA");
+    // A bank-account text (a debit-card purchase cannot be told apart reliably), a transfer known by any field, a boleto,
+    // and on a card account anything a field marks as a transfer or a bill, or that names a payer or receiver.
+    for (const id of ["t-bank-text", "t-pix-method-memo", "t-pix-method-person", "t-transfer-same-bank", "t-boleto", "t-card-pix", "t-card-pix-text", "t-card-ted", "t-card-boleto", "t-card-party"]) {
+      assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
+    }
+    assert.deepEqual(names, ["LOJA CANARIO", "PADARIA INVENTADA LTDA", "LOJA DE EXEMPLO LTDA"]);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {
