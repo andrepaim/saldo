@@ -5,8 +5,9 @@ import type { ChatGptSession } from "./session.js";
 /** Sends one Responses request and streams its events. The turn loop talks only to this. */
 export interface ResponsesProvider {
   /** With `connectionId`, every token it sends is that connection's (see ChatGptSession.accessToken). With
-   * `retryUnauthorized: false` a 401 is reported as it is, with no forced refresh of the sign-in. */
-  stream(body: unknown, signal: AbortSignal, options?: { connectionId?: string; retryUnauthorized?: boolean }): AsyncGenerator<StreamEvent>;
+   * `refresh: false` the sign-in is never refreshed nor changed: the current token is used only while it is valid (else
+   * the request is not sent and it fails `unavailable`), and a 401 is reported as it is. */
+  stream(body: unknown, signal: AbortSignal, options?: { connectionId?: string; refresh?: false }): AsyncGenerator<StreamEvent>;
 }
 
 const REQUEST_TIMEOUT = 5 * 60_000;
@@ -26,7 +27,8 @@ export function createResponsesClient(options: { session: Pick<ChatGptSession, "
       for (let attempt = 0; ; attempt++) {
         if (signal.aborted) throw cancelled();
         // Each attempt fetches its token, so a retry after a refresh is checked against the expected account too.
-        const token = await options.session.accessToken({ ...(rejected ? { rejected } : {}), ...(bound.connectionId === undefined ? {} : { connectionId: bound.connectionId }) });
+        const token = await options.session.accessToken({ ...(rejected ? { rejected } : {}), ...(bound.connectionId === undefined ? {} : { connectionId: bound.connectionId }),
+          ...(bound.refresh === false ? { refresh: false } : {}) });
         if (signal.aborted) throw cancelled();
         let response: Response;
         try {
@@ -34,7 +36,7 @@ export function createResponsesClient(options: { session: Pick<ChatGptSession, "
           response = await fetchImpl(RESPONSES_URL, { method: "POST", body: payload, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT)]),
             headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "text/event-stream" } });
         } catch { throw signal.aborted ? cancelled() : new AssistantError("unavailable"); }
-        if (response.status === 401 && attempt === 0 && bound.retryUnauthorized !== false) {
+        if (response.status === 401 && attempt === 0 && bound.refresh !== false) {
           await response.body?.cancel().catch(() => undefined);
           rejected = token;
           continue;

@@ -15,6 +15,7 @@ import { engineCapabilities } from "@saldo/engine/mcp";
 import { createAssistantService } from "@saldo/assistant/service";
 import type { ChatMessage, TurnEvent } from "@saldo/assistant/types";
 import { createResponsesClient, type ResponsesProvider } from "../src/chatgpt/client.js";
+import { createChatGptSession } from "../src/chatgpt/session.js";
 import {
   carriesHostedTool, MAX_LOOKUP_NAME, messageText, type OutputItem, readResponseStream, responsesRequest, type StreamEvent, urlCitations, WEB_LOOKUP_INSTRUCTIONS,
   webLookupRequest, webSearchAction,
@@ -373,10 +374,35 @@ describe("company_web_lookup", () => {
       assert.deepEqual(await searchFor(fakeProvider([]).provider).search("bad\nname"), { ok: false, error: "The web lookup returned something Saldo does not use." });
     });
 
-    it("sends under the turn's connection and never forces a refresh of the sign-in", async () => {
+    it("sends under the turn's connection and never refreshes the sign-in", async () => {
       const { provider, state } = fakeProvider(await parsed(sealedEvents()));
       await searchFor(provider).search("LOJA CANARIO");
-      assert.deepEqual(state.options, [{ connectionId: "connection-1", retryUnauthorized: false }]);
+      assert.deepEqual(state.options, [{ connectionId: "connection-1", refresh: false }]);
+    });
+
+    it("leaves a sign-in due for refresh alone: the lookup is an error, nothing is sent or stored, and the chat's next request goes on as without it", async () => {
+      // A token inside the two-minute refresh window, and a refresh endpoint that would end the sign-in.
+      const setup = () => {
+        const secrets = connectedStore(at, { connectionId: "connection-1", expiresAt: at.valueOf() + 60_000 });
+        const network = recordingFetch((request) => request.url === TOKEN ? Response.json({ error: "invalid_grant" }, { status: 400 }) : sseResponse(sealedEvents()));
+        const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+        return { secrets, network, session, client: createResponsesClient({ session, fetchImpl: network.fetchImpl }) };
+      };
+      const looked = setup(), stored = await looked.secrets.get("chatgpt");
+      assert.deepEqual(await createWebSearch({ provider: looked.client, model: "model-a", connectionId: "connection-1" })("LOJA CANARIO"),
+        { ok: false, error: "The web lookup is not available right now. Try again in a moment." });
+      assert.deepEqual(looked.network.requests.map((request) => request.url), [], "no refresh and no search");
+      assert.equal(await looked.secrets.get("chatgpt"), stored, "the stored sign-in is untouched");
+      assert.equal((await looked.session.account()).connected, true);
+      const next = async ({ client }: ReturnType<typeof setup>) => {
+        try { for await (const _event of client.stream({ model: "model-a" }, new AbortController().signal, { connectionId: "connection-1" })) { /* drain */ } return "sent"; } catch (error) {
+          return error instanceof AssistantError ? `${error.code}: ${error.message}` : "other";
+        }
+      };
+      const fresh = setup();
+      assert.deepEqual(await next(looked), await next(fresh));
+      assert.deepEqual(looked.network.requests.map((request) => request.url), fresh.network.requests.map((request) => request.url));
+      assert.deepEqual(looked.network.requests.map((request) => request.url), [TOKEN], "the chat's own request is the one that refreshes");
     });
   });
 

@@ -58,8 +58,11 @@ export interface ChatGptSession {
   refreshModels(): Promise<AssistantAccount>;
   /** A usable access token, refreshed first when it is about to expire. `rejected` is a token the server just
    * refused: a different current token is returned as it is, otherwise one refresh is forced. With `connectionId` the
-   * token is only ever one of that connection's: any other signed-in account, before or after a refresh, is refused. */
-  accessToken(options?: { rejected?: string; connectionId?: string }): Promise<string>;
+   * token is only ever one of that connection's: any other signed-in account, before or after a refresh, is refused.
+   * With `refresh: false` nothing is refreshed and nothing about the session changes: the current token is returned
+   * only while it is valid and not due for a refresh, and no refresh is under way; otherwise it fails `unavailable`
+   * with code `sign_in_not_current`. */
+  accessToken(options?: { rejected?: string; connectionId?: string; refresh?: false }): Promise<string>;
   /** The selected model's ID; loads the list once when none is selected yet. */
   model(): Promise<string>;
   /** The signed-in account's AssistantAccount.connectionId; `not_connected` when none can answer questions. */
@@ -315,13 +318,19 @@ export function createChatGptSession(options: ChatGptSessionOptions): ChatGptSes
     return refreshing ??= refresh(account).finally(() => { refreshing = null; });
   }
 
-  async function accessToken(input: { rejected?: string; connectionId?: string } = {}): Promise<string> {
+  async function accessToken(input: { rejected?: string; connectionId?: string; refresh?: false } = {}): Promise<string> {
     const account = await load();
     if (!hasPlan(account)) throw new AssistantError("not_connected");
     const expected = input.connectionId;
     // `data` is whatever account is signed in now; a sign-in or Disconnect replaces it while a refresh is under way.
     const changed = () => expected !== undefined && data?.connectionId !== expected;
     if (changed()) throw new AssistantError("not_connected", ACCOUNT_CHANGED);
+    // Nothing is awaited from the check above to the return, so the token is the expected account's, and the session is
+    // only read.
+    if (input.refresh === false) {
+      if (refreshing || (account.expiresAt ?? 0) - REFRESH_MARGIN <= now()) throw new AssistantError("unavailable", undefined, { code: "sign_in_not_current" });
+      return account.accessToken as string;
+    }
     let token: string;
     try { token = await currentToken(account, input.rejected); } catch (error) { throw changed() ? new AssistantError("not_connected", ACCOUNT_CHANGED) : error; }
     // Nothing is awaited between this check and the return, so the token is the expected account's.

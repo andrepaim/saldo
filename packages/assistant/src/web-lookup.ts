@@ -86,6 +86,7 @@ export function webSource(url: string, title: string | null): WebSource | null {
 const MESSAGES = {
   quota: "ChatGPT's usage limit for apps has been reached, so the web lookup did not run.",
   auth: "The web lookup could not use the ChatGPT sign-in this time.",
+  later: "The web lookup is not available right now. Try again in a moment.",
   unavailable: "ChatGPT's web lookup could not be reached. Try again later.",
   rejected: "ChatGPT did not take the web lookup request.",
   unexpected: "The web lookup returned something Saldo does not use.",
@@ -120,7 +121,7 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       const streamed: OutputItem[] = [];
       let text = "", completed: OutputItem[] | null = null;
       const searchCount = (items: OutputItem[]) => items.filter((item) => item.type === "web_search_call").length;
-      const events = closing = options.provider.stream(body, combined, { ...(options.connectionId === undefined ? {} : { connectionId: options.connectionId }), retryUnauthorized: false });
+      const events = closing = options.provider.stream(body, combined, { ...(options.connectionId === undefined ? {} : { connectionId: options.connectionId }), refresh: false });
       // Each read also ends when the signal fires, so a stream that does not heed it cannot hold the lookup past its limits.
       const ended = new Promise<never>((_resolve, reject) => {
         const onAbort = () => reject(new AssistantError("cancelled"));
@@ -181,6 +182,8 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       if (!(error instanceof AssistantError)) { report.failure = { kind: "internal", code: cleanCode(error instanceof Error ? error.name : typeof error) }; return finish(fail(MESSAGES.unexpected)); }
       report.failure = { kind: error.code, ...error.detail };
       if (refusesWebSearch(error)) return finish(fail(NOT_AVAILABLE, true));
+      // The sign-in is due for a refresh, which only the chat's own requests make: nothing was sent.
+      if (error.detail.code === "sign_in_not_current") return finish(fail(MESSAGES.later));
       if (error.code === "quota") return finish(fail(MESSAGES.quota));
       if (error.code === "not_connected" || error.detail.status === 401) return finish(fail(MESSAGES.auth));
       if (error.code === "cancelled") return finish(fail(MESSAGES.stopped));
