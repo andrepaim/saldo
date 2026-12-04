@@ -84,7 +84,7 @@ export function readRedactionNames(db: SqliteDatabase): RedactionNames {
   const parties = (type?: "CNPJ") => ["receiver", "payer"].flatMap((side) => rows(db, `SELECT DISTINCT json_extract(payment_data_json, '$.${side}.name')
     FROM transactions WHERE json_valid(payment_data_json)${type ? ` AND json_extract(payment_data_json, '$.${side}.documentNumber.type') = '${type}'` : ""}`));
   // A person's by company-registry.ts's isPersonDocument, the rule company_lookup uses: a CPF of any type spelling, or 11 digits.
-  const people = () => ["receiver", "payer"].flatMap((side) => documented(db, side).filter((row) => isPersonDocument(row.document)).map((row) => row.name));
+  const people = () => (["receiver", "payer"] as const).flatMap((side) => documented(db, side).filter((row) => isPersonDocument(row.document)).map((row) => row.name));
   const sorted = (values: string[]) => [...new Set(values)].sort();
   const counterpartyNames = sorted([...parties(), ...rows(db, "SELECT DISTINCT counterparty FROM transaction_enrichments"), ...rows(db, "SELECT DISTINCT counterparty FROM enrichment_rows")]);
   return { ownerNames, counterpartyNames, personNames: sorted(people()), organisationNames: sorted(parties("CNPJ")) };
