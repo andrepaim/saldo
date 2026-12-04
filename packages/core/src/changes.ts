@@ -60,13 +60,14 @@ export type BatchRule = LocalRuleKey & {
   undo?: "removed" | "changed" | "deleted";
 };
 
-/** One transaction a draft's rule matches now. `outcome`, what applying the whole draft does to it through the rule:
- * change, its category or classification changes because of the rule; same, it already shows what the rule sets;
- * own, it keeps a category or classification set on the transaction itself, which wins over any rule; proposal, the
- * draft's own change to that transaction sets it, and wins the same way. */
+/** One transaction a draft's rule matches now: `category` and `classification`, what it shows now; `after`, what it
+ * shows once the whole draft is applied. `outcome`, what the rule does to it: change, its category or classification
+ * changes because of the rule (it shows otherwise than with the draft's own changes alone); same, it already shows
+ * what the rule sets; own, it keeps a category or classification set on the transaction itself, which wins over any
+ * rule; proposal, the draft's own change to that transaction sets it, and wins the same way. */
 export type RuleMatch = {
   id: string; date: string; description: string; amount: number; currency: string;
-  category: string; classification: Classification; outcome: "change" | "same" | "own" | "proposal";
+  category: string; classification: Classification; after: { category: string; classification: Classification }; outcome: "change" | "same" | "own" | "proposal";
 };
 
 /** What a draft's rule does if applied now, computed when the batch is read. `conflict`: a stored rule that Apply
@@ -284,43 +285,72 @@ function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], categoryMap:
 }
 
 type MatchRow = { id: string; date: string; description: string; amount: number; currency: string; category: string; classification: Classification;
-  importedCategory: string | null; overrideCategory: string | null; overrideClassification: Classification | null };
+  overrideCategory: string | null; overrideClassification: Classification | null };
+type Shown = { category: string; classification: Classification };
 
-/** What each of a draft's rules does if the draft is applied now, by the view's own predicate and precedence: a
- * transaction's own category or classification (a stored override, or the one this draft's change to it sets) wins
- * over every rule, and a transaction the bank put under "Credit card payment" stays a debt payment whatever a rule's
- * classification says. */
+/** The classification view's own query, as the ledger defines it, reading `preview_rules` for `local_rules` and
+ * `preview_overrides` for `transaction_overrides`: the stored rules and overrides with a draft's laid over them, as
+ * Apply would write them (its rules after every stored one, which is the order the view takes rules in). So a preview
+ * is the view's own answer for the draft applied, whatever the view's precedence is, and it writes nothing, so it
+ * works on a read-only connection too. Parameters: @rules and @overrides, JSON arrays of BatchRule and of
+ * `{ transactionId, ...OverrideSnapshot }`; @ids, the transactions to show. */
+function overlaidView(db: SqliteDatabase) {
+  const definition = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='classified_transactions'").get() as { sql: string } | undefined;
+  const declaration = /^CREATE\s+VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:classified_transactions|"classified_transactions")\s+AS\s+/i;
+  const overlays: Record<string, string> = { local_rules: "preview_rules", transaction_overrides: "preview_overrides" };
+  const replaced = new Set<string>();
+  const body = definition && declaration.test(definition.sql)
+    ? definition.sql.replace(declaration, "").replace(/\b(local_rules|transaction_overrides)\b/g, (name) => { replaced.add(name); return overlays[name]; }) : "";
+  if (replaced.size !== 2) throw validationError("This ledger's classification view cannot preview a draft's rules. Nothing was changed.");
+  return `WITH preview_rules (id, description_key, account_type, transaction_type, rail, classification, category) AS (
+      SELECT id, description_key, account_type, transaction_type, rail, classification, category FROM local_rules
+      UNION ALL SELECT (SELECT COALESCE(MAX(id), 0) FROM local_rules) + 1 + key, json_extract(value, '$.descriptionKey'), json_extract(value, '$.accountType'),
+        json_extract(value, '$.direction'), json_extract(value, '$.rail'), json_extract(value, '$.classification'), json_extract(value, '$.category') FROM json_each(@rules)
+    ), preview_overrides (transaction_id, classification, category_name, exclude_from_spending, note, updated_at) AS (
+      SELECT transaction_id, classification, category_name, exclude_from_spending, note, updated_at FROM transaction_overrides
+        WHERE transaction_id NOT IN (SELECT json_extract(value, '$.transactionId') FROM json_each(@overrides))
+      UNION ALL SELECT json_extract(value, '$.transactionId'), json_extract(value, '$.classification'), json_extract(value, '$.category'),
+        json_extract(value, '$.excludeFromSpending'), json_extract(value, '$.note'), '' FROM json_each(@overrides) WHERE json_extract(value, '$.exists')
+    )
+    SELECT id, effective_category AS category, classification FROM (${body}
+    ) WHERE id IN (SELECT value FROM json_each(@ids))`;
+}
+
+/** What each of a draft's rules does if the draft is applied now, read from the view itself (see `overlaidView`): what
+ * each matched transaction shows with the draft's own changes alone, with this rule added to them, and with the whole
+ * draft. */
 function previewRules(db: SqliteDatabase, rules: BatchRule[], items: ChangeBatch["items"]): Array<BatchRule & { preview: RulePreview }> {
   if (!rules.length) return [];
-  const matched = rules.map((rule) => localRuleMatches(db, rule));
+  const matched = rules.map((rule) => localRuleMatches(db, rule)), all = [...new Set(matched.flat())];
   const rows = new Map((db.prepare(`
     SELECT ct.id, substr(ct.transaction_date, 1, 10) AS date, ct.effective_description AS description, ROUND(ABS(ct.amount), 2) AS amount,
       COALESCE(NULLIF(ct.currency_code, ''), NULLIF((SELECT a.currency_code FROM accounts a WHERE a.id = ct.account_id), ''), 'BRL') AS currency,
-      ct.effective_category AS category, ct.classification, ct.category_name AS importedCategory,
-      o.category_name AS overrideCategory, o.classification AS overrideClassification
+      ct.effective_category AS category, ct.classification, o.category_name AS overrideCategory, o.classification AS overrideClassification
     FROM classified_transactions ct LEFT JOIN transaction_overrides o ON o.transaction_id = ct.id
     WHERE ct.id IN (SELECT value FROM json_each(?))
-  `).all(JSON.stringify([...new Set(matched.flat())])) as MatchRow[]).map((row) => [row.id, row]));
+  `).all(JSON.stringify(all)) as MatchRow[]).map((row) => [row.id, row]));
+  const view = db.prepare(overlaidView(db)), overrides = JSON.stringify(items.map((item) => ({ transactionId: item.transactionId, ...item.after })));
+  const shown = (added: BatchRule[], ids: string[]) => new Map((view.all({ rules: JSON.stringify(added), overrides, ids: JSON.stringify(ids) }) as Array<Shown & { id: string }>)
+    .map(({ id, category, classification }) => [id, { category, classification }]));
+  const withItems = shown([], all), applied = shown(rules, all);
   const changed = new Map(items.map((item) => [item.transactionId, item]));
-  return rules.map((rule, index) => {
+  const previews = rules.map((rule, index) => {
+    // This rule alone over the draft's own changes, so what another of the draft's rules changes is not counted as its.
+    const alone = rules.length === 1 ? applied : shown([rule], matched[index]);
     const matches = matched[index].flatMap((id): RuleMatch[] => {
-      const row = rows.get(id);
-      if (!row) return [];
+      const row = rows.get(id), base = withItems.get(id), mine = alone.get(id), after = applied.get(id);
+      if (!row || !base || !mine || !after) return [];
       const item = changed.get(id);
-      // What the transaction shows once the draft's own change to it is applied, before the rule: the draft's
-      // effective after, or what it shows now.
-      const after = item?.preview.after as { category?: unknown; classification?: unknown } | undefined;
-      const baseline = item ? { category: String(after?.category ?? ""), classification: after?.classification as Classification } : { category: row.category, classification: row.classification };
       const own = item ? item.after : { category: row.overrideCategory, classification: row.overrideClassification };
-      const category = rule.category !== null && own.category == null ? rule.category : baseline.category;
-      const classification = rule.classification !== null && own.classification == null && row.importedCategory !== "Credit card payment" ? rule.classification : baseline.classification;
       const shadowed = (rule.category !== null && own.category != null) || (rule.classification !== null && own.classification != null);
-      const outcome = category !== baseline.category || classification !== baseline.classification ? "change" : shadowed ? (item ? "proposal" : "own") : "same";
-      return [{ id, date: row.date, description: row.description, amount: row.amount, currency: row.currency, category: row.category, classification: row.classification, outcome }];
+      const outcome = mine.category !== base.category || mine.classification !== base.classification ? "change" : shadowed ? (item ? "proposal" : "own") : "same";
+      return [{ id, date: row.date, description: row.description, amount: row.amount, currency: row.currency, category: row.category, classification: row.classification, after, outcome }];
     });
-    const count = (outcome: RuleMatch["outcome"]) => matches.filter((match) => match.outcome === outcome).length;
-    return { ...rule, preview: { count: matches.length, changes: count("change"), own: count("own"), proposal: count("proposal"),
-      sample: matches.slice(0, RULE_SAMPLE), conflict: ruleConflict(db, rule, "apply")?.message ?? null } };
+    return { matches, conflict: ruleConflict(db, rule, "apply")?.message ?? null };
+  });
+  return rules.map((rule, index) => {
+    const { matches, conflict } = previews[index], count = (outcome: RuleMatch["outcome"]) => matches.filter((match) => match.outcome === outcome).length;
+    return { ...rule, preview: { count: matches.length, changes: count("change"), own: count("own"), proposal: count("proposal"), sample: matches.slice(0, RULE_SAMPLE), conflict } };
   });
 }
 

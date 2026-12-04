@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
 import { createCategory, findCategory } from "../src/categories.js";
-import { applyChangeBatch, applySingleChange, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../src/changes.js";
+import { applyChangeBatch, applySingleChange, type ChangeBatchInput, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../src/changes.js";
 import { openDatabase } from "../src/database.js";
 import { SaldoError } from "../src/errors.js";
 import { addLocalRule, deleteLocalRule, listLocalRules } from "../src/local-rules.js";
@@ -45,7 +45,7 @@ describe("rules in a change batch", () => {
     // The trimmed, lower-cased spelling matches too, as it does in the view; the taxi does not.
     assert.deepEqual(rule.preview, { count: 4, changes: 4, own: 0, proposal: 0, conflict: null, sample: ["c1", "c2", "c3", "c4"].map((id) => ({
       id, date: "2026-08-01", description: id === "c2" ? "  pix enviado invented cleaner " : CLEANER, amount: id === "c4" ? 40 : 25, currency: "BRL",
-      category: "Food", classification: "expense", outcome: "change" })) });
+      category: "Food", classification: "expense", after: { category: "Health", classification: "expense" }, outcome: "change" })) });
     assert.deepEqual(listChangeBatches(db).map((row) => [(row as { changeCount: number }).changeCount, (row as { ruleCount: number }).ruleCount]), [[0, 1]]);
   });
 
@@ -166,6 +166,74 @@ describe("rules in a change batch", () => {
     assert.throws(() => createChangeBatch(db, { title: "Many", source: "advisor", changes: [], rules: Array.from({ length: 51 }, () => ({ description: CLEANER, category: "Health" })) }), /more than 50 rules/);
     assert.equal(draft({ description: "Invented never seen", category: "Invented new" }, { createCategories: ["Invented new"] })().rules[0].preview!.count, 0);
     assert.deepEqual(listLocalRules(db), []);
+  });
+
+  it("previews a change the rule makes through the inferred classification, though the transaction has its own classification", () => {
+    // An outgoing PIX to someone other than the owner, imported as a transfer: the view infers an expense, so its
+    // category falls back to Uncategorized. Its own classification does not touch that inference; a rule's does.
+    insert(db, "pix", "Invented payee", { category: "Transfers" });
+    applySingleChange(db, "pix", { classification: "internal_transfer" }, "dashboard");
+    assert.deepEqual(shown(db, "pix"), { category: "Uncategorized", classification: "internal_transfer" });
+    const draft = createChangeBatch(db, { title: "Own", source: "advisor", changes: [], rules: [{ description: "Invented payee", classification: "internal_transfer" }] });
+    const [match] = draft.rules[0].preview!.sample;
+    assert.deepEqual([match.outcome, match.category, match.classification, match.after], ["change", "Uncategorized", "internal_transfer", { category: "Transfers", classification: "internal_transfer" }]);
+    assert.equal(draft.rules[0].preview!.changes, 1);
+    applyChangeBatch(db, draft.id);
+    assert.deepEqual(shown(db, "pix"), match.after);
+  });
+
+  it("previews exactly what Apply then shows, over the view's precedence cases", () => {
+    // Every combination of what the bank imported, the transaction's own override, the draft's own change to it, and
+    // its account, each under a description of its own (at most ten, so a rule's sample holds every match), for each
+    // pair of a stored rule and a drafted one. A transaction "changes" through a rule when Apply shows it otherwise than
+    // the draft's own changes alone would.
+    const imported = ["Food", "Transfers", "Credit card payment"];
+    const own: Array<Record<string, string>> = [{}, { category_name: "Transport" }, { classification: "internal_transfer" }, { category_name: "Transport", classification: "other" }, { note: "Invented note" }];
+    const proposed: Array<Record<string, unknown> | null> = [null, { category: "Food" }, { classification: "expense" }, { excludeFromSpending: true }];
+    const pairs: Array<[Record<string, string> | null, Record<string, string>]> = [
+      [null, { category: "Health" }], [null, { classification: "internal_transfer" }], [null, { classification: "other" }],
+      [null, { category: "Health", classification: "income" }], [null, { category: "Health", accountType: "BANK" }],
+      [null, { classification: "internal_transfer", direction: "debit", rail: "pix" }],
+      [{ classification: "investment" }, { category: "Health" }], [{ category: "Transport" }, { classification: "internal_transfer" }],
+      [{ category: "Transport", accountType: "CREDIT" }, { category: "Health", classification: "other", accountType: "BANK" }],
+      [{ classification: "income", accountType: "CREDIT" }, { classification: "other", accountType: "BANK" }],
+    ];
+    let checked = 0, changed = 0;
+    for (const [stored, drafted] of pairs) {
+      const ledger = openDatabase(":memory:");
+      try {
+        fixture(ledger);
+        const changes: ChangeBatchInput["changes"] = [];
+        let n = 0;
+        for (const category of imported) for (const override of own) for (const change of proposed) for (const account of ["bank", "card"]) {
+          const id = `t${n}`, description = `Invented payee ${Math.floor(n++ / 10)}`;
+          insert(ledger, id, description, { account, category, rail: account === "bank" ? "PIX" : null });
+          if (Object.keys(override).length) ledger.prepare("INSERT INTO transaction_overrides (transaction_id, classification, category_name, note, updated_at) VALUES (@id, @classification, @category_name, @note, 'now')")
+            .run({ id, classification: null, category_name: null, note: null, ...override });
+          if (change) changes.push({ transactionId: id, ...change } as ChangeBatchInput["changes"][number]);
+        }
+        const descriptions = [...new Set((ledger.prepare("SELECT description FROM transactions WHERE id LIKE 't%'").all() as Array<{ description: string }>).map((row) => row.description))];
+        if (stored) for (const description of descriptions) addLocalRule(ledger, { description, ...stored });
+        const before = new Map((ledger.prepare("SELECT id FROM transactions").pluck().all() as string[]).map((id) => [id, shown(ledger, id)]));
+        const draft = createChangeBatch(ledger, { title: "Property", source: "advisor", changes, rules: descriptions.map((description) => ({ description, ...drafted })) as ChangeBatchInput["rules"] });
+        const previews = draft.rules.map((rule) => rule.preview!);
+        for (const preview of previews) assert.equal(preview.sample.length, preview.count);
+        const applied = applyChangeBatch(ledger, draft.id);
+        const after = new Map([...before.keys()].map((id) => [id, shown(ledger, id)]));
+        // What the draft's own changes alone show: Apply's result without the rules it added.
+        for (const rule of applied.rules) deleteLocalRule(ledger, rule.ruleId!);
+        for (const preview of previews) for (const match of preview.sample) {
+          const label = JSON.stringify({ stored, drafted, match: match.id });
+          assert.deepEqual({ category: match.category, classification: match.classification }, before.get(match.id), label);
+          assert.deepEqual(match.after, after.get(match.id), label);
+          const alone = shown(ledger, match.id), moved = alone.category !== match.after.category || alone.classification !== match.after.classification;
+          assert.equal(match.outcome === "change", moved, label);
+          checked++; changed += Number(moved);
+        }
+        assert.equal(previews.reduce((sum, preview) => sum + preview.changes, 0), previews.flatMap((preview) => preview.sample).filter((match) => match.outcome === "change").length);
+      } finally { ledger.close(); }
+    }
+    assert.ok(checked > 600 && changed > 100, `${checked} matches checked, ${changed} changed`);
   });
 
   it("undo leaves a rule recreated with the same ID and time as the one it added", () => {
