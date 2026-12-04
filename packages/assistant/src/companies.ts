@@ -12,8 +12,8 @@
  */
 import { z } from "zod";
 import {
-  COMPANY_REGISTRY, type CompanyCacheEntry, type CompanyLookup, createCompanyRegistryClient, lookupCompanies, normalizeCnpj, readCompanyCache, type RegistryFetch,
-  writeCompanyCache,
+  COMPANY_REGISTRY, type CompanyCacheEntry, type CompanyLookup, createCompanyRegistryClient, isPersonDocument, lookupCompanies, normalizeCnpj, readCompanyCache,
+  type RegistryFetch, writeCompanyCache,
 } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 
@@ -46,12 +46,12 @@ export const companyLookupTool = {
     + `A private person (CPF) is never looked up: the result says kind "individual". kind "unknown" means the record names no company. At most ${MAX_LOOKUP_TRANSACTIONS} transactions per call.`,
 };
 
-type Party = { documentNumber?: { type?: unknown; value?: unknown } | null } | null | undefined;
-type Counterparty = { kind: "company"; cnpj: string } | { kind: "individual" } | { kind: "unknown" };
+type Party = { name?: unknown; documentNumber?: { type?: unknown; value?: unknown } | null } | null | undefined;
+type Counterparty = { kind: "company"; cnpj: string; name: string | null } | { kind: "individual" } | { kind: "unknown" };
 
-/** The counterparty's document, as the stored payment data gives it. A document the bank marks as a CPF, or whose
- * value is a person's 11 digits, is an individual whatever else it holds. Only a valid CNPJ is a company. The web
- * lookup (web-lookup.ts) refuses a person by the same rule. */
+/** The counterparty's document, as the stored payment data gives it, and for a company the name stored beside it. A
+ * document core's isPersonDocument calls a person's (typed CPF in any spelling, or 11 digits) is an individual whatever
+ * else it holds. Only a valid CNPJ is a company. The web lookup (web-lookup.ts) refuses a person by the same rule. */
 export function counterpartyDocument(row: { transaction_type: string | null; amount: number | null; payment_data_json: string | null }): Counterparty {
   let data: { payer?: Party; receiver?: Party } | null;
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return { kind: "unknown" }; }
@@ -59,14 +59,13 @@ export function counterpartyDocument(row: { transaction_type: string | null; amo
   const type = String(row.transaction_type ?? "").toUpperCase();
   const outgoing = type === "DEBIT" ? true : type === "CREDIT" ? false : typeof row.amount === "number" && row.amount !== 0 ? row.amount < 0 : null;
   if (outgoing === null) return { kind: "unknown" };
-  const document = (outgoing ? data.receiver : data.payer)?.documentNumber;
+  const party = outgoing ? data.receiver : data.payer, document = party?.documentNumber;
   if (!document || typeof document !== "object") return { kind: "unknown" };
+  if (isPersonDocument(document)) return { kind: "individual" };
   const kind = typeof document.type === "string" ? document.type.trim().toUpperCase() : "";
-  const value = typeof document.value === "string" ? document.value : typeof document.value === "number" ? String(document.value) : "";
-  if (kind === "CPF" || /^\d{11}$/.test(value.replace(/[\s.-]/g, ""))) return { kind: "individual" };
   if (kind !== "" && kind !== "CNPJ") return { kind: "unknown" };
-  const cnpj = normalizeCnpj(value);
-  return cnpj ? { kind: "company", cnpj } : { kind: "unknown" };
+  const cnpj = normalizeCnpj(typeof document.value === "string" ? document.value : typeof document.value === "number" ? String(document.value) : "");
+  return cnpj ? { kind: "company", cnpj, name: typeof party?.name === "string" ? party.name : null } : { kind: "unknown" };
 }
 
 function item(transactionId: string, party: Counterparty, lookup: CompanyLookup | undefined) {

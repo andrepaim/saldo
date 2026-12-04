@@ -17,6 +17,7 @@
  */
 import { z } from "zod";
 import { transactionMerchant } from "@saldo/core/analytics";
+import { containsCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
 import type { ResponsesProvider } from "./chatgpt/client.js";
@@ -204,12 +205,12 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
   const party = counterpartyDocument(row);
   if (party.kind === "individual") return { kind: "individual" };
   const merchant = transactionMerchant(db, transactionId);
-  // The name as one clean line, cut to the longest a lookup sends, never inside a character.
+  // The name as one clean line, checked whole before it is cut to the longest a lookup sends.
   const line = merchant ? lookupName(merchant) : "";
-  const cut = /[\uD800-\uDBFF]/.test(line.charAt(MAX_LOOKUP_NAME - 1)) ? MAX_LOOKUP_NAME - 1 : MAX_LOOKUP_NAME;
-  const name = lookupName(line.slice(0, cut));
-  if (!/\p{L}/u.test(name)) return { kind: "unknown" };
-  const names = readRedactionNames(db), folded = fold(name);
+  if (!/\p{L}/u.test(line)) return { kind: "unknown" };
+  // A sole trader's company (MEI) is registered under the owner's name and CPF: a name holding a CPF is a person's.
+  if (containsCpf(line)) return { kind: "individual" };
+  const names = readRedactionNames(db), folded = fold(line);
   for (const person of [...names.ownerNames, ...(names.personNames ?? [])]) {
     const known = fold(person);
     if (!known) continue;
@@ -218,7 +219,9 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
   }
   // A transfer may be to anyone: only one to a company's CNPJ is searched. Not known to be a person, so "unknown".
   if (TRANSFER_RAILS.has(row.rail) && party.kind !== "company") return { kind: "unknown" };
-  return { kind: "company", name };
+  // Cut never inside a character.
+  const name = lookupName(line.slice(0, /[\uD800-\uDBFF]/.test(line.charAt(MAX_LOOKUP_NAME - 1)) ? MAX_LOOKUP_NAME - 1 : MAX_LOOKUP_NAME));
+  return /\p{L}/u.test(name) ? { kind: "company", name } : { kind: "unknown" };
 }
 
 /** Runs one call. Everything it needs from `db` is read before the first await, so the bridge may close it as soon as

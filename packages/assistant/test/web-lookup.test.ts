@@ -29,7 +29,7 @@ import { answer, callItem, chunked, completed, connectedStore, frames, itemDone,
 
 const at = new Date(2026, 10, 28, 10);
 const capabilities = [...coreCapabilities, ...engineCapabilities];
-const BAKERY = `112223330001${cnpjCheckDigits("112223330001")}`;
+const BAKERY = `112223330001${cnpjCheckDigits("112223330001")}`, SHOP = `987654320001${cnpjCheckDigits("987654320001")}`;
 function cpf(base: string) {
   const digit = (text: string) => { const sum = [...text].reduce((total, char, index) => total + Number(char) * (text.length + 1 - index), 0); const rest = (sum * 10) % 11; return rest === 10 ? 0 : rest; };
   const first = digit(base);
@@ -84,6 +84,15 @@ describe("company_web_lookup", () => {
     insert.run("t-pix-nodoc", "Pix enviado Plimth Sorrel", -9, "PIX", pix({ name: "Plimth Sorrel" }));
     insert.run("t-blank", null, -17.35, null, null);
     insert.run("t-long", `MERCADO\u0007 INVENTADO‮ ${"X".repeat(120)}`, -9, null, null);
+    // People the ledger knows by any CPF spelling company_lookup takes, and names that hold a person past the 80th
+    // character or carry a CPF (a sole trader's company is registered under the owner's name and CPF). No amounts.
+    const dotted = `${PERSON.slice(0, 3)}.${PERSON.slice(3, 6)}.${PERSON.slice(6, 9)}-${PERSON.slice(9)}`;
+    insert.run("t-pix-lower", "Pix enviado Wilbrom", null, "PIX", pix({ name: "Wilbrom Taxley", documentNumber: { type: "cpf", value: "invented" } }));
+    insert.run("t-pix-untyped", "Pix enviado Yarrow", null, "PIX", pix({ name: "Yarrow Plenderby", documentNumber: { value: dotted } }));
+    insert.run("t-card-lower", "WILBROM TAXLEY", null, null, null);
+    insert.run("t-card-untyped", "Yarrow Plenderby", null, null, null);
+    insert.run("t-card-long-owner", `${"LOJA INVENTADA ".repeat(5)}QUILLON ZEBEDEE VANTORP`, null, null, null);
+    insert.run("t-pix-sole-trader", "Pix enviado Veldrin", null, "PIX", pix({ name: `VELDRIN OSKATH ${dotted}`, documentNumber: { type: "CNPJ", value: SHOP } }));
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -208,13 +217,16 @@ describe("company_web_lookup", () => {
 
   it("never searches for a person: a CPF, a name paid to a CPF, the owner, or a transfer with no CNPJ; and says unknown with no name", async () => {
     let searched = 0;
-    const tools = createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
-    const run = async (transactionId: string) => JSON.parse((await tools.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+    // A bridge per call, as each allows five lookups.
+    const tools = () => createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
+    const run = async (transactionId: string) => JSON.parse((await tools().run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
     assert.deepEqual(await run("t-person"), { transactionId: "t-person", kind: "individual" });
     assert.deepEqual(await run("t-card-person"), { transactionId: "t-card-person", kind: "individual" });
     assert.deepEqual(await run("t-card-owner"), { transactionId: "t-card-owner", kind: "individual" });
     assert.deepEqual(await run("t-pix-nodoc"), { transactionId: "t-pix-nodoc", kind: "unknown" });
     assert.deepEqual(await run("t-blank"), { transactionId: "t-blank", kind: "unknown" });
+    // The known-person list takes a CPF as company_lookup does; the whole name is compared, before it is cut to 80.
+    for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner", "t-pix-sole-trader"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
     const again = createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
     assert.deepEqual(JSON.parse((await again.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-nowhere" }) })).output),
       { transactionId: "t-nowhere", kind: "unknown", error: "There is no transaction with this id." });

@@ -64,6 +64,16 @@ export function normalizeCnpj(value: unknown): string | null {
   return cnpjCheckDigits(cnpj.slice(0, 12)) === cnpj.slice(12) ? cnpj : null;
 }
 
+/** Whether a payment-data `documentNumber` is a private person's (a CPF): typed CPF in any case or spacing, or, whatever
+ * its type says, a value of 11 digits once spaces, dots and dashes are dropped. The one rule for company_lookup, the web
+ * lookup's list of known people and the output redaction's person names. */
+export function isPersonDocument(document: unknown): boolean {
+  if (!document || typeof document !== "object") return false;
+  const { type, value } = document as { type?: unknown; value?: unknown };
+  const digits = (typeof value === "string" ? value : typeof value === "number" ? String(value) : "").replace(/[\s.-]/g, "");
+  return (typeof type === "string" && type.trim().toUpperCase() === "CPF") || /^\d{11}$/.test(digits);
+}
+
 // --- The record ----------------------------------------------------------------------------------------------------
 
 export interface CompanyActivity { code: string; description: string }
@@ -82,6 +92,8 @@ const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 const CPF_SEPARATOR = String.raw`\s?[./\p{Pd}]?\s?`;
 const CPF_SOURCE = String.raw`(?<!\d[./\p{Pd}]?)\d{3}${CPF_SEPARATOR}\d{3}${CPF_SEPARATOR}\d{3}${CPF_SEPARATOR}\d{2}(?![./\p{Pd}]?\d)`;
 const CPF_LIKE = new RegExp(CPF_SOURCE, "gu");
+/** Whether `text` holds a CPF-shaped number, by the rule registry text is cleaned with. */
+export const containsCpf = (text: string) => new RegExp(CPF_SOURCE, "u").test(text);
 /** Registry text as data: normalised, without control or format characters or CPF-shaped numbers, whitespace
  * collapsed, at most `max` code points. Empty becomes null. */
 function clean(value: unknown, max: number): string | null {

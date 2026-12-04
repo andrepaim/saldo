@@ -20,6 +20,7 @@
 import fs from "node:fs";
 import type { SqliteDatabase } from "./database.js";
 import { openReadOnlyDatabase } from "./database.js";
+import { isPersonDocument } from "./company-registry.js";
 import { ownerNameKeys } from "./local-rules.js";
 import { COUNTERPARTY_PLACEHOLDER, createRedactor, type CounterpartyName, type Redactor } from "./redaction.js";
 
@@ -57,6 +58,22 @@ function rows(db: SqliteDatabase, sql: string): string[] {
   }
 }
 
+/** The named payers or receivers (`side`) that carry a document, with that document parsed. */
+function documented(db: SqliteDatabase, side: "receiver" | "payer"): Array<{ name: string; document: unknown }> {
+  let found: Array<{ name: unknown; document: unknown }>;
+  try {
+    found = db.prepare(`SELECT DISTINCT json_extract(payment_data_json, '$.${side}.name') AS name, json_extract(payment_data_json, '$.${side}.documentNumber') AS document
+      FROM transactions WHERE json_valid(payment_data_json) AND json_type(payment_data_json, '$.${side}.documentNumber') = 'object'`).all() as Array<{ name: unknown; document: unknown }>;
+  } catch (error) {
+    if (missingTable(error)) return [];
+    throw error;
+  }
+  return found.flatMap(({ name, document }) => {
+    if (typeof name !== "string" || name.trim() === "" || typeof document !== "string") return [];
+    try { return [{ name, document: JSON.parse(document) as unknown }]; } catch { return []; }
+  });
+}
+
 /** The names the output mode masks, read from the ledger. */
 export function readRedactionNames(db: SqliteDatabase): RedactionNames {
   let ownerNames: string[];
@@ -64,11 +81,13 @@ export function readRedactionNames(db: SqliteDatabase): RedactionNames {
     if (!missingTable(error)) throw error;
     ownerNames = [...rows(db, "SELECT full_name FROM identities"), ...rows(db, "SELECT social_name FROM identities"), ...rows(db, "SELECT name FROM owner_aliases")];
   }
-  const parties = (type?: "CPF" | "CNPJ") => ["receiver", "payer"].flatMap((side) => rows(db, `SELECT DISTINCT json_extract(payment_data_json, '$.${side}.name')
+  const parties = (type?: "CNPJ") => ["receiver", "payer"].flatMap((side) => rows(db, `SELECT DISTINCT json_extract(payment_data_json, '$.${side}.name')
     FROM transactions WHERE json_valid(payment_data_json)${type ? ` AND json_extract(payment_data_json, '$.${side}.documentNumber.type') = '${type}'` : ""}`));
+  // A person's by company-registry.ts's isPersonDocument, the rule company_lookup uses: a CPF of any type spelling, or 11 digits.
+  const people = () => ["receiver", "payer"].flatMap((side) => documented(db, side).filter((row) => isPersonDocument(row.document)).map((row) => row.name));
   const sorted = (values: string[]) => [...new Set(values)].sort();
   const counterpartyNames = sorted([...parties(), ...rows(db, "SELECT DISTINCT counterparty FROM transaction_enrichments"), ...rows(db, "SELECT DISTINCT counterparty FROM enrichment_rows")]);
-  return { ownerNames, counterpartyNames, personNames: sorted(parties("CPF")), organisationNames: sorted(parties("CNPJ")) };
+  return { ownerNames, counterpartyNames, personNames: sorted(people()), organisationNames: sorted(parties("CNPJ")) };
 }
 
 export function mergeRedactionNames(...sets: RedactionNames[]): RedactionNames {

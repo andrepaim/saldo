@@ -95,13 +95,18 @@ describe("output redaction mode", () => {
       db.prepare(`INSERT INTO transactions(id,account_id,transaction_date,description,amount,transaction_type,status,payment_data_json,raw_json,synced_at)
         VALUES ('t1','acct','2026-01-10','Pix',-25,'DEBIT','POSTED',?,'{}','2026-01-11')`).run(JSON.stringify({ payer: { name: "Quillon Vantorp" }, receiver: { name: "Zorbina Quuxwell", documentNumber: { type: "CPF", value: "invented" } } }));
       addOwnerAlias(db, "Q. Z. Vantorp");
+      // A person by the same rule as company_lookup: a CPF typed in any case, or an untyped document of 11 digits.
+      const other = db.prepare("INSERT INTO transactions(id,account_id,payment_data_json,raw_json,synced_at) VALUES (?,'acct',?,'{}','2026-01-11')");
+      other.run("t2", JSON.stringify({ receiver: { name: "Wilbrom Taxley", documentNumber: { type: " cpf ", value: "invented" } } }));
+      other.run("t3", JSON.stringify({ payer: { name: "Yarrow Plenderby", documentNumber: { value: "111.222.333-44" } }, receiver: { name: "Loja Inventada", documentNumber: { type: "CNPJ", value: "invented" } } }));
+      other.run("t4", JSON.stringify({ receiver: { name: "Codigo Inventado", documentNumber: { type: "OTHER", value: "1234" } } }));
       const read = readRedactionNames(db);
-      assert.deepEqual(read.counterpartyNames, ["Quillon Vantorp", "Zorbina Quuxwell"]);
+      assert.deepEqual(read.counterpartyNames, ["Codigo Inventado", "Loja Inventada", "Quillon Vantorp", "Wilbrom Taxley", "Yarrow Plenderby", "Zorbina Quuxwell"]);
       assert.ok(read.ownerNames.includes("quillon vantorp") && read.ownerNames.includes("q. z. vantorp"));
-      assert.deepEqual(read.personNames, ["Zorbina Quuxwell"]);
-      assert.deepEqual(read.organisationNames, []);
+      assert.deepEqual(read.personNames, ["Wilbrom Taxley", "Yarrow Plenderby", "Zorbina Quuxwell"]);
+      assert.deepEqual(read.organisationNames, ["Loja Inventada"]);
     } finally { db.close(); }
-    assert.deepEqual(readRedactionNamesAt(databasePath).counterpartyNames, ["Quillon Vantorp", "Zorbina Quuxwell"]);
+    assert.deepEqual(readRedactionNamesAt(databasePath).personNames, ["Wilbrom Taxley", "Yarrow Plenderby", "Zorbina Quuxwell"]);
     assert.deepEqual(readRedactionNamesAt(path.join(directory, "missing.db")), { ownerNames: [], counterpartyNames: [] });
     assert.equal(fs.existsSync(path.join(directory, "missing.db")), false);
     fs.rmSync(directory, { recursive: true, force: true });
