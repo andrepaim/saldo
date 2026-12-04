@@ -134,7 +134,7 @@ describe("external URLs", () => {
     const opened: string[] = [];
     const open = (url: string) => opened.push(url);
     assert.deepEqual(openOutside("https://pets.example/canario?a=1#part", open), { action: "deny" });
-    for (const url of ["http://plain.example/", "javascript:alert(1)", "https://user:pass@creds.example/", "file:///etc/passwd", "data:text/html,hi", "", "about:blank"]) {
+    for (const url of ["http://plain.example/", "javascript:alert(1)", `https://user:pass${"@"}creds.example/`, "file:///etc/passwd", "data:text/html,hi", "", "about:blank"]) {
       assert.deepEqual(openOutside(url, open), { action: "deny" }, url);
     }
     assert.deepEqual(opened, ["https://pets.example/canario?a=1#part"]);

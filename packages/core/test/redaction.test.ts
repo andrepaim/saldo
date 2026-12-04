@@ -98,7 +98,7 @@ describe("output redaction mode", () => {
       // A person by the same rule as company_lookup: a CPF typed in any case, or an untyped document of 11 digits.
       const other = db.prepare("INSERT INTO transactions(id,account_id,payment_data_json,raw_json,synced_at) VALUES (?,'acct',?,'{}','2026-01-11')");
       other.run("t2", JSON.stringify({ receiver: { name: "Wilbrom Taxley", documentNumber: { type: " cpf ", value: "invented" } } }));
-      other.run("t3", JSON.stringify({ payer: { name: "Yarrow Plenderby", documentNumber: { value: "111.222.333-44" } }, receiver: { name: "Loja Inventada", documentNumber: { type: "CNPJ", value: "invented" } } }));
+      other.run("t3", JSON.stringify({ payer: { name: "Yarrow Plenderby", documentNumber: { value: "123.456.789-01" } }, receiver: { name: "Loja Inventada", documentNumber: { type: "CNPJ", value: "invented" } } }));
       other.run("t4", JSON.stringify({ receiver: { name: "Codigo Inventado", documentNumber: { type: "OTHER", value: "1234" } } }));
       const read = readRedactionNames(db);
       assert.deepEqual(read.counterpartyNames, ["Codigo Inventado", "Loja Inventada", "Quillon Vantorp", "Wilbrom Taxley", "Yarrow Plenderby", "Zorbina Quuxwell"]);
