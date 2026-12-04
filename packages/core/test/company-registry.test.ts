@@ -114,16 +114,22 @@ describe("company registry client", () => {
     const base = "529982247", check = (text: string) => { const sum = [...text].reduce((total, char, index) => total + Number(char) * (text.length + 1 - index), 0); return (sum * 10) % 11 % 10; };
     const first = check(base), person = `${base}${first}${check(`${base}${first}`)}`;
     const dotted = `${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)}-${person.slice(9)}`;
-    for (const name of [`ZORBINA QUUXWELL ${person}`, `ZORBINA QUUXWELL ${dotted}`, `${person} ZORBINA QUUXWELL`]) {
+    const spaced = `${person.slice(0, 3)} ${person.slice(3, 6)} ${person.slice(6, 9)} ${person.slice(9)}`, dashed = `${person.slice(0, 3)}-${person.slice(3, 6)}-${person.slice(6, 9)}–${person.slice(9)}`;
+    for (const name of [`ZORBINA QUUXWELL ${person}`, `ZORBINA QUUXWELL ${dotted}`, `${person} ZORBINA QUUXWELL`, `ZORBINA QUUXWELL CPF-${dotted}`, `ZORBINA QUUXWELL CPF-${person}`,
+      `ZORBINA QUUXWELL ${spaced}`, `ZORBINA QUUXWELL ${dashed}`, `ZORBINA QUUXWELL (${dotted})`, `ZORBINA QUUXWELL\u00a0${spaced.replace(/ /g, "\u00a0")}`,
+      `ZORBINA QUUXWELL ${person.slice(0, 3)}. ${person.slice(3, 6)}. ${person.slice(6, 9)} - ${person.slice(9)}`, `ZORBINA QUUXWELL CPF:${dotted}.`]) {
       const network = fakeFetch(() => json(answer(NUMERIC, { razao_social: name, nome_fantasia: `LOJA ${dotted}`, municipio: `CIDADE ${person}` })));
       const result = await createCompanyRegistryClient({ fetch: network.fetch }).lookup(NUMERIC);
-      assert.equal(result.status === "found" && result.record.legalName, "ZORBINA QUUXWELL");
+      assert.match(result.status === "found" ? result.record.legalName : "", /^ZORBINA QUUXWELL\D*$/, name);
       const text = JSON.stringify(result);
-      assert.ok(!text.includes(person) && !text.includes(dotted) && !text.includes(person.slice(0, 9)), text);
+      assert.ok(!text.includes(person) && !text.includes(dotted) && !text.includes(person.slice(0, 9)) && !/\d{3}\D{1,3}\d{3}\D{1,3}\d{3}/.test(text), text);
     }
     // Longer numbers are not cut: a CNPJ or a code in a name stays whole.
-    const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `FILIAL ${OTHER} E ${punctuated(OTHER)}` }))).fetch }).lookup(NUMERIC);
-    assert.equal(kept.status === "found" && kept.record.legalName, `FILIAL ${OTHER} E ${punctuated(OTHER)}`);
+    for (const longer of [`FILIAL ${OTHER} E ${punctuated(OTHER)}`, `CODIGO ${person}0 E 0${person}`, `NUMERO ${person.slice(0, 9)}.${person.slice(9)}7 E 4${dotted}`, `CONTA 12.${person}`,
+      `CARTAO 4111 1111 1111 1111`, `VALOR R$ ${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)},${person.slice(9)}`]) {
+      const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: longer }))).fetch }).lookup(NUMERIC);
+      assert.equal(kept.status === "found" && kept.record.legalName, longer);
+    }
   });
 
   it("says not found, rate limited or unreachable from the status, and refuses any redirect", async () => {
