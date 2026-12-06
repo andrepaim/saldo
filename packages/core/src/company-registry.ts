@@ -64,6 +64,16 @@ export function normalizeCnpj(value: unknown): string | null {
   return cnpjCheckDigits(cnpj.slice(0, 12)) === cnpj.slice(12) ? cnpj : null;
 }
 
+/** Whether a payment-data `documentNumber` is a private person's (a CPF): typed CPF in any case or spacing, or, whatever
+ * its type says, a value of 11 digits once spaces, dots and dashes are dropped. The one rule for company_lookup, the web
+ * lookup's list of known people and the output redaction's person names. */
+export function isPersonDocument(document: unknown): boolean {
+  if (!document || typeof document !== "object") return false;
+  const { type, value } = document as { type?: unknown; value?: unknown };
+  const digits = (typeof value === "string" ? value : typeof value === "number" ? String(value) : "").replace(/[\s.-]/g, "");
+  return (typeof type === "string" && type.trim().toUpperCase() === "CPF") || /^\d{11}$/.test(digits);
+}
+
 // --- The record ----------------------------------------------------------------------------------------------------
 
 export interface CompanyActivity { code: string; description: string }
@@ -75,9 +85,15 @@ export interface CompanyRecord {
 
 // Control, format (bidirectional marks, zero-width characters), private-use and lone surrogate code points.
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
-// A CPF, bare or punctuated. A sole trader's company (MEI) is registered under the owner's name followed by their CPF,
-// and Saldo never returns a CPF, so any CPF-shaped number is dropped from registry text.
-const CPF_LIKE = /(?<![\d.\/-])\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?![\d.\/-]*\d)/g;
+// A CPF, bare or punctuated: 3, 3, 3 and 2 digits, each group apart by nothing or one dot, slash or dash, with a space
+// either side allowed. A sole trader's company (MEI) is registered under the owner's name followed by their CPF, and
+// Saldo never returns a CPF, so any CPF-shaped number is dropped from registry text. Digit-boundary aware: a digit right
+// before or after it, or one past a single dot, slash or dash, makes it part of a longer number (a CNPJ, a code), kept.
+const CPF_SEPARATOR = String.raw`\s?[./\p{Pd}]?\s?`;
+const CPF_SOURCE = String.raw`(?<!\d[./\p{Pd}]?)\d{3}${CPF_SEPARATOR}\d{3}${CPF_SEPARATOR}\d{3}${CPF_SEPARATOR}\d{2}(?![./\p{Pd}]?\d)`;
+const CPF_LIKE = new RegExp(CPF_SOURCE, "gu");
+/** Whether `text` holds a CPF-shaped number, by the rule registry text is cleaned with. */
+export const containsCpf = (text: string) => new RegExp(CPF_SOURCE, "u").test(text);
 /** Registry text as data: normalised, without control or format characters or CPF-shaped numbers, whitespace
  * collapsed, at most `max` code points. Empty becomes null. */
 function clean(value: unknown, max: number): string | null {
@@ -273,14 +289,16 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 });
 
 /** Looks up CNPJs that `normalizeCnpj` accepted, each once: a fresh cache entry is served as it is, anything else is
- * fetched, at most MAX_IN_FLIGHT at a time and SPACING_MS apart. When a refresh fails, an older entry for a company is
+ * fetched, at most MAX_IN_FLIGHT at a time and each start at least SPACING_MS after the one before it actually started. When a refresh fails, an older entry for a company is
  * served marked stale. The first answer that asks Saldo to slow down (HTTP 429) ends the batch: what was not started
  * gets a rate-limited error. Returns every CNPJ's outcome and the entries to save, which the caller writes (or, in
  * read-only mode, does not). Throws the signal's reason when it fires. */
 export async function lookupCompanies(input: {
   cnpjs: string[]; cached: Map<string, CompanyCacheEntry>; client: CompanyRegistryClient; now?: () => Date; signal?: AbortSignal; spacingMs?: number;
+  /** The clock the spacing is measured on (milliseconds), and the wait; tests pass virtual ones. */
+  clock?: () => number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }): Promise<{ results: Map<string, CompanyLookup>; save: CompanyCacheEntry[] }> {
-  const now = input.now ?? (() => new Date()), spacing = input.spacingMs ?? SPACING_MS;
+  const now = input.now ?? (() => new Date()), spacing = input.spacingMs ?? SPACING_MS, clock = input.clock ?? Date.now, pause = input.sleep ?? sleep;
   const results = new Map<string, CompanyLookup>(), save: CompanyCacheEntry[] = [], queue: string[] = [];
   const served = (entry: CompanyCacheEntry, stale: boolean): CompanyLookup => entry.status === "found"
     ? { status: "found", record: entry.record, source: entry.source, fetchedAt: entry.fetchedAt, stale }
@@ -289,11 +307,21 @@ export async function lookupCompanies(input: {
     const entry = input.cached.get(cnpj);
     if (entry && fresh(entry, now())) results.set(cnpj, served(entry, false)); else queue.push(cnpj);
   }
-  let limited = false, lastStart = 0;
+  let limited = false, lastStart = Number.NEGATIVE_INFINITY;
+  // One queue for every start: each waits for the one before it to have started, then until `spacing` after the time it
+  // actually did, so a wait that ends late never brings the next start closer.
+  let gate: Promise<void> = Promise.resolve();
+  const started = () => {
+    const turn = gate.then(async () => {
+      const wait = lastStart + spacing - clock();
+      if (wait > 0) await pause(wait, input.signal);
+      lastStart = clock();
+    });
+    gate = turn.catch(() => undefined);
+    return turn;
+  };
   const one = async (cnpj: string) => {
-    const wait = lastStart + spacing - Date.now();
-    lastStart = Math.max(Date.now(), lastStart + spacing);
-    if (wait > 0) await sleep(wait, input.signal);
+    await started();
     if (limited) { results.set(cnpj, { status: "error", reason: "rate_limited", message: FAILURES.rate_limited }); return; }
     try {
       const answer = await input.client.lookup(cnpj, input.signal);

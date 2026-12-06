@@ -15,6 +15,7 @@ import { engineCapabilities } from "@saldo/engine/mcp";
 import { createAssistantService } from "@saldo/assistant/service";
 import type { ChatMessage, TurnEvent } from "@saldo/assistant/types";
 import { createResponsesClient, type ResponsesProvider } from "../src/chatgpt/client.js";
+import { createChatGptSession } from "../src/chatgpt/session.js";
 import {
   carriesHostedTool, MAX_LOOKUP_NAME, messageText, type OutputItem, readResponseStream, responsesRequest, type StreamEvent, urlCitations, WEB_LOOKUP_INSTRUCTIONS,
   webLookupRequest, webSearchAction,
@@ -23,13 +24,14 @@ import { AssistantError } from "../src/errors.js";
 import { buildInstructions } from "../src/instructions.js";
 import { createToolBridge } from "../src/tools.js";
 import {
-  COMPANY_WEB_LOOKUP_TOOL, createWebSearch, MAX_SEARCHES, MAX_SOURCES, MAX_SUMMARY_CHARS, MAX_WEB_LOOKUPS_PER_TURN, NOT_AVAILABLE, type WebLookupReport, type WebSearch,
+  COMPANY_WEB_LOOKUP_TOOL, createWebSearch, MAX_ITEMS, MAX_RESPONSE_BYTES, MAX_SEARCHES, MAX_SOURCES, MAX_SUMMARY_CHARS, MAX_WEB_LOOKUPS_PER_TURN, NOT_AVAILABLE, type WebLookupReport,
+  type WebSearch,
 } from "../src/web-lookup.js";
-import { answer, callItem, chunked, completed, connectedStore, frames, itemDone, type Recorded, recordingFetch, RESPONSES, sseResponse, textDelta, TOKEN, toolRequest } from "./helpers.js";
+import { answer, callItem, chunked, completed, connectedStore, encoder, frames, itemDone, type Recorded, recordingFetch, RESPONSES, sseResponse, textDelta, TOKEN, toolRequest } from "./helpers.js";
 
 const at = new Date(2026, 10, 28, 10);
 const capabilities = [...coreCapabilities, ...engineCapabilities];
-const BAKERY = `112223330001${cnpjCheckDigits("112223330001")}`;
+const BAKERY = `112223330001${cnpjCheckDigits("112223330001")}`, SHOP = `987654320001${cnpjCheckDigits("987654320001")}`;
 function cpf(base: string) {
   const digit = (text: string) => { const sum = [...text].reduce((total, char, index) => total + Number(char) * (text.length + 1 - index), 0); const rest = (sum * 10) % 11; return rest === 10 ? 0 : rest; };
   const first = digit(base);
@@ -84,6 +86,32 @@ describe("company_web_lookup", () => {
     insert.run("t-pix-nodoc", "Pix enviado Plimth Sorrel", -9, "PIX", pix({ name: "Plimth Sorrel" }));
     insert.run("t-blank", null, -17.35, null, null);
     insert.run("t-long", `MERCADO\u0007 INVENTADO‮ ${"X".repeat(120)}`, -9, null, null);
+    // People the ledger knows by any CPF spelling company_lookup takes, and names that hold a person past the 80th
+    // character or carry a CPF (a sole trader's company is registered under the owner's name and CPF). No amounts.
+    const dotted = `${PERSON.slice(0, 3)}.${PERSON.slice(3, 6)}.${PERSON.slice(6, 9)}-${PERSON.slice(9)}`;
+    insert.run("t-pix-lower", "Pix enviado Wilbrom", null, "PIX", pix({ name: "Wilbrom Taxley", documentNumber: { type: "cpf", value: "invented" } }));
+    insert.run("t-pix-untyped", "Pix enviado Yarrow", null, "PIX", pix({ name: "Yarrow Plenderby", documentNumber: { value: dotted } }));
+    insert.run("t-card-lower", "WILBROM TAXLEY", null, null, null);
+    insert.run("t-card-untyped", "Yarrow Plenderby", null, null, null);
+    insert.run("t-card-long-owner", `${"LOJA INVENTADA ".repeat(5)}QUILLON ZEBEDEE VANTORP`, null, null, null);
+    insert.run("t-pix-sole-trader", "Pix enviado Veldrin", null, "PIX", pix({ name: `VELDRIN OSKATH ${dotted}`, documentNumber: { type: "CNPJ", value: SHOP } }));
+    // What is searched: a card purchase's merchant, else only a company's name stored beside its CNPJ; never other text.
+    const shop = { name: "LOJA DE EXEMPLO LTDA", documentNumber: { type: "CNPJ", value: SHOP } }, paid = (method: string, receiver?: unknown) => JSON.stringify({ payer: me, ...(receiver ? { receiver } : {}), paymentMethod: method });
+    insert.run("t-bank-text", "LOJA CANARIO", null, null, null);
+    insert.run("t-pix-method-memo", "Pix enviado 10/08 aluguel Plimth", null, null, paid("PIX", { documentNumber: { type: "CNPJ", value: SHOP } }));
+    insert.run("t-pix-method-person", "Pix enviado Plimth Sorrel", null, null, paid("PIX", { name: "Plimth Sorrel" }));
+    insert.run("t-transfer-same-bank", "Transferencia Plimth Sorrel", null, "TRANSFERENCIA_MESMA_INSTITUICAO", null);
+    insert.run("t-boleto", "BOLETO LOJA CANARIO", null, "BOLETO", null);
+    insert.run("t-boleto-company", "BOLETO 0001 Plimth", null, "BOLETO", paid("BOLETO", shop));
+    insert.run("t-card-pix", "LOJA CANARIO", null, null, paid("PIX"));
+    insert.run("t-card-pix-text", "PIX ENVIADO PLIMTH SORREL", null, null, null);
+    insert.run("t-card-ted", "LOJA CANARIO", null, "TED", null);
+    insert.run("t-card-boleto", "LOJA CANARIO", null, null, paid("BOLETO"));
+    insert.run("t-card-party", "LOJA CANARIO", null, null, JSON.stringify({ receiver: { name: "Plimth Sorrel" } }));
+    // Card purchases are on a credit-card account; the rest stay on the checking account.
+    db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('card', 'item-1', 'CREDIT', 'CREDIT_CARD', 'Invented Card', 0, 'BRL', '{}', '2026-08-20')").run();
+    db.prepare(`UPDATE transactions SET account_id = 'card' WHERE id IN ('t-card', 't-secret', 't-card-person', 't-card-owner', 't-blank', 't-long', 't-card-lower', 't-card-untyped', 't-card-long-owner',
+      't-card-pix', 't-card-pix-text', 't-card-ted', 't-card-boleto', 't-card-party')`).run();
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -208,17 +236,35 @@ describe("company_web_lookup", () => {
 
   it("never searches for a person: a CPF, a name paid to a CPF, the owner, or a transfer with no CNPJ; and says unknown with no name", async () => {
     let searched = 0;
-    const tools = createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
-    const run = async (transactionId: string) => JSON.parse((await tools.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+    // A bridge per call, as each allows five lookups.
+    const tools = () => createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
+    const run = async (transactionId: string) => JSON.parse((await tools().run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
     assert.deepEqual(await run("t-person"), { transactionId: "t-person", kind: "individual" });
     assert.deepEqual(await run("t-card-person"), { transactionId: "t-card-person", kind: "individual" });
     assert.deepEqual(await run("t-card-owner"), { transactionId: "t-card-owner", kind: "individual" });
     assert.deepEqual(await run("t-pix-nodoc"), { transactionId: "t-pix-nodoc", kind: "unknown" });
     assert.deepEqual(await run("t-blank"), { transactionId: "t-blank", kind: "unknown" });
+    // The known-person list takes a CPF as company_lookup does; the whole name is compared, before it is cut to 80.
+    for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner", "t-pix-sole-trader"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
     const again = createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
     assert.deepEqual(JSON.parse((await again.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-nowhere" }) })).output),
       { transactionId: "t-nowhere", kind: "unknown", error: "There is no transaction with this id." });
     assert.equal(searched, 0, "nothing was searched");
+  });
+
+  it("searches a card purchase's merchant, or a company's name stored beside its CNPJ, and never the description of anything else", async () => {
+    const names: string[] = [];
+    const run = async (transactionId: string) => JSON.parse((await createToolBridge(capabilities, read, { webLookup: async (name) => { names.push(name); return { ok: false, error: "offline" }; } })
+      .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+    assert.equal((await run("t-card")).searchedFor, "LOJA CANARIO");
+    assert.equal((await run("t-pix-company")).searchedFor, "PADARIA INVENTADA LTDA");
+    assert.equal((await run("t-boleto-company")).searchedFor, "LOJA DE EXEMPLO LTDA");
+    // A bank-account text (a debit-card purchase cannot be told apart reliably), a transfer known by any field, a boleto,
+    // and on a card account anything a field marks as a transfer or a bill, or that names a payer or receiver.
+    for (const id of ["t-bank-text", "t-pix-method-memo", "t-pix-method-person", "t-transfer-same-bank", "t-boleto", "t-card-pix", "t-card-pix-text", "t-card-ted", "t-card-boleto", "t-card-party"]) {
+      assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
+    }
+    assert.deepEqual(names, ["LOJA CANARIO", "PADARIA INVENTADA LTDA", "LOJA DE EXEMPLO LTDA"]);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {
@@ -258,34 +304,60 @@ describe("company_web_lookup", () => {
       return { search: createWebSearch({ provider, model: "model-a", connectionId: "connection-1", ...options, onReport: (report) => reports.push(report) }), reports };
     };
 
-    it("keeps at most five https sources, only from citations and search actions, never from the text", async () => {
+    it("keeps at most five https sources, only from the message's citations, never from the text or a search action's list", async () => {
       const long = `https://long.example/${"a".repeat(600)}`;
       const text = "It is a pet shop. [Click here](https://evil.example/link) ![x](https://evil.example/x.png) https://bare.example/page";
       const annotations = [citation("https://one.example/a", "One\u0007 page"), citation("http://plain.example/"), citation("javascript:alert(1)"), citation(long), citation(`https://user:pass${"@"}creds.example/`),
-        citation("https://one.example/a", "Again"), citation("https://two.example/", null), citation("https://three.example/")];
-      const { provider } = fakeProvider(await parsed(sealedEvents({ text, annotations, searches: [search("a", [{ type: "url", url: "https://four.example/" }, { type: "url", url: "https://five.example/" }, { type: "url", url: "https://six.example/" }])] })));
+        citation("https://one.example/a", "Again"), citation("https://two.example/", null), citation("https://three.example/"), citation("https://four.example/"), citation("https://five.example/"), citation("https://six.example/")];
+      const actionOnly = [{ type: "url", url: "https://action-only.example/" }, { type: "url", url: "https://four.example/" }];
+      const { provider } = fakeProvider(await parsed(sealedEvents({ text, annotations, searches: [search("a", actionOnly)] })));
       const { search: run, reports } = searchFor(provider);
       const outcome = await run("LOJA CANARIO");
       assert.ok(outcome.ok);
       assert.equal(outcome.summary, text);
       assert.deepEqual(outcome.sources, [
         { title: "One page", url: "https://one.example/a" }, { title: "two.example", url: "https://two.example/" }, { title: "Invented page", url: "https://three.example/" },
-        { title: "four.example", url: "https://four.example/" }, { title: "five.example", url: "https://five.example/" },
+        { title: "Invented page", url: "https://four.example/" }, { title: "Invented page", url: "https://five.example/" },
       ]);
       assert.equal(outcome.sources.length, MAX_SOURCES);
-      assert.ok(!JSON.stringify(outcome.sources).includes("evil.example") && !JSON.stringify(outcome.sources).includes("bare.example"));
+      for (const host of ["evil.example", "bare.example", "action-only.example"]) assert.ok(!JSON.stringify(outcome.sources).includes(host), host);
       assert.deepEqual(reports, [{ accepted: true, outputTypes: ["web_search_call", "message"], actionTypes: ["search"], searches: 1, citations: annotations.length, sources: 5, stopped: undefined }]);
+      // A URL that only a search action lists is never a source, even with no citation at all.
+      const { provider: uncited } = fakeProvider(await parsed(sealedEvents({ annotations: [], searches: [search("a", actionOnly)] })));
+      const bare = await searchFor(uncited).search("LOJA CANARIO");
+      assert.deepEqual(bare.ok && bare.sources, []);
     });
 
     it(`stops reading after ${MAX_SEARCHES} searches`, async () => {
       const { provider, state } = fakeProvider(await parsed(sealedEvents({ searches: [search("a"), search("bb"), search("ccc"), search("dddd"), search("eeeee")] })));
       const { search: run, reports } = searchFor(provider);
-      assert.deepEqual(await run("LOJA CANARIO"), { ok: false, error: `The web lookup needed more than ${MAX_SEARCHES} searches and was stopped.` });
+      assert.deepEqual(await run("LOJA CANARIO"), { ok: false, error: `The web lookup reported more than ${MAX_SEARCHES} searches, so its answer was left out.` });
       assert.equal(state.closed, true, "the stream was closed");
       assert.equal(reports[0]!.stopped, "searches");
       // A response that lists them only at the end is held to the same limit.
       const { provider: late } = fakeProvider([{ type: "completed", output: [search("a"), search("bb"), search("ccc"), search("dddd"), cited(SUMMARY)] as OutputItem[] }]);
       assert.equal((await searchFor(late).search("LOJA CANARIO")).ok, false);
+    });
+
+    it(`rejects a response over ${MAX_ITEMS} items or ${MAX_RESPONSE_BYTES} bytes, and reads no more of it`, async () => {
+      const size = { ok: false, error: "The web lookup's response was larger than Saldo reads, so it was left out." };
+      const reasoning = Array.from({ length: MAX_ITEMS + 1 }, (_, index) => ({ type: "reasoning", id: `rs_${index}`, summary: [] }));
+      const { provider, state } = fakeProvider([...reasoning.map((item) => ({ type: "item", item }) as StreamEvent), { type: "text", delta: SUMMARY }, { type: "completed", output: [cited(SUMMARY)] as OutputItem[] }]);
+      const { search: run, reports } = searchFor(provider);
+      assert.deepEqual(await run("LOJA CANARIO"), size);
+      assert.equal(state.closed, true);
+      assert.equal(reports[0]!.stopped, "size");
+      assert.deepEqual(await searchFor(fakeProvider([{ type: "completed", output: [...reasoning, cited(SUMMARY)] as OutputItem[] }]).provider).search("LOJA CANARIO"), size);
+      // Bytes, through the real client: events Saldo does not know are not kept, but they are counted.
+      const filler = Array.from({ length: 20 }, (_, index) => ({ type: "response.reasoning_summary_text.delta", item_id: `rs_${index}`, delta: "x".repeat(64 * 1024) }));
+      let pulled = 0;
+      const network = recordingFetch(() => { const body = encoder.encode(frames([...filler, ...sealedEvents()])); return new Response(new ReadableStream({ pull(controller) {
+        if (pulled >= body.length) { controller.close(); return; }
+        controller.enqueue(body.slice(pulled, pulled + 16 * 1024)); pulled += 16 * 1024;
+      } }), { status: 200, headers: { "content-type": "text/event-stream" } }); });
+      const client = createResponsesClient({ session: { accessToken: async () => "access-one" }, fetchImpl: network.fetchImpl });
+      assert.deepEqual(await createWebSearch({ provider: client, model: "model-a" })("LOJA CANARIO"), size);
+      assert.ok(pulled <= MAX_RESPONSE_BYTES + 64 * 1024, `read ${pulled} bytes`);
     });
 
     it("gives up at its deadline, on an answer over the length limit, and when the answer is stopped", async () => {
@@ -324,10 +396,35 @@ describe("company_web_lookup", () => {
       assert.deepEqual(await searchFor(fakeProvider([]).provider).search("bad\nname"), { ok: false, error: "The web lookup returned something Saldo does not use." });
     });
 
-    it("sends under the turn's connection and never forces a refresh of the sign-in", async () => {
+    it("sends under the turn's connection and never refreshes the sign-in", async () => {
       const { provider, state } = fakeProvider(await parsed(sealedEvents()));
       await searchFor(provider).search("LOJA CANARIO");
-      assert.deepEqual(state.options, [{ connectionId: "connection-1", retryUnauthorized: false }]);
+      assert.deepEqual(state.options, [{ connectionId: "connection-1", refresh: false, maxBytes: MAX_RESPONSE_BYTES }]);
+    });
+
+    it("leaves a sign-in due for refresh alone: the lookup is an error, nothing is sent or stored, and the chat's next request goes on as without it", async () => {
+      // A token inside the two-minute refresh window, and a refresh endpoint that would end the sign-in.
+      const setup = () => {
+        const secrets = connectedStore(at, { connectionId: "connection-1", expiresAt: at.valueOf() + 60_000 });
+        const network = recordingFetch((request) => request.url === TOKEN ? Response.json({ error: "invalid_grant" }, { status: 400 }) : sseResponse(sealedEvents()));
+        const session = createChatGptSession({ secrets, secretName: "chatgpt", fetchImpl: network.fetchImpl, now: () => at, openExternal: async () => undefined });
+        return { secrets, network, session, client: createResponsesClient({ session, fetchImpl: network.fetchImpl }) };
+      };
+      const looked = setup(), stored = await looked.secrets.get("chatgpt");
+      assert.deepEqual(await createWebSearch({ provider: looked.client, model: "model-a", connectionId: "connection-1" })("LOJA CANARIO"),
+        { ok: false, error: "The web lookup is not available right now. Try again in a moment." });
+      assert.deepEqual(looked.network.requests.map((request) => request.url), [], "no refresh and no search");
+      assert.equal(await looked.secrets.get("chatgpt"), stored, "the stored sign-in is untouched");
+      assert.equal((await looked.session.account()).connected, true);
+      const next = async ({ client }: ReturnType<typeof setup>) => {
+        try { for await (const _event of client.stream({ model: "model-a" }, new AbortController().signal, { connectionId: "connection-1" })) { /* drain */ } return "sent"; } catch (error) {
+          return error instanceof AssistantError ? `${error.code}: ${error.message}` : "other";
+        }
+      };
+      const fresh = setup();
+      assert.deepEqual(await next(looked), await next(fresh));
+      assert.deepEqual(looked.network.requests.map((request) => request.url), fresh.network.requests.map((request) => request.url));
+      assert.deepEqual(looked.network.requests.map((request) => request.url), [TOKEN], "the chat's own request is the one that refreshes");
     });
   });
 
@@ -337,6 +434,8 @@ describe("company_web_lookup", () => {
     assert.equal(events.at(-1)?.type, "done");
     assert.deepEqual(outputs(mains()[1]!.json), [{ transactionId: "t-card", kind: "company", searchedFor: "LOJA CANARIO", error: "ChatGPT's web lookup could not be reached. Try again later." }]);
     assert.ok(!events.some((event) => event.type === "sources"));
+    // The activity line says it failed; the model still has the structured error above.
+    assert.deepEqual(events.filter((event) => event.type === "tool"), [{ type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "started" }, { type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "failed" }]);
   });
 
   it(`allows ${MAX_WEB_LOOKUPS_PER_TURN} lookups a question, each counted in the turn's tool budget`, async () => {

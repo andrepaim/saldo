@@ -36,7 +36,7 @@ export interface AssistantServiceOptions {
   /** Given, the model is offered company_lookup, which asks the public company registry about a CNPJ read from the
    * ledger. The host gives the network (`fetch`) and, only when the ledger may be written, the cache's connection. */
   companies?: CompanyLookupOptions;
-  /** True: the model is offered company_web_lookup, which sends one merchant name read from the ledger to a sealed web
+  /** True: the model is offered company_web_lookup, which sends one merchant or company name from the ledger to a sealed web
    * search on the same ChatGPT plan (web-lookup.ts). Once the plan refuses web search, it is not offered again until
    * the service is made anew (the app restarts). */
   webLookup?: boolean;

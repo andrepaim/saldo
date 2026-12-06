@@ -44,10 +44,10 @@ export interface ToolBridgeOptions {
   drafts?: OpenDrafts;
   /** The number the page gave this turn, which each draft carries into `drafts`. */
   turn?: number;
-  /** Given, the bridge offers `company_lookup` (companies.ts), the one tool that makes network requests, so it is not
-   * a registry capability. It reads in the read context; it saves answers only through `cache`. */
+  /** Given, the bridge offers `company_lookup` (companies.ts), which makes requests to the public company registry, so
+   * it is not a registry capability. It reads in the read context; it saves answers only through `cache`. */
   companies?: CompanyLookupOptions;
-  /** Given, the bridge offers `company_web_lookup` (web-lookup.ts), which sends one merchant name from the ledger to
+  /** Given, the bridge offers `company_web_lookup` (web-lookup.ts), which sends one merchant or company name from the ledger to
    * this sealed search. Not a registry capability either. */
   webLookup?: WebSearch;
 }
@@ -108,10 +108,12 @@ function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 }
 const issues = (error: z.ZodError) => error.issues.slice(0, 10).map((issue) => `${issue.path.join(".") || "arguments"}: ${issue.message}`).join("; ");
 
-/** One offered tool: its schema, the context it runs in and what it does. `proposal` marks the drafting tool. */
+/** One offered tool: its schema, the context it runs in and what it does. `proposal` marks the drafting tool. `failed`
+ * marks a result that is the tool's own structured error (a lookup that got no answer): the model reads it as it is,
+ * and the call is reported as failed. */
 interface OfferedTool {
   title: string; description: string; input: z.ZodObject; context: () => CapabilityContext; proposal: boolean;
-  run(args: unknown, context: CapabilityContext): Promise<{ value: unknown; proposal?: string; sources?: WebSource[] }>;
+  run(args: unknown, context: CapabilityContext): Promise<{ value: unknown; proposal?: string; sources?: WebSource[]; failed?: boolean }>;
 }
 
 /** A bridge for one turn: it counts the proposals it drafted, so a host makes a new one for each question. */
@@ -124,7 +126,7 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
     run: async (args, ledger) => { const { batchId, result } = draftProposal(ledger.db(), args as never); return { value: result, proposal: batchId }; } });
   const companies = options.companies;
   if (companies && !offered.has(COMPANY_LOOKUP_TOOL)) offered.set(COMPANY_LOOKUP_TOOL, { ...companyLookupTool, context, proposal: false,
-    run: async (args, ledger) => ({ value: await lookupTransactionCompanies(ledger.db(), args as never, companies, ledger.signal) }) });
+    run: (args, ledger) => lookupTransactionCompanies(ledger.db(), args as never, companies, ledger.signal) });
   const webLookup = options.webLookup;
   if (webLookup && !offered.has(COMPANY_WEB_LOOKUP_TOOL)) offered.set(COMPANY_WEB_LOOKUP_TOOL, { ...webLookupTool, context, proposal: false,
     run: (args, ledger) => lookupCompanyOnWeb(ledger.db(), args as never, webLookup, ledger.signal) });
@@ -174,9 +176,9 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
       try {
         // A draft is written before its call returns, so its ID is always waited for: the app must hear of every draft.
         const work = tool.run(parsed.data, ledger);
-        const { value, proposal, sources } = tool.proposal ? await work : await untilAborted(work, signal);
+        const { value, proposal, sources, failed } = tool.proposal ? await work : await untilAborted(work, signal);
         if (proposal) { drafts.push(proposal); open?.add(proposal, options.turn); }
-        const result = finish(value, true, proposal);
+        const result = finish(value, !failed, proposal);
         // Checked again here, so whatever a tool returns, the page is only ever given https sources of bounded size.
         const shown = name === COMPANY_WEB_LOOKUP_TOOL && result.ok && Array.isArray(sources)
           ? sources.flatMap((source) => { const kept = typeof source?.url === "string" ? webSource(source.url, typeof source.title === "string" ? source.title : null) : null; return kept ? [kept] : []; }) : [];

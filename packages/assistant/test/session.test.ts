@@ -15,7 +15,7 @@ import { ACCOUNT_CHANGED } from "../src/errors.js";
 import { createToolBridge } from "../src/tools.js";
 import { runTurn } from "../src/turn.js";
 import type { TurnEvent } from "../src/types.js";
-import { answer, callItem, connectedAccount, connectedStore, inventedLedger, type Recorded, recordingFetch, RESPONSES, sseResponse, TOKEN, toolRequest } from "./helpers.js";
+import { answer, callItem, connectedAccount, connectedStore, encoder, inventedLedger, type Recorded, recordingFetch, RESPONSES, sseResponse, TOKEN, toolRequest } from "./helpers.js";
 
 const at = new Date("2026-11-28T12:00:00.000Z");
 const PLAN = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
@@ -491,6 +491,23 @@ describe("ChatGPT session: a conversation bound to its account", () => {
     for await (const _event of provider.stream({ model: "model-a" }, new AbortController().signal, { connectionId: "connection-a" })) { /* drain */ }
     assert.deepEqual(asked, [{ connectionId: "connection-a" }, { rejected: "token-one", connectionId: "connection-a" }]);
     assert.deepEqual(network.requests.map((request) => request.headers.get("authorization")), ["Bearer token-one", "Bearer token-two"]);
+  });
+});
+
+describe("ChatGPT request failures", () => {
+  it("reads at most 64 KiB of a failed request's body for its error code, and no more of it", async () => {
+    for (const [first, kind] of [[JSON.stringify({ error: { code: "subscription_sharing_usage_limit_exceeded" } }), "quota"], ["x", "rejected"]] as const) {
+      let pulled = 0;
+      const chunk = encoder.encode(" ".repeat(16 * 1024));
+      const network = recordingFetch(() => new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode(first)); }, pull(controller) {
+        // An error body that never ends.
+        pulled += chunk.length; controller.enqueue(chunk);
+      } }), { status: 400 }));
+      const provider = createResponsesClient({ session: { accessToken: async () => "token-one" }, fetchImpl: network.fetchImpl });
+      await assert.rejects((async () => { for await (const _event of provider.stream({ model: "model-a" }, new AbortController().signal)) { /* none */ } })(),
+        (error: unknown) => error instanceof AssistantError && error.code === kind && error.detail.status === 400);
+      assert.ok(pulled <= 128 * 1024, `read ${pulled} bytes`);
+    }
   });
 });
 

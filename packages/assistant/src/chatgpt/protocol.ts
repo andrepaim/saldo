@@ -322,18 +322,26 @@ function frameEvent(frame: string): StreamEvent | null {
 const TERMINAL = new Set(["completed", "failed", "incomplete"]);
 
 /** Parse a Responses event stream into the events a turn needs, up to and including the first terminal event.
- * Chunk boundaries can fall anywhere, inside a frame, a line ending or a UTF-8 sequence. */
-export async function* readResponseStream(body: ReadableStream<Uint8Array> | null): AsyncGenerator<StreamEvent> {
+ * Chunk boundaries can fall anywhere, inside a frame, a line ending or a UTF-8 sequence. A frame longer than MAX_FRAME
+ * is refused before it is parsed, whether or not the chunk that brought it also ended it; with `maxBytes`, so is the
+ * rest of a response once its bytes exceed that budget, before the chunk that crossed it is buffered. */
+export async function* readResponseStream(body: ReadableStream<Uint8Array> | null, limits: { maxBytes?: number } = {}): AsyncGenerator<StreamEvent> {
   if (!body) { yield { type: "interrupted" }; return; }
-  const reader = body.getReader(), decoder = new TextDecoder();
-  let buffer = "";
+  const reader = body.getReader(), decoder = new TextDecoder(), maxBytes = limits.maxBytes ?? Number.POSITIVE_INFINITY;
+  // `scanned`: how much of the buffer was searched for a frame end, so each chunk is searched once (less two characters,
+  // which a line ending split across chunks can still turn into one).
+  let buffer = "", bytes = 0, scanned = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      // A lone \r at the end may be the first half of \r\n: keep it until the next chunk.
-      buffer = (buffer + decoder.decode(value, { stream: !done })).replace(done ? /\r\n?/g : /\r\n|\r(?!$)/g, "\n");
+      if (value && (bytes += value.byteLength) > maxBytes) { yield { type: "failed", code: "stream_too_large" }; return; }
+      // A lone \r at the end may be the first half of \r\n: kept until the next chunk, which is normalised with it.
+      let text = decoder.decode(value, { stream: !done });
+      if (buffer.endsWith("\r")) { buffer = buffer.slice(0, -1); text = `\r${text}`; }
+      buffer += text.replace(done ? /\r\n?/g : /\r\n|\r(?!$)/g, "\n");
       if (done) buffer += "\n\n";
-      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+      for (let end = buffer.indexOf("\n\n", Math.max(0, scanned - 2)); end >= 0; end = buffer.indexOf("\n\n")) {
+        if (end > MAX_FRAME) { yield { type: "failed", code: "stream_frame_too_large" }; return; }
         const event = frameEvent(buffer.slice(0, end));
         buffer = buffer.slice(end + 2);
         if (!event) continue;
@@ -341,6 +349,7 @@ export async function* readResponseStream(body: ReadableStream<Uint8Array> | nul
         if (TERMINAL.has(event.type)) return;
       }
       if (buffer.length > MAX_FRAME) { yield { type: "failed", code: "stream_frame_too_large" }; return; }
+      scanned = buffer.length;
       if (done) break;
     }
     yield { type: "interrupted" };

@@ -68,3 +68,12 @@ export function externalUrl(url: string): string | null {
   if (!target || target.protocol !== "https:" || target.username || target.password || !target.hostname) return null;
   return target.toString();
 }
+
+/** The window's answer to a request for a new window (a `target="_blank"` link, such as a chat source) or a link the
+ * user followed off the dashboard: an https URL without credentials goes to `openExternal`, anything else nowhere, and
+ * no window ever opens. */
+export function openOutside(url: string, openExternal: (url: string) => void): { action: "deny" } {
+  const target = externalUrl(url);
+  if (target) openExternal(target);
+  return { action: "deny" };
+}

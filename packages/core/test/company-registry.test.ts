@@ -114,16 +114,22 @@ describe("company registry client", () => {
     const base = "529982247", check = (text: string) => { const sum = [...text].reduce((total, char, index) => total + Number(char) * (text.length + 1 - index), 0); return (sum * 10) % 11 % 10; };
     const first = check(base), person = `${base}${first}${check(`${base}${first}`)}`;
     const dotted = `${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)}-${person.slice(9)}`;
-    for (const name of [`ZORBINA QUUXWELL ${person}`, `ZORBINA QUUXWELL ${dotted}`, `${person} ZORBINA QUUXWELL`]) {
+    const spaced = `${person.slice(0, 3)} ${person.slice(3, 6)} ${person.slice(6, 9)} ${person.slice(9)}`, dashed = `${person.slice(0, 3)}-${person.slice(3, 6)}-${person.slice(6, 9)}–${person.slice(9)}`;
+    for (const name of [`ZORBINA QUUXWELL ${person}`, `ZORBINA QUUXWELL ${dotted}`, `${person} ZORBINA QUUXWELL`, `ZORBINA QUUXWELL CPF-${dotted}`, `ZORBINA QUUXWELL CPF-${person}`,
+      `ZORBINA QUUXWELL ${spaced}`, `ZORBINA QUUXWELL ${dashed}`, `ZORBINA QUUXWELL (${dotted})`, `ZORBINA QUUXWELL\u00a0${spaced.replace(/ /g, "\u00a0")}`,
+      `ZORBINA QUUXWELL ${person.slice(0, 3)}. ${person.slice(3, 6)}. ${person.slice(6, 9)} - ${person.slice(9)}`, `ZORBINA QUUXWELL CPF:${dotted}.`]) {
       const network = fakeFetch(() => json(answer(NUMERIC, { razao_social: name, nome_fantasia: `LOJA ${dotted}`, municipio: `CIDADE ${person}` })));
       const result = await createCompanyRegistryClient({ fetch: network.fetch }).lookup(NUMERIC);
-      assert.equal(result.status === "found" && result.record.legalName, "ZORBINA QUUXWELL");
+      assert.match(result.status === "found" ? result.record.legalName : "", /^ZORBINA QUUXWELL\D*$/, name);
       const text = JSON.stringify(result);
-      assert.ok(!text.includes(person) && !text.includes(dotted) && !text.includes(person.slice(0, 9)), text);
+      assert.ok(!text.includes(person) && !text.includes(dotted) && !text.includes(person.slice(0, 9)) && !/\d{3}\D{1,3}\d{3}\D{1,3}\d{3}/.test(text), text);
     }
     // Longer numbers are not cut: a CNPJ or a code in a name stays whole.
-    const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `FILIAL ${OTHER} E ${punctuated(OTHER)}` }))).fetch }).lookup(NUMERIC);
-    assert.equal(kept.status === "found" && kept.record.legalName, `FILIAL ${OTHER} E ${punctuated(OTHER)}`);
+    for (const longer of [`FILIAL ${OTHER} E ${punctuated(OTHER)}`, `CODIGO ${person}0 E 0${person}`, `NUMERO ${person.slice(0, 9)}.${person.slice(9)}7 E 4${dotted}`, `CONTA 12.${person}`,
+      `CARTAO 4111 1111 1111 1111`, `VALOR R$ ${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)},${person.slice(9)}`]) {
+      const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: longer }))).fetch }).lookup(NUMERIC);
+      assert.equal(kept.status === "found" && kept.record.legalName, longer);
+    }
   });
 
   it("says not found, rate limited or unreachable from the status, and refuses any redirect", async () => {
@@ -285,14 +291,24 @@ describe("company registry cache", () => {
     assert.equal(save.length, many.length - limited.length);
   });
 
-  it("spaces requests apart", async () => {
+  it("starts each request at least the spacing after the one before it actually started, however late a wait ends", async () => {
+    // Virtual time: a sleep ends when the test moves the clock to it, the first one 39 ms late, as on a busy machine.
+    let now = 1_000, sleeps = 0;
+    const timers: Array<{ at: number; resolve: () => void }> = [];
+    const sleep = (ms: number) => new Promise<void>((resolve) => { timers.push({ at: now + ms + (sleeps++ === 0 ? 39 : 0), resolve }); });
     const starts: number[] = [];
-    const { client: registry } = client((url) => { starts.push(Date.now()); return json(answer(url.slice(-14))); });
-    await lookupCompanies({ cnpjs: [NUMERIC, OTHER, ALPHA], cached: new Map(), client: registry, now: () => at, spacingMs: 40 });
-    assert.equal(starts.length, 3);
-    // Starts are scheduled 40 ms apart, so the third is due 80 ms after the first. A busy machine can start the first one
-    // late, which shortens a gap; all three at once would be a span of a few milliseconds.
-    assert.deepEqual(starts, [...starts].sort((a, b) => a - b));
-    assert.ok(starts[2]! - starts[0]! >= 40, `${starts[2]! - starts[0]!} ms`);
+    const { client: registry } = client((url) => { starts.push(now); return json(answer(url.slice(-14))); });
+    const many = [NUMERIC, OTHER, ALPHA, cnpj("555555550010"), cnpj("555555550011")];
+    let finished = false;
+    const done = lookupCompanies({ cnpjs: many, cached: new Map(), client: registry, now: () => at, spacingMs: 40, clock: () => now, sleep }).finally(() => { finished = true; });
+    for (let step = 0; !finished && step < 1_000; step++) {
+      await new Promise((resolve) => setImmediate(resolve));
+      timers.sort((a, b) => a.at - b.at);
+      const next = timers.shift();
+      if (next) { now = Math.max(now, next.at); next.resolve(); }
+    }
+    assert.equal((await done).results.size, many.length);
+    assert.equal(starts.length, many.length);
+    for (let index = 1; index < starts.length; index++) assert.ok(starts[index]! - starts[index - 1]! >= 40, `starts ${starts.join(", ")}`);
   });
 });
