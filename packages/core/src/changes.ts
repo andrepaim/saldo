@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import type { SqliteDatabase } from "./database.js";
 import { categoryInUse, createCategory, findCategory, normalizeCategoryName } from "./categories.js";
 import { SaldoError, validationError } from "./errors.js";
 import { fingerprint, LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
 import { getLocalRule, localRuleKey, localRuleMatches, overlappingLocalRule, type LocalRule, type LocalRuleKey } from "./local-rules.js";
+import { viewsPath } from "./migrations.js";
 
 export const CLASSIFICATIONS = ["expense", "income", "internal_transfer", "investment", "debt_payment", "other"] as const;
 export type Classification = typeof CLASSIFICATIONS[number];
@@ -296,31 +298,45 @@ function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], categoryMap:
 type MatchRow = { id: string; date: string; description: string; amount: number; currency: string; category: string; classification: Classification;
   excludedFromSpending: number; overrideCategory: string | null; overrideClassification: Classification | null };
 
-/** The classification view's own query, as the ledger defines it, reading `preview_rules` for `local_rules` and
- * `preview_overrides` for `transaction_overrides`: the stored rules and overrides with a draft's laid over them, as
- * Apply would write them (its rules after every stored one, which is the order the view takes rules in). So a preview
+let shippedView: { statement: string; body: string } | undefined;
+/** The classification view's statement as views.sql ships it, without its ";" (what SQLite stores for the view that
+ * file creates), and its query alone. It ends at the first line after its declaration that ends in ";", as a guarded
+ * migration statement does. */
+function shippedViewStatement() {
+  if (shippedView === undefined) {
+    const text = fs.readFileSync(viewsPath, "utf8"), declaration = /CREATE VIEW classified_transactions AS\s/.exec(text);
+    const end = declaration ? text.slice(declaration.index).search(/;[ \t]*(\r?\n|$)/) : -1;
+    if (!declaration || end < 0) throw new Error(`${viewsPath} does not define classified_transactions.`);
+    const statement = text.slice(declaration.index, declaration.index + end);
+    shippedView = { statement, body: statement.slice(declaration[0].length) };
+  }
+  return shippedView;
+}
+
+/** The classification view's own query, as views.sql ships it, run with `local_rules` and `transaction_overrides`
+ * bound by name to the stored rows with a draft's laid over them, as Apply would write them (its rules after every
+ * stored one, which is the order the view takes rules in). The bindings are common table expressions, which SQLite
+ * resolves before any table of that name, however it is spelled; they read the tables themselves as `main.`. The view
+ * text is not edited, and the ledger's own view must be exactly the shipped one, or nothing is previewed: so a preview
  * is the view's own answer for the draft applied, whatever the view's precedence is, and it writes nothing, so it
  * works on a read-only connection too. Parameters: @rules and @overrides, JSON arrays of BatchRule and of
  * `{ transactionId, ...OverrideSnapshot }`; @ids, the transactions to show. */
 function overlaidView(db: SqliteDatabase) {
-  const definition = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='classified_transactions'").get() as { sql: string } | undefined;
-  const declaration = /^CREATE\s+VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:classified_transactions|"classified_transactions")\s+AS\s+/i;
-  const overlays: Record<string, string> = { local_rules: "preview_rules", transaction_overrides: "preview_overrides" };
-  const replaced = new Set<string>();
-  const body = definition && declaration.test(definition.sql)
-    ? definition.sql.replace(declaration, "").replace(/\b(local_rules|transaction_overrides)\b/g, (name) => { replaced.add(name); return overlays[name]; }) : "";
-  if (replaced.size !== 2) throw validationError("This ledger's classification view cannot preview a draft's rules. Nothing was changed.");
-  return `WITH preview_rules (id, description_key, account_type, transaction_type, rail, classification, category) AS (
-      SELECT id, description_key, account_type, transaction_type, rail, classification, category FROM local_rules
-      UNION ALL SELECT (SELECT COALESCE(MAX(id), 0) FROM local_rules) + 1 + key, json_extract(value, '$.descriptionKey'), json_extract(value, '$.accountType'),
+  const stored = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='classified_transactions'").pluck().get(), shipped = shippedViewStatement();
+  if (stored !== shipped.statement) {
+    throw validationError("This ledger's classification view is not the one this version of Saldo ships, so a proposal's rules cannot be shown or applied. Nothing was changed. Discard the proposal.");
+  }
+  return `WITH local_rules (id, description_key, account_type, transaction_type, rail, classification, category) AS (
+      SELECT id, description_key, account_type, transaction_type, rail, classification, category FROM main.local_rules
+      UNION ALL SELECT (SELECT COALESCE(MAX(id), 0) FROM main.local_rules) + 1 + key, json_extract(value, '$.descriptionKey'), json_extract(value, '$.accountType'),
         json_extract(value, '$.direction'), json_extract(value, '$.rail'), json_extract(value, '$.classification'), json_extract(value, '$.category') FROM json_each(@rules)
-    ), preview_overrides (transaction_id, classification, category_name, exclude_from_spending, note, updated_at) AS (
-      SELECT transaction_id, classification, category_name, exclude_from_spending, note, updated_at FROM transaction_overrides
+    ), transaction_overrides (transaction_id, classification, category_name, exclude_from_spending, note, updated_at) AS (
+      SELECT transaction_id, classification, category_name, exclude_from_spending, note, updated_at FROM main.transaction_overrides
         WHERE transaction_id NOT IN (SELECT json_extract(value, '$.transactionId') FROM json_each(@overrides))
       UNION ALL SELECT json_extract(value, '$.transactionId'), json_extract(value, '$.classification'), json_extract(value, '$.category'),
         json_extract(value, '$.excludeFromSpending'), json_extract(value, '$.note'), '' FROM json_each(@overrides) WHERE json_extract(value, '$.exists')
     )
-    SELECT id, effective_category AS category, classification, excluded_from_spending AS excludedFromSpending FROM (${body}
+    SELECT id, effective_category AS category, classification, excluded_from_spending AS excludedFromSpending FROM (${shipped.body}
     ) WHERE id IN (SELECT value FROM json_each(@ids))`;
 }
 
@@ -340,11 +356,14 @@ function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, 
   const view = db.prepare(overlaidView(db)), overrides = JSON.stringify(items.map((item) => ({ transactionId: item.transactionId, ...item.after })));
   const shown = (added: BatchRule[], ids: string[]) => new Map((view.all({ rules: JSON.stringify(added), overrides, ids: JSON.stringify(ids) }) as Array<{ id: string; category: string; classification: Classification; excludedFromSpending: number }>)
     .map(({ id, category, classification, excludedFromSpending }): [string, Shown] => [id, { category, classification, excludedFromSpending: Boolean(excludedFromSpending) }]));
-  const withItems = shown([], all), applied = shown(rules, all);
+  const withItems = shown([], all), applied = shown(rules, all), shared = new Map<string, number>();
+  for (const id of matched.flat()) shared.set(id, (shared.get(id) ?? 0) + 1);
   const changed = new Map(items.map((item) => [item.transactionId, item]));
   const previews = rules.map((rule, index) => {
     // This rule alone over the draft's own changes, so what another of the draft's rules changes is not counted as its.
-    const alone = rules.length === 1 ? applied : shown([rule], matched[index]);
+    // A draft rule reaches only the transactions it matches, so where no other draft rule matches any of this one's,
+    // that is the whole draft's answer, already read.
+    const alone = matched[index].every((id) => shared.get(id) === 1) ? applied : shown([rule], matched[index]);
     const matches = matched[index].flatMap((id): RuleMatch[] => {
       const row = rows.get(id), base = withItems.get(id), mine = alone.get(id), after = applied.get(id);
       if (!row || !base || !mine || !after) return [];
@@ -729,7 +748,8 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
 }
 
 export function discardChangeBatch(db: SqliteDatabase, id: string) {
-  requireBatch(db, id);
+  // Found without reading its preview, so a draft whose rules cannot be previewed can still be discarded.
+  if (!db.prepare("SELECT 1 FROM change_batches WHERE id = ?").get(id)) throw new SaldoError("NOT_FOUND", `Change batch not found: ${id}`);
   // In one statement, so a batch applied meanwhile on another connection is never marked discarded.
   if (db.prepare("UPDATE change_batches SET status='discarded', discarded_at=? WHERE id=? AND status='draft'").run(new Date().toISOString(), id).changes !== 1) {
     throw new SaldoError("CONFLICT", `Only draft batches can be discarded; this batch is ${requireBatch(db, id).status}.`);

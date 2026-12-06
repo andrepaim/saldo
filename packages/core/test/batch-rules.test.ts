@@ -178,8 +178,11 @@ describe("rules in a change batch", () => {
   it("refuses two rules in one batch that set the same thing for the same transactions", () => {
     assert.throws(() => createChangeBatch(db, { title: "Twice", source: "advisor", changes: [],
       rules: [{ description: CLEANER, category: "Health" }, { description: CLEANER.toLowerCase(), category: "Food", direction: "debit" }] }), /Two rules in this batch/);
-    assert.equal(createChangeBatch(db, { title: "Split", source: "advisor", changes: [],
-      rules: [{ description: CLEANER, category: "Health" }, { description: CLEANER, classification: "other" }] }).rules.length, 2);
+    const split = createChangeBatch(db, { title: "Split", source: "advisor", changes: [],
+      rules: [{ description: CLEANER, category: "Health" }, { description: CLEANER, classification: "other" }, { description: "Taxi", category: "Health" }] });
+    // Each is credited only with what it moves itself, though both reach the same transactions.
+    assert.deepEqual(split.rules.map((rule) => rule.preview!.sample.map((match) => match.fields)[0]),
+      [{ category: "change" }, { classification: "change", excludedFromSpending: "change" }, { category: "change" }]);
   });
 
   it("validates each rule as saldo rule add does, and only a declared or stored category", () => {
@@ -322,6 +325,23 @@ describe("rules in a change batch", () => {
     db.prepare("UPDATE categories SET created_at = ? WHERE name = 'Invented Desk'").run(created.createdAt);
     assert.equal(undoChangeBatch(db, draft.id).rules[0].undo, "deleted");
     assert.equal(findCategory(db, "Invented Desk")?.name, "Invented Desk");
+  });
+
+  it("refuses to preview, and so to apply, a draft's rules over a classification view other than the one Saldo ships", () => {
+    const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
+    // The same meaning to SQLite, another spelling: a text substitution of table names would miss it.
+    const view = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='classified_transactions'").pluck().get() as string;
+    const edited = view.replace("SELECT r.category FROM local_rules r", "SELECT r.category FROM LOCAL_RULES r");
+    assert.notEqual(edited, view);
+    db.exec(`DROP VIEW classified_transactions; ${edited}`);
+    const refused = (error: unknown) => error instanceof SaldoError && /not the one this version of Saldo ships, so a proposal's rules cannot be shown or applied\. Nothing was changed/.test(error.message);
+    assert.throws(() => getChangeBatch(db, draft.id), refused);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), refused);
+    assert.throws(() => createChangeBatch(db, { title: "Again", source: "advisor", changes: [], rules: [{ description: "Taxi", category: "Health" }] }), refused);
+    assert.deepEqual([listLocalRules(db), listChangeBatches(db).length, shown(db, "c1").category], [[], 1, "Food"]);
+    // It can still be discarded, and a batch without rules still drafts.
+    assert.equal(discardChangeBatch(db, draft.id).status, "discarded");
+    assert.equal(createChangeBatch(db, { title: "One", source: "cli", changes: [{ transactionId: "taxi", category: "Health" }] }).status, "draft");
   });
 
   it("refuses at Apply a rule whose stored category was deleted meanwhile", () => {
