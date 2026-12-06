@@ -158,6 +158,33 @@ describe("Responses event stream", () => {
     assert.deepEqual(await budget(10, Number.POSITIVE_INFINITY), [{ type: "failed", code: "stream_too_large" }], "nothing of a chunk over the budget is parsed");
   });
 
+  it("measures a frame in bytes without its blank line, the same however the stream is cut, and parses a frame of exactly 4 MiB", async () => {
+    const MAX = 4 * 1024 * 1024;
+    // A text frame of `bytes` bytes, its blank line left out: ASCII only, or with two-byte characters.
+    const frame = (bytes: number, wide: boolean) => {
+      const head = (fill: string) => `data: ${JSON.stringify(textDelta(`${wide ? "é".repeat(1000) : ""}${fill}`))}`;
+      return head("x".repeat(bytes - encoder.encode(head("")).length));
+    };
+    // Cut points: none, before the blank line, inside it, inside a CRLF one, and pseudo-random ones.
+    let seed = 7;
+    const random = () => { seed = (seed * 48271) % 2147483647; return seed; };
+    const deliveries = (head: string, tail: string) => {
+      const whole = `${head}${tail}`, crlf = `${head}${tail.replace(/\n/g, "\r\n")}`;
+      const cuts = Array.from({ length: 12 }, () => random() % whole.length).sort((a, b) => a - b);
+      return [[whole], [head, tail], [`${head}\n`, tail.slice(1)], [`${head}\r`, crlf.slice(head.length + 1)], cuts.map((cut, index) => whole.slice(index ? cuts[index - 1] : 0, cut)).concat(whole.slice(cuts.at(-1)))];
+    };
+    const stream = (parts: string[]) => new ReadableStream<Uint8Array>({ start(controller) { for (const part of parts) controller.enqueue(encoder.encode(part)); controller.close(); } });
+    for (const wide of [false, true]) {
+      const tail = `\n\n${frames([completed()])}`;
+      for (const [index, parts] of deliveries(frame(MAX, wide), tail).entries()) {
+        assert.deepEqual((await collect(stream(parts))).map((event) => event.type), ["text", "completed"], `${MAX} bytes, wide ${wide}, delivery ${index}`);
+      }
+      for (const [index, parts] of deliveries(frame(MAX + 1, wide), tail).entries()) {
+        assert.deepEqual(await collect(stream(parts)), [{ type: "failed", code: "stream_frame_too_large" }], `${MAX + 1} bytes, wide ${wide}, delivery ${index}`);
+      }
+    }
+  });
+
   it("takes a last frame that has no blank line after it", async () => {
     const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(completed())}`)); controller.close(); } });
     assert.deepEqual(await collect(stream), [{ type: "completed", output: [] }]);

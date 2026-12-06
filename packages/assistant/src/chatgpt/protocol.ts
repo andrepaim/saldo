@@ -322,33 +322,44 @@ function frameEvent(frame: string): StreamEvent | null {
 const TERMINAL = new Set(["completed", "failed", "incomplete"]);
 
 /** Parse a Responses event stream into the events a turn needs, up to and including the first terminal event.
- * Chunk boundaries can fall anywhere, inside a frame, a line ending or a UTF-8 sequence. A frame longer than MAX_FRAME
- * is refused before it is parsed, whether or not the chunk that brought it also ended it; with `maxBytes`, so is the
- * rest of a response once its bytes exceed that budget, before the chunk that crossed it is buffered. */
+ * Chunk boundaries can fall anywhere, inside a frame, a line ending or a UTF-8 sequence. A frame is measured in UTF-8
+ * bytes of its text (line endings as \n, its blank line left out), so the same frame passes or fails however the
+ * stream is cut: one over MAX_FRAME is refused before it is parsed, as soon as that much of it has arrived; with
+ * `maxBytes`, so is the rest of a response once its bytes exceed that budget, before the chunk that crossed it is
+ * buffered. */
 export async function* readResponseStream(body: ReadableStream<Uint8Array> | null, limits: { maxBytes?: number } = {}): AsyncGenerator<StreamEvent> {
   if (!body) { yield { type: "interrupted" }; return; }
   const reader = body.getReader(), decoder = new TextDecoder(), maxBytes = limits.maxBytes ?? Number.POSITIVE_INFINITY;
   // `scanned`: how much of the buffer was searched for a frame end, so each chunk is searched once (less two characters,
-  // which a line ending split across chunks can still turn into one).
-  let buffer = "", bytes = 0, scanned = 0;
+  // which a line ending split across chunks can still turn into one). `pending`: the buffer's size in UTF-8 bytes,
+  // kept as text is added and frames are taken, so no chunk measures the whole buffer again.
+  let buffer = "", bytes = 0, scanned = 0, pending = 0;
+  const size = (text: string) => Buffer.byteLength(text, "utf8");
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (value && (bytes += value.byteLength) > maxBytes) { yield { type: "failed", code: "stream_too_large" }; return; }
       // A lone \r at the end may be the first half of \r\n: kept until the next chunk, which is normalised with it.
       let text = decoder.decode(value, { stream: !done });
-      if (buffer.endsWith("\r")) { buffer = buffer.slice(0, -1); text = `\r${text}`; }
-      buffer += text.replace(done ? /\r\n?/g : /\r\n|\r(?!$)/g, "\n");
-      if (done) buffer += "\n\n";
+      if (buffer.endsWith("\r")) { buffer = buffer.slice(0, -1); pending--; text = `\r${text}`; }
+      text = text.replace(done ? /\r\n?/g : /\r\n|\r(?!$)/g, "\n");
+      if (done) text += "\n\n";
+      buffer += text; pending += size(text);
       for (let end = buffer.indexOf("\n\n", Math.max(0, scanned - 2)); end >= 0; end = buffer.indexOf("\n\n")) {
-        if (end > MAX_FRAME) { yield { type: "failed", code: "stream_frame_too_large" }; return; }
-        const event = frameEvent(buffer.slice(0, end));
-        buffer = buffer.slice(end + 2);
+        const frame = buffer.slice(0, end), frameBytes = size(frame);
+        if (frameBytes > MAX_FRAME) { yield { type: "failed", code: "stream_frame_too_large" }; return; }
+        buffer = buffer.slice(end + 2); pending -= frameBytes + 2;
+        const event = frameEvent(frame);
         if (!event) continue;
         yield event;
         if (TERMINAL.has(event.type)) return;
       }
-      if (buffer.length > MAX_FRAME) { yield { type: "failed", code: "stream_frame_too_large" }; return; }
+      // What is left starts the next frame. A line ending at its end (at most two characters, since a blank line ends a
+      // frame) may be the start of that frame's blank line, which a frame's size leaves out, so it is not counted yet;
+      // the rest already belongs to the frame.
+      let open = pending;
+      for (let index = buffer.length - 1; index >= Math.max(0, buffer.length - 2) && (buffer[index] === "\n" || buffer[index] === "\r"); index--) open--;
+      if (open > MAX_FRAME) { yield { type: "failed", code: "stream_frame_too_large" }; return; }
       scanned = buffer.length;
       if (done) break;
     }

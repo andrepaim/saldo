@@ -511,6 +511,21 @@ describe("ChatGPT request failures", () => {
   });
 });
 
+describe("ChatGPT request failures, bounded", () => {
+  it("stops reading an error body as soon as 64 KiB are in, however the body is delivered", async () => {
+    for (const size of [64 * 1024, 48 * 1024, 64 * 1024 + 1, 1024 * 1024]) {
+      let reads = 0;
+      const body = encoder.encode(JSON.stringify({ error: { code: "subscription_sharing_usage_limit_exceeded" } }).padEnd(size, " "));
+      // Each read hands over one more `size` bytes, only when asked.
+      const network = recordingFetch(() => new Response(new ReadableStream({ pull(controller) { reads++; controller.enqueue(body); } }, { highWaterMark: 0 }), { status: 400 }));
+      const provider = createResponsesClient({ session: { accessToken: async () => "token-one" }, fetchImpl: network.fetchImpl });
+      await assert.rejects((async () => { for await (const _event of provider.stream({ model: "model-a" }, new AbortController().signal)) { /* none */ } })(),
+        (error: unknown) => error instanceof AssistantError && error.detail.status === 400);
+      assert.equal(reads, Math.ceil(64 * 1024 / size), `${size}-byte reads`);
+    }
+  });
+});
+
 describe("ChatGPT requests and redirects", () => {
   const servers: Server[] = [];
   after(() => { for (const server of servers) { server.close(); server.closeAllConnections(); } });

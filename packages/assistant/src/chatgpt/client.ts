@@ -15,15 +15,21 @@ const REQUEST_TIMEOUT = 5 * 60_000;
 /** Bytes of a failed request's body read for its error code; an error body is a short JSON object. */
 const MAX_ERROR_BODY = 64 * 1024;
 
-/** At most MAX_ERROR_BODY bytes of a body, as text; the rest is never read. */
+/** At most MAX_ERROR_BODY bytes of a body, as text: no read is asked for once that many are in, and of the chunk that
+ * crosses the budget only the bytes within it are kept. */
 async function errorBody(response: Response): Promise<string> {
   if (!response.body) return "";
   const reader = response.body.getReader(), chunks: Uint8Array[] = [];
   let size = 0;
   try {
-    for (let step = await reader.read(); !step.done && size < MAX_ERROR_BODY; step = await reader.read()) { chunks.push(step.value); size += step.value.byteLength; }
+    while (size < MAX_ERROR_BODY) {
+      const step = await reader.read();
+      if (step.done) break;
+      const kept = step.value.subarray(0, MAX_ERROR_BODY - size);
+      chunks.push(kept); size += kept.byteLength;
+    }
   } catch { /* what was read is all there is */ } finally { await reader.cancel().catch(() => undefined); }
-  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_ERROR_BODY));
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 /** The plan channel: the account's bearer token, one forced refresh and retry on a 401, and each failure mapped to
