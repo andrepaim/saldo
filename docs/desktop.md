@@ -815,7 +815,7 @@ refuse the rule (`conflict`). The batch's `revision` fingerprints every rule's
 preview; the card sends it back with Apply, which core checks in the same
 write transaction and refuses with `CONFLICT` when the preview changed, and the
 card then shows the batch as it is now. Once applied, each rule records the
-`ruleId` it added; once
+`ruleId` and random `ruleUid` it added; once
 undone, `undo` says whether it was `removed`, or left because it had
 `changed` or been `deleted`. The page
 decides the batch through the existing

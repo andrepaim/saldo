@@ -286,7 +286,9 @@ more matching transactions, say), with `CONFLICT`, the new `revision` and the
 rules in the same transaction as the changes and refuses, with `CONFLICT`, a
 rule that a stored rule already decides for the same transactions; undo
 removes only the rules the batch added, and only while they are as it added
-them.
+them: it tells each one by the random `uid` the rule got when added, which no
+other rule is ever given (a batch applied before rules had one is matched by
+the rule's ID, creation time and columns).
 
 Categories: `category create <name>` adds one; `category delete <name> --yes`
 refuses imported categories and categories still in use. To rename a category,
