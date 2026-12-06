@@ -359,7 +359,8 @@ Rules are listed under **Remember for next time**, each in plain words, such
 as **Always** "Pix enviado Example Person" → Health, with how many
 transactions it matches now and how many of those will change (one whose
 category you set yourself, or that the proposal itself changes, keeps that
-category), and the latest of them, folded.
+category), and the latest of them, folded, each with what applying changes
+field by field: its category, its type, and whether it counts as spending.
 
 - **Apply** makes the changes and adds the rules. If a transaction changed
   after the proposal was made, or Saldo got a rule for the same description
@@ -810,7 +811,9 @@ a draft each of its `rules` carries a `preview` that core computes on every
 read with the view's own predicate and precedence: the transactions the rule
 matches now, how many would change, how many keep their own override or the
 draft's own change, a sample of the latest with what each shows now and
-`after` Apply, for both category and classification, and whether Apply would
+`after` Apply, for its category, classification and whether it counts as
+spending, `fields` saying per field whether the rule moves it, the transaction
+keeps its own value, or the draft's own change sets it, and whether Apply would
 refuse the rule (`conflict`). Core resolves the draft's categories once per
 read (the declared ones applying would create, and each rule's category in its
 stored spelling) and uses that one answer for the preview, `pendingCategories`

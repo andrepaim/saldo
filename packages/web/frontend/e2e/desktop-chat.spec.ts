@@ -703,7 +703,7 @@ test.describe("desktop chat", () => {
         await expect(remembered).toContainText("including ones that arrive later");
         await expect(remembered).toContainText("Matches 2 transactions now; 1 will change. 1 is already changed above.");
         await expect(remembered.locator("tbody tr")).toHaveCount(2);
-        await expect(remembered.locator("tbody tr").nth(0)).toContainText("Changed above");
+        await expect(remembered.locator("tbody tr").nth(0)).toContainText("Category changed above");
         await expect(remembered.locator("tbody tr").nth(1)).toContainText("Uncategorized → Invented Cleaning");
         expect(await categoryOf(page.request, "pix-out-2")).toBe("Uncategorized");
 
@@ -792,9 +792,9 @@ test.describe("desktop chat", () => {
         const card = page.getByRole("region", { name: rulesTitle });
         const remembered = card.getByRole("region", { name: "Remember for next time" });
         await expect(remembered).toContainText("Matches 2 transactions now; 2 will change.");
-        await expect(remembered.locator("tbody tr", { hasText: "R$250.00" })).toContainText("Uncategorized → Transfers");
+        await expect(remembered.locator("tbody tr", { hasText: "R$250.00" })).toContainText("Uncategorized → Transfers; keeps its own type");
         await expect(remembered.locator("tbody tr", { hasText: "R$250.00" })).not.toContainText("Internal transfer");
-        await expect(remembered.locator("tbody tr", { hasText: "R$150.00" })).toContainText("Uncategorized → Transfers; Expense → Internal transfer");
+        await expect(remembered.locator("tbody tr", { hasText: "R$150.00" })).toContainText("Uncategorized → Transfers; Expense → Internal transfer; no longer counted as spending");
 
         // Synced after the card was shown: the rule would reach it too, so Apply changes nothing and the card shows it.
         expect((await page.request.post(controlUrl("/transactions"), { data: later })).ok()).toBe(true);
