@@ -12,8 +12,8 @@
  */
 import { z } from "zod";
 import {
-  COMPANY_REGISTRY, type CompanyCacheEntry, type CompanyLookup, createCompanyRegistryClient, isPersonDocument, lookupCompanies, normalizeCnpj, readCompanyCache,
-  type RegistryFetch, writeCompanyCache,
+  COMPANY_REGISTRY, type CompanyCacheEntry, type CompanyLookup, type CompanyRegistryClient, createCompanyRegistryClient, isPersonDocument, lookupCompanies, normalizeCnpj,
+  readCompanyCache, type RegistryFetch, writeCompanyCache,
 } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 
@@ -37,7 +37,15 @@ export interface CompanyLookupOptions {
   now?: () => Date;
   /** The least time between two requests' starts; tests set 0. */
   spacingMs?: number;
+  /** The client every call sends through, so its one start gate spaces requests across calls and questions. The
+   * assistant service makes one per run (withRegistryClient); without it, each call makes its own. */
+  client?: CompanyRegistryClient;
 }
+
+/** The options with the one registry client a run shares, made here unless they already hold one. */
+export const withRegistryClient = (options: CompanyLookupOptions): CompanyLookupOptions & { client: CompanyRegistryClient } => options.client ? { ...options, client: options.client } : {
+  ...options, client: createCompanyRegistryClient({ fetch: options.fetch, ...(options.version ? { version: options.version } : {}), ...(options.spacingMs === undefined ? {} : { spacingMs: options.spacingMs }) }),
+};
 
 export const companyLookupTool = {
   name: COMPANY_LOOKUP_TOOL, title: "Company lookup", input,
@@ -95,8 +103,8 @@ export async function lookupTransactionCompanies(db: SqliteDatabase, args: z.inf
   }
   const cnpjs = [...parties.values()].flatMap((party) => party?.kind === "company" ? [party.cnpj] : []);
   const cached = cnpjs.length ? readCompanyCache(db, cnpjs) : new Map<string, CompanyCacheEntry>();
-  const client = createCompanyRegistryClient({ fetch: options.fetch, ...(options.version ? { version: options.version } : {}) });
-  const { results, save } = await lookupCompanies({ cnpjs, cached, client, signal, ...(options.now ? { now: options.now } : {}), ...(options.spacingMs === undefined ? {} : { spacingMs: options.spacingMs }) });
+  const { client } = withRegistryClient(options);
+  const { results, save } = await lookupCompanies({ cnpjs, cached, client, signal, ...(options.now ? { now: options.now } : {}) });
   // Saving is best effort: an answer the cache could not keep is still an answer.
   if (save.length && options.cache && !signal?.aborted) {
     let cache: SqliteDatabase | undefined;

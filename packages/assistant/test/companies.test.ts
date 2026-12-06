@@ -324,6 +324,29 @@ describe("company_lookup", () => {
     assert.deepEqual((await turn(["t-bakery", "t-person"])).statuses, ["started", "done"]);
   });
 
+  it("spaces every registry request of the app's run, across calls and questions, from the moment each was sent", async () => {
+    clearCache();
+    const at = new Date(2026, 10, 28, 10), spacing = 80, starts: number[] = [];
+    const registry = fakeRegistry((url) => { starts.push(performance.now()); const body = ANSWERS[url.slice(-14)]; return new Response(JSON.stringify(body), { status: 200 }); });
+    // Each question makes two successive one-company calls.
+    let index = 0;
+    const network = recordingFetch(() => sseResponse([
+      toolRequest(callItem(COMPANY_LOOKUP_TOOL, { transactionIds: ["t-bakery"] })), toolRequest(callItem(COMPANY_LOOKUP_TOOL, { transactionIds: ["t-alpha"] })), answer("Done."),
+      toolRequest(callItem(COMPANY_LOOKUP_TOOL, { transactionIds: ["t-refund"] })), answer("Done again."),
+    ][index++]!));
+    const assistant = createAssistantService({ secrets: connectedStore(at), capabilities, context: read, companies: { fetch: registry.fetch, spacingMs: spacing },
+      openExternal: async () => undefined, fetchImpl: network.fetchImpl, now: () => at });
+    const ask = async (question: string, history: Array<{ role: "user" | "assistant"; text: string }> = []) => {
+      const events: TurnEvent[] = [];
+      for await (const event of assistant.turn({ history, question, signal: new AbortController().signal, ...(history.length ? { connectionId: (await assistant.account()).connectionId as string } : {}) })) events.push(event);
+      assert.equal(events.at(-1)?.type, "done");
+    };
+    await ask("What are these payments?");
+    await ask("And the refund?", [{ role: "user", text: "What are these payments?" }, { role: "assistant", text: "Done." }]);
+    assert.equal(starts.length, 3);
+    for (let next = 1; next < starts.length; next++) assert.ok(starts[next]! - starts[next - 1]! >= spacing - 1, `starts ${starts.map((start) => Math.round(start - starts[0]!)).join(", ")}`);
+  });
+
   it("tells the model how to use it only when it is offered", () => {
     const now = new Date(2026, 10, 28, 9);
     const on = buildInstructions({ now, currency: "BRL", proposals: true, companies: true });

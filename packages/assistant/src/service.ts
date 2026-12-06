@@ -3,7 +3,7 @@ import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
 import type { SecretStore } from "@saldo/core/secrets";
 import { createResponsesClient } from "./chatgpt/client.js";
 import { createChatGptSession } from "./chatgpt/session.js";
-import type { CompanyLookupOptions } from "./companies.js";
+import { type CompanyLookupOptions, withRegistryClient } from "./companies.js";
 import { ACCOUNT_CHANGED, AssistantError, CONVERSATION_UNBOUND, errorEvent } from "./errors.js";
 import { createOpenDrafts } from "./drafts.js";
 import { buildInstructions } from "./instructions.js";
@@ -63,6 +63,8 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
   let active: { controller: AbortController; ended: Promise<void> } | null = null;
   // Set when the plan refused web search: for the rest of this run the tool is not offered and the model not told of it.
   let webRefused = false;
+  // One registry client for the run, so every company_lookup call of every question waits at the same start gate.
+  const companies = options.companies && withRegistryClient(options.companies);
 
   /** Until the active turn has ended, `input` is aborted or `ms` have passed, whichever comes first. */
   const settled = (ended: Promise<void>, signal: AbortSignal, ms: number) => new Promise<void>((resolve) => {
@@ -119,7 +121,7 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
       }
       // A bridge per turn, since it counts the proposals one question drafts.
       const tools = createToolBridge(options.capabilities, options.context, { ...(proposals && drafts ? { proposals, drafts, ...(input.turn === undefined ? {} : { turn: input.turn }) } : {}),
-        ...(options.companies ? { companies: options.companies } : {}), ...(webLookup ? { webLookup } : {}) });
+        ...(companies ? { companies } : {}), ...(webLookup ? { webLookup } : {}) });
       yield* runTurn({ provider, tools, model, instructions, history, question: String(input.question ?? ""), signal, connectionId });
     } finally {
       if (active === mine) active = null;

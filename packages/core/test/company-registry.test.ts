@@ -217,9 +217,9 @@ describe("company registry cache", () => {
   const days = (count: number) => new Date(at.valueOf() - count * 24 * 60 * 60 * 1000).toISOString();
   const found = (value: string, fetchedAt: string, legalName = "EMPRESA INVENTADA LTDA"): CompanyCacheEntry => ({ cnpj: value, status: "found", source: COMPANY_REGISTRY.host, fetchedAt,
     record: { cnpj: value, legalName, tradeName: null, mainActivity: { code: "4711302", description: "Comércio varejista inventado" }, secondaryActivities: [], city: null, state: "RJ", registrationStatus: "ATIVA" } });
-  const client = (handler: (url: string) => Response | Promise<Response>) => {
+  const client = (handler: (url: string) => Response | Promise<Response>, options: Omit<Parameters<typeof createCompanyRegistryClient>[0], "fetch"> = { spacingMs: 0 }) => {
     const network = fakeFetch((url) => handler(url));
-    return { network, client: createCompanyRegistryClient({ fetch: network.fetch }) };
+    return { network, client: createCompanyRegistryClient({ fetch: network.fetch, ...options }) };
   };
 
   it("is a table of its own that migration 8 adds to a ledger from the previous schema, and that no view reads", () => {
@@ -259,11 +259,11 @@ describe("company registry cache", () => {
 
   it("serves a fresh entry without asking, and asks again once it has expired", async () => {
     const { network, client: registry } = client(() => json(answer(NUMERIC)));
-    const fresh = await lookupCompanies({ cnpjs: [NUMERIC, NUMERIC], cached: new Map([[NUMERIC, found(NUMERIC, days(179))]]), client: registry, now: () => at, spacingMs: 0 });
+    const fresh = await lookupCompanies({ cnpjs: [NUMERIC, NUMERIC], cached: new Map([[NUMERIC, found(NUMERIC, days(179))]]), client: registry, now: () => at });
     assert.equal(network.sent.length, 0);
     assert.deepEqual(fresh.save, []);
     assert.equal(fresh.results.get(NUMERIC)?.status, "found");
-    const expired = await lookupCompanies({ cnpjs: [NUMERIC], cached: new Map([[NUMERIC, found(NUMERIC, new Date(at.valueOf() - FOUND_TTL_MS).toISOString())]]), client: registry, now: () => at, spacingMs: 0 });
+    const expired = await lookupCompanies({ cnpjs: [NUMERIC], cached: new Map([[NUMERIC, found(NUMERIC, new Date(at.valueOf() - FOUND_TTL_MS).toISOString())]]), client: registry, now: () => at });
     assert.equal(network.sent.length, 1);
     assert.deepEqual(expired.results.get(NUMERIC), { status: "found", record: expired.save[0]!.status === "found" ? expired.save[0]!.record : assert.fail(),
       source: "minhareceita.org", fetchedAt: at.toISOString(), stale: false });
@@ -273,7 +273,7 @@ describe("company registry cache", () => {
   it("serves the old entry marked stale when a refresh fails", async () => {
     const { client: registry } = client(() => json({}, 503));
     const old = found(NUMERIC, days(400));
-    const { results, save } = await lookupCompanies({ cnpjs: [NUMERIC, OTHER], cached: new Map([[NUMERIC, old]]), client: registry, now: () => at, spacingMs: 0 });
+    const { results, save } = await lookupCompanies({ cnpjs: [NUMERIC, OTHER], cached: new Map([[NUMERIC, old]]), client: registry, now: () => at });
     assert.deepEqual(results.get(NUMERIC), { status: "found", record: (old as Extract<CompanyCacheEntry, { status: "found" }>).record, source: old.source, fetchedAt: old.fetchedAt, stale: true });
     assert.deepEqual(results.get(OTHER), { status: "error", reason: "unreachable", message: "The company registry could not be reached. Check the internet connection, or try again later." });
     assert.deepEqual(save, []);
@@ -294,7 +294,7 @@ describe("company registry cache", () => {
       };
       for (const [fetchedAt, reply] of [[days(1), () => json(answer(NUMERIC))], [days(400), () => json({}, 503)], [days(400), () => json({}, 429)]] as const) {
         const { client: registry } = client(reply);
-        const { results } = await lookupCompanies({ cnpjs: [NUMERIC], cached: old(fetchedAt), client: registry, now: () => at, spacingMs: 0 });
+        const { results } = await lookupCompanies({ cnpjs: [NUMERIC], cached: old(fetchedAt), client: registry, now: () => at });
         const served = results.get(NUMERIC);
         assert.equal(served?.status, "found", fetchedAt);
         assert.equal(served?.status === "found" && served.record.legalName, "ZORBINA QUUXWELL CPF-");
@@ -307,13 +307,13 @@ describe("company registry cache", () => {
 
   it("keeps a not-found answer for a day", async () => {
     const { network, client: registry } = client(() => json({ message: "não encontrado" }, 404));
-    const first = await lookupCompanies({ cnpjs: [OTHER], cached: new Map(), client: registry, now: () => at, spacingMs: 0 });
+    const first = await lookupCompanies({ cnpjs: [OTHER], cached: new Map(), client: registry, now: () => at });
     assert.deepEqual(first.save, [{ cnpj: OTHER, status: "not_found", source: "minhareceita.org", fetchedAt: at.toISOString() }]);
     const cached = new Map([[OTHER, first.save[0]!]]);
     const later = (ms: number) => () => new Date(at.valueOf() + ms);
-    assert.equal((await lookupCompanies({ cnpjs: [OTHER], cached, client: registry, now: later(NOT_FOUND_TTL_MS - 1), spacingMs: 0 })).results.get(OTHER)?.status, "not_found");
+    assert.equal((await lookupCompanies({ cnpjs: [OTHER], cached, client: registry, now: later(NOT_FOUND_TTL_MS - 1) })).results.get(OTHER)?.status, "not_found");
     assert.equal(network.sent.length, 1);
-    await lookupCompanies({ cnpjs: [OTHER], cached, client: registry, now: later(NOT_FOUND_TTL_MS), spacingMs: 0 });
+    await lookupCompanies({ cnpjs: [OTHER], cached, client: registry, now: later(NOT_FOUND_TTL_MS) });
     assert.equal(network.sent.length, 2);
   });
 
@@ -326,7 +326,7 @@ describe("company registry cache", () => {
       inFlight--;
       return url.endsWith(many[2]!) ? json({}, 429) : json(answer(url.slice(-14)));
     });
-    const { results, save } = await lookupCompanies({ cnpjs: many, cached: new Map(), client: registry, now: () => at, spacingMs: 0 });
+    const { results, save } = await lookupCompanies({ cnpjs: many, cached: new Map(), client: registry, now: () => at });
     assert.equal(most, 2);
     assert.ok(network.sent.length <= 4, `sent ${network.sent.length}`);
     assert.equal(results.size, many.length);
@@ -343,17 +343,24 @@ describe("company registry cache", () => {
     const timers: Array<{ at: number; resolve: () => void }> = [];
     const sleep = (ms: number) => new Promise<void>((resolve) => { timers.push({ at: now + ms + (sleeps++ === 0 ? 39 : 0), resolve }); });
     const starts: number[] = [];
-    const { client: registry } = client((url) => { starts.push(now); return json(answer(url.slice(-14))); });
+    const { client: registry } = client((url) => { starts.push(now); return json(answer(url.slice(-14))); }, { spacingMs: 40, clock: () => now, sleep });
     const many = [NUMERIC, OTHER, ALPHA, cnpj("555555550010"), cnpj("555555550011")];
-    let finished = false;
-    const done = lookupCompanies({ cnpjs: many, cached: new Map(), client: registry, now: () => at, spacingMs: 40, clock: () => now, sleep }).finally(() => { finished = true; });
-    for (let step = 0; !finished && step < 1_000; step++) {
-      await new Promise((resolve) => setImmediate(resolve));
-      timers.sort((a, b) => a.at - b.at);
-      const next = timers.shift();
-      if (next) { now = Math.max(now, next.at); next.resolve(); }
-    }
-    assert.equal((await done).results.size, many.length);
+    // Two batches on the one client, as two tool calls make: the second waits at the same gate, the clock not moving
+    // between them unless a wait moves it.
+    const run = async (cnpjs: string[]) => {
+      let finished = false;
+      const done = lookupCompanies({ cnpjs, cached: new Map(), client: registry, now: () => at }).finally(() => { finished = true; });
+      for (let step = 0; !finished && step < 1_000; step++) {
+        await new Promise((resolve) => setImmediate(resolve));
+        timers.sort((a, b) => a.at - b.at);
+        const next = timers.shift();
+        if (next) { now = Math.max(now, next.at); next.resolve(); }
+      }
+      assert.equal((await done).results.size, cnpjs.length);
+    };
+    await run(many.slice(0, 3));
+    await run(many.slice(3, 4));
+    await run(many.slice(4));
     assert.equal(starts.length, many.length);
     for (let index = 1; index < starts.length; index++) assert.ok(starts[index]! - starts[index - 1]! >= 40, `starts ${starts.join(", ")}`);
   });

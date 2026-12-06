@@ -199,24 +199,55 @@ async function readCapped(response: Response, max: number): Promise<string | nul
 }
 
 export interface CompanyRegistryClient {
-  /** The registry's answer for a CNPJ `normalizeCnpj` accepted. Throws CompanyRegistryError when there is none to
-   * give, and the signal's reason when it fires. */
-  lookup(cnpj: string, signal?: AbortSignal): Promise<RegistryAnswer>;
+  /** The registry's answer for a CNPJ `normalizeCnpj` accepted, sent in its turn at the client's spacing. Throws
+   * CompanyRegistryError when there is none to give, `rate_limited` with nothing sent when `proceed` says no once its
+   * turn has come, and the signal's reason when it fires. */
+  lookup(cnpj: string, signal?: AbortSignal, options?: { proceed?: () => boolean }): Promise<RegistryAnswer>;
 }
 
-export function createCompanyRegistryClient(options: { fetch: RegistryFetch; version?: string; timeoutMs?: number; maxBytes?: number }): CompanyRegistryClient {
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) { reject(signal.reason); return; }
+  const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, ms);
+  function stop() { clearTimeout(timer); reject(signal!.reason); }
+  signal?.addEventListener("abort", stop, { once: true });
+});
+
+/** A client and its one start gate: every request it sends, whichever call or batch it is for, waits for the one before
+ * it to have been sent, then until `spacingMs` after the moment that one was sent, so a wait that ends late never
+ * brings the next start closer. The assistant service makes one client per app run. */
+export function createCompanyRegistryClient(options: {
+  fetch: RegistryFetch; version?: string; timeoutMs?: number; maxBytes?: number; spacingMs?: number;
+  /** The clock the spacing is measured on (milliseconds), and the wait; tests pass virtual ones. */
+  clock?: () => number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}): CompanyRegistryClient {
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS, maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
+  const spacing = options.spacingMs ?? SPACING_MS, clock = options.clock ?? Date.now, pause = options.sleep ?? sleep;
+  let gate: Promise<void> = Promise.resolve(), lastStart = Number.NEGATIVE_INFINITY;
   return {
-    async lookup(cnpj, signal) {
+    async lookup(cnpj, signal, turn = {}) {
       // The only place a request is built: the fixed origin and a CNPJ checked here again, nothing else.
       if (normalizeCnpj(cnpj) !== cnpj) throw new TypeError("not a normalised CNPJ");
       signal?.throwIfAborted();
       const url = `${COMPANY_REGISTRY.origin}/${cnpj}`;
+      // This request's place in the queue, given up once it is sent or will not be.
+      const before = gate;
+      let release: () => void = () => undefined;
+      gate = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await before;
+        const wait = lastStart + spacing - clock();
+        if (wait > 0) await pause(wait, signal);
+        signal?.throwIfAborted();
+        if (turn.proceed && !turn.proceed()) throw new CompanyRegistryError("rate_limited");
+      } catch (error) { release(); throw error; }
       const timer = new AbortController(), timeout = setTimeout(() => timer.abort(), timeoutMs);
       const combined = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
       try {
         let response: Response;
         try {
+          // The start is recorded as the request is sent; the next in the queue goes on only after it.
+          lastStart = clock();
+          release();
           response = await options.fetch(url, { method: "GET", redirect: "manual", credentials: "omit", signal: combined,
             headers: { Accept: "application/json", "User-Agent": `Saldo/${options.version ?? coreVersion()}` } });
         } catch {
@@ -297,25 +328,16 @@ export type CompanyLookup =
   | { status: "not_found"; source: string; fetchedAt: string }
   | { status: "error"; reason: RegistryFailure; message: string };
 
-const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
-  if (signal?.aborted) { reject(signal.reason); return; }
-  const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, ms);
-  function stop() { clearTimeout(timer); reject(signal!.reason); }
-  signal?.addEventListener("abort", stop, { once: true });
-});
-
 /** Looks up CNPJs that `normalizeCnpj` accepted, each once: a fresh cache entry is served (its text cleaned again, as
  * every cached record is when served), anything else is
- * fetched, at most MAX_IN_FLIGHT at a time and each start at least SPACING_MS after the one before it actually started. When a refresh fails, an older entry for a company is
+ * fetched through the client, whose gate spaces the starts, at most MAX_IN_FLIGHT at a time. When a refresh fails, an older entry for a company is
  * served marked stale. The first answer that asks Saldo to slow down (HTTP 429) ends the batch: what was not started
  * gets a rate-limited error. Returns every CNPJ's outcome and the entries to save, which the caller writes (or, in
  * read-only mode, does not). Throws the signal's reason when it fires. */
 export async function lookupCompanies(input: {
-  cnpjs: string[]; cached: Map<string, CompanyCacheEntry>; client: CompanyRegistryClient; now?: () => Date; signal?: AbortSignal; spacingMs?: number;
-  /** The clock the spacing is measured on (milliseconds), and the wait; tests pass virtual ones. */
-  clock?: () => number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  cnpjs: string[]; cached: Map<string, CompanyCacheEntry>; client: CompanyRegistryClient; now?: () => Date; signal?: AbortSignal;
 }): Promise<{ results: Map<string, CompanyLookup>; save: CompanyCacheEntry[] }> {
-  const now = input.now ?? (() => new Date()), spacing = input.spacingMs ?? SPACING_MS, clock = input.clock ?? Date.now, pause = input.sleep ?? sleep;
+  const now = input.now ?? (() => new Date());
   const results = new Map<string, CompanyLookup>(), save: CompanyCacheEntry[] = [], queue: string[] = [];
   // Every cached record cleaned by today's rule before anything is served from it, fresh or stale; one that does not
   // survive counts as absent.
@@ -331,24 +353,12 @@ export async function lookupCompanies(input: {
     const entry = cached.get(cnpj);
     if (entry && fresh(entry, now())) results.set(cnpj, served(entry, false)); else queue.push(cnpj);
   }
-  let limited = false, lastStart = Number.NEGATIVE_INFINITY;
-  // One queue for every start: each waits for the one before it to have started, then until `spacing` after the time it
-  // actually did, so a wait that ends late never brings the next start closer.
-  let gate: Promise<void> = Promise.resolve();
-  const started = () => {
-    const turn = gate.then(async () => {
-      const wait = lastStart + spacing - clock();
-      if (wait > 0) await pause(wait, input.signal);
-      lastStart = clock();
-    });
-    gate = turn.catch(() => undefined);
-    return turn;
-  };
+  let limited = false;
   const one = async (cnpj: string) => {
-    await started();
     if (limited) { results.set(cnpj, { status: "error", reason: "rate_limited", message: FAILURES.rate_limited }); return; }
     try {
-      const answer = await input.client.lookup(cnpj, input.signal);
+      // Checked again when its turn at the gate comes: a batch told to slow down sends nothing more.
+      const answer = await input.client.lookup(cnpj, input.signal, { proceed: () => !limited });
       const fetchedAt = now().toISOString(), source = COMPANY_REGISTRY.host;
       const entry: CompanyCacheEntry = answer.status === "found" ? { cnpj, status: "found", record: answer.record, source, fetchedAt } : { cnpj, status: "not_found", source, fetchedAt };
       save.push(entry);
