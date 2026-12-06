@@ -761,6 +761,7 @@ h1[tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offs
 .chat-activity li::before { content: ""; position: absolute; left: 2px; top: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--good); }
 .chat-activity li.started::before { background: var(--accent); animation: chat-pulse 1.2s ease-in-out infinite; }
 .chat-activity li.failed::before { background: var(--warn); }
+.chat-activity li.declined::before { background: var(--muted); }
 .chat-sources { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; }
 .chat-sources h3 { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
 .chat-sources ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }

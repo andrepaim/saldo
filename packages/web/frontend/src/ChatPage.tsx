@@ -22,7 +22,7 @@ const SUGGESTIONS = [
   "Help me categorize my uncategorized transactions from last month.",
 ];
 
-type Activity = { subject: string; status: "started" | "done" | "failed" };
+type Activity = { subject: string; status: "started" | "done" | "failed" | "declined" };
 type Source = { title: string; url: string };
 // `proposals`: the change batches the assistant drafted in this answer, by ID, in the order it drafted them. `sources`:
 // the pages its web lookups cited, as the host sent them and this page checked them.
@@ -47,8 +47,9 @@ const toolSubject = (name: string) => /propos/i.test(name) ? PROPOSING : /web/i.
 const activityText = (item: Activity) => item.subject === PROPOSING
   ? item.status === "started" ? "Preparing a proposal…" : item.status === "done" ? "Prepared a proposal" : "Could not prepare a proposal"
   : item.subject === WEB
-    ? item.status === "started" ? "Looking on the web for what a company is…" : item.status === "done" ? "Looked on the web for what a company is" : "Could not look on the web for what a company is"
-    : item.status === "started" ? `Looking at ${item.subject}…` : item.status === "done" ? `Looked at ${item.subject}` : `Could not read ${item.subject}`;
+    ? item.status === "started" ? "Looking on the web for what a company is…" : item.status === "done" ? "Looked on the web for what a company is"
+      : item.status === "declined" ? "Did not search the web: Saldo only searches a card purchase's merchant" : "Could not look on the web for what a company is"
+    : item.status === "started" ? `Looking at ${item.subject}…` : item.status === "done" || item.status === "declined" ? `Looked at ${item.subject}` : `Could not read ${item.subject}`;
 
 // The most sources one answer lists: five lookups of five sources each.
 const MAX_SOURCES = 25;

@@ -326,6 +326,20 @@ test.describe("desktop chat", () => {
     await expect(answer.getByRole("region", { name: "Sources" })).toHaveCount(0);
   });
 
+  test("a web lookup Saldo declined says no search was made, apart from a search and a failure", async ({ page }) => {
+    await acceptNotice(page);
+    await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([
+      { type: "tool", name: "saldo.company_web_lookup", status: "started" }, { type: "tool", name: "saldo.company_web_lookup", status: "declined" },
+      { type: "text", delta: "That one is a transfer, so I did not look it up." }, { type: "done" },
+    ]) }) } });
+    await page.goto("/#chat");
+    await ask(page, "What is the PIX to Plimth?");
+    const answer = page.getByRole("article", { name: "Answer" });
+    await expect(answer.locator(".chat-activity li")).toHaveText(["Did not search the web: Saldo only searches a card purchase's merchant"]);
+    await expect(answer.locator(".chat-activity li")).toHaveClass("declined");
+    await expect(answer.getByRole("region", { name: "Sources" })).toHaveCount(0);
+  });
+
   test("keeps the conversation when the user visits another page and comes back", async ({ page }) => {
     await acceptNotice(page);
     await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "text", delta: "Invented answer." }, { type: "done" }]) }) } });
