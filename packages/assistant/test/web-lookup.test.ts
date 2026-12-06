@@ -370,6 +370,18 @@ describe("company_web_lookup", () => {
       // A response that lists them only at the end is held to the same limit.
       const { provider: late } = fakeProvider([{ type: "completed", output: [search("a"), search("bb"), search("ccc"), search("dddd"), cited(SUMMARY)] as OutputItem[] }]);
       assert.equal((await searchFor(late).search("LOJA CANARIO")).ok, false);
+      // Searches are counted by item across the stream and the completed list: three streamed and a fourth listed only
+      // at the end are four; the same three in both are three; an item with no id counts on its own.
+      const streamed = (items: unknown[], output: unknown[]) => fakeProvider([...items.map((item) => ({ type: "item", item }) as StreamEvent), { type: "text", delta: SUMMARY }, { type: "completed", output: output as OutputItem[] }]).provider;
+      const three = [search("a"), search("bb"), search("ccc")];
+      const split = searchFor(streamed(three, [search("dddd"), cited(SUMMARY)]));
+      assert.deepEqual(await split.search("LOJA CANARIO"), { ok: false, error: `The web lookup reported more than ${MAX_SEARCHES} searches, so its answer was left out.` });
+      assert.equal(split.reports[0]!.searches, 4);
+      const same = searchFor(streamed(three, [...three, cited(SUMMARY)]));
+      assert.equal((await same.search("LOJA CANARIO")).ok, true);
+      assert.equal(same.reports[0]!.searches, 3);
+      const { id: _id, ...anonymous } = search("a");
+      assert.equal((await searchFor(streamed([anonymous, anonymous], [anonymous, anonymous, cited(SUMMARY)])).search("LOJA CANARIO")).ok, false);
     });
 
     it(`rejects a response over ${MAX_ITEMS} items or ${MAX_RESPONSE_BYTES} bytes, and reads no more of it`, async () => {
@@ -381,6 +393,11 @@ describe("company_web_lookup", () => {
       assert.equal(state.closed, true);
       assert.equal(reports[0]!.stopped, "size");
       assert.deepEqual(await searchFor(fakeProvider([{ type: "completed", output: [...reasoning, cited(SUMMARY)] as OutputItem[] }]).provider).search("LOJA CANARIO"), size);
+      // Distinct items across the stream and the completed list: half streamed, the other half only at the end.
+      const half = Math.ceil((MAX_ITEMS + 1) / 2);
+      const { provider: split } = fakeProvider([...reasoning.slice(0, half).map((item) => ({ type: "item", item }) as StreamEvent), { type: "text", delta: SUMMARY },
+        { type: "completed", output: [...reasoning.slice(half), cited(SUMMARY)] as OutputItem[] }]);
+      assert.deepEqual(await searchFor(split).search("LOJA CANARIO"), size);
       // Bytes, through the real client: events Saldo does not know are not kept, but they are counted.
       const filler = Array.from({ length: 20 }, (_, index) => ({ type: "response.reasoning_summary_text.delta", item_id: `rs_${index}`, delta: "x".repeat(64 * 1024) }));
       let pulled = 0;

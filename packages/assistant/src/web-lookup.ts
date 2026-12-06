@@ -35,10 +35,10 @@ import { AssistantError } from "./errors.js";
 export const COMPANY_WEB_LOOKUP_TOOL = "company_web_lookup";
 /** Calls one question may make. */
 export const MAX_WEB_LOOKUPS_PER_TURN = 5;
-/** Searches a lookup's response may report. Saldo cannot limit how many searches OpenAI runs for it: it stops reading,
- * and rejects, a response that reports more. */
+/** Searches a lookup's response may report, counted as distinct output items across the stream and the completed list.
+ * Saldo cannot limit how many searches OpenAI runs for it: it stops reading, and rejects, a response that reports more. */
 export const MAX_SEARCHES = 3;
-/** Bytes and output items of one lookup's response; past either it is rejected. A real answer is a few kilobytes. */
+/** Bytes and distinct output items of one lookup's response; past either it is rejected. A real answer is a few kilobytes. */
 export const MAX_RESPONSE_BYTES = 1024 * 1024;
 export const MAX_ITEMS = 32;
 export const LOOKUP_DEADLINE_MS = 45_000;
@@ -128,9 +128,12 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
     let closing: AsyncGenerator<StreamEvent> | undefined, reading = false;
     try {
       const body = webLookupRequest({ model: options.model, name });
-      const streamed: OutputItem[] = [];
-      let text = "", completed: OutputItem[] | null = null;
-      const searchCount = (items: OutputItem[]) => items.filter((item) => item.type === "web_search_call").length;
+      // Every output item the response reported, streamed or in its completed list, once: by type and id, and an item
+      // with no id on its own. The limits count these, so a search or an item reported in only one list still counts.
+      const reported = new Map<string, OutputItem>(), streamed: OutputItem[] = [];
+      let text = "", completed: OutputItem[] | null = null, anonymous = 0;
+      const note = (item: OutputItem) => { if (typeof item.id === "string" && item.id) reported.set(`${item.type}\u0000${item.id}`, item); else reported.set(`\u0000${anonymous++}`, item); };
+      const searchCount = () => [...reported.values()].filter((item) => item.type === "web_search_call").length;
       const events = closing = options.provider.stream(body, combined, { ...(options.connectionId === undefined ? {} : { connectionId: options.connectionId }), refresh: false, maxBytes: MAX_RESPONSE_BYTES });
       // Each read also ends when the signal fires, so a stream that does not heed it cannot hold the lookup past its limits.
       const ended = new Promise<never>((_resolve, reject) => {
@@ -150,9 +153,9 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
             if (text.length > MAX_SUMMARY_CHARS) { stop("length"); break read; }
             break;
           case "item": case "call":
-            streamed.push(event.item);
-            if (streamed.length > MAX_ITEMS) { stop("size"); break read; }
-            if (searchCount(streamed) > MAX_SEARCHES) { stop("searches"); break read; }
+            streamed.push(event.item); note(event.item);
+            if (reported.size > MAX_ITEMS) { stop("size"); break read; }
+            if (searchCount() > MAX_SEARCHES) { stop("searches"); break read; }
             break;
           case "completed": completed = event.output; break read;
           case "failed": {
@@ -169,11 +172,12 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       if (!completed) { report.failure = { kind: "interrupted" }; return finish(fail(MESSAGES.cut)); }
       report.accepted = true;
       if (completed.length > MAX_ITEMS) { stopped = "size"; return finish(fail(MESSAGES.size)); }
+      for (const item of completed) note(item);
+      if (reported.size > MAX_ITEMS) { stopped = "size"; return finish(fail(MESSAGES.size)); }
       const output = completed.length ? completed : streamed;
       report.outputTypes = output.map((item) => cleanCode(item.type) ?? "unknown");
-      const searches = output.filter((item) => item.type === "web_search_call").map(webSearchAction);
-      report.actionTypes = searches.map((search) => search.action);
-      report.searches = Math.max(searches.length, searchCount(streamed));
+      report.actionTypes = output.filter((item) => item.type === "web_search_call").map((item) => webSearchAction(item).action);
+      report.searches = searchCount();
       if (report.searches > MAX_SEARCHES) { stopped = "searches"; return finish(fail(MESSAGES.searches)); }
       // A function call cannot come from a request that offers none: whatever it is, it is not used.
       if (output.some((item) => item.type === "function_call")) return finish(fail(MESSAGES.unexpected));
