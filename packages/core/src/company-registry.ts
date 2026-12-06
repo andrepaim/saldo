@@ -99,12 +99,14 @@ const CPF_SOURCE = String.raw`(?<!\d[./\p{Pd}]?)\d{3}${CPF_SEPARATOR}\d{3}${CPF_
 const CPF_LIKE = new RegExp(CPF_SOURCE, "gu");
 /** Whether `text` holds a CPF-shaped number, by the rule registry text is cleaned with. */
 export const containsCpf = (text: string) => new RegExp(CPF_SOURCE, "u").test(text.replace(/\s+/g, " "));
-/** Registry text as data: normalised, without control or format characters or CPF-shaped numbers, whitespace
- * collapsed, at most `max` code points. Empty becomes null. */
+/** Registry text as data: normalised, without control or format characters, whitespace collapsed, without CPF-shaped
+ * numbers (removed until containsCpf finds none, since a removal can join what is left into one), at most `max` code
+ * points, and checked again once cut, since a cut can leave a longer number CPF-shaped. Empty becomes null. */
 function clean(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const text = Array.from(value.normalize("NFC").replace(UNSAFE, " ").replace(CPF_LIKE, " ").replace(/\s+/g, " ").trim()).slice(0, max).join("").trim();
-  return text || null;
+  const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
+  const withoutCpf = (text: string) => { while (containsCpf(text)) text = collapse(text.replace(CPF_LIKE, " ")); return text; };
+  return withoutCpf(Array.from(withoutCpf(collapse(value.normalize("NFC").replace(UNSAFE, " ")))).slice(0, max).join("").trim()) || null;
 }
 /** A CNAE subclass code as seven digits; the registry sends it as a number, which drops a leading zero. */
 function cnaeCode(value: unknown): string | null {
@@ -115,6 +117,15 @@ function cnaeCode(value: unknown): string | null {
 function activity(code: unknown, description: unknown): CompanyActivity | null {
   const parsedCode = cnaeCode(code), text = clean(description, 200);
   return parsedCode && text ? { code: parsedCode, description: text } : null;
+}
+/** A record as it may be served, its text cleaned again by today's `clean`: a cache row an earlier build saved cannot
+ * return what `clean` now drops. Null when its legal name does not survive. */
+function servable(record: CompanyRecord): CompanyRecord | null {
+  const legalName = clean(record.legalName, 150);
+  return legalName ? {
+    ...record, legalName, tradeName: clean(record.tradeName, 150), mainActivity: record.mainActivity && activity(record.mainActivity.code, record.mainActivity.description),
+    secondaryActivities: record.secondaryActivities.flatMap((item) => activity(item.code, item.description) ?? []), city: clean(record.city, 80), registrationStatus: clean(record.registrationStatus, 40),
+  } : null;
 }
 
 // The answer's fields Saldo reads; everything else (partners, address, phones, e-mail) is dropped by the parse.
@@ -293,7 +304,8 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
   signal?.addEventListener("abort", stop, { once: true });
 });
 
-/** Looks up CNPJs that `normalizeCnpj` accepted, each once: a fresh cache entry is served as it is, anything else is
+/** Looks up CNPJs that `normalizeCnpj` accepted, each once: a fresh cache entry is served (its text cleaned again, as
+ * every cached record is when served), anything else is
  * fetched, at most MAX_IN_FLIGHT at a time and each start at least SPACING_MS after the one before it actually started. When a refresh fails, an older entry for a company is
  * served marked stale. The first answer that asks Saldo to slow down (HTTP 429) ends the batch: what was not started
  * gets a rate-limited error. Returns every CNPJ's outcome and the entries to save, which the caller writes (or, in
@@ -305,11 +317,18 @@ export async function lookupCompanies(input: {
 }): Promise<{ results: Map<string, CompanyLookup>; save: CompanyCacheEntry[] }> {
   const now = input.now ?? (() => new Date()), spacing = input.spacingMs ?? SPACING_MS, clock = input.clock ?? Date.now, pause = input.sleep ?? sleep;
   const results = new Map<string, CompanyLookup>(), save: CompanyCacheEntry[] = [], queue: string[] = [];
+  // Every cached record cleaned by today's rule before anything is served from it, fresh or stale; one that does not
+  // survive counts as absent.
+  const cached = new Map([...input.cached].flatMap(([cnpj, entry]): Array<[string, CompanyCacheEntry]> => {
+    if (entry.status !== "found") return [[cnpj, entry]];
+    const record = servable(entry.record);
+    return record ? [[cnpj, { ...entry, record }]] : [];
+  }));
   const served = (entry: CompanyCacheEntry, stale: boolean): CompanyLookup => entry.status === "found"
     ? { status: "found", record: entry.record, source: entry.source, fetchedAt: entry.fetchedAt, stale }
     : { status: "not_found", source: entry.source, fetchedAt: entry.fetchedAt };
   for (const cnpj of new Set(input.cnpjs)) {
-    const entry = input.cached.get(cnpj);
+    const entry = cached.get(cnpj);
     if (entry && fresh(entry, now())) results.set(cnpj, served(entry, false)); else queue.push(cnpj);
   }
   let limited = false, lastStart = Number.NEGATIVE_INFINITY;
@@ -337,7 +356,7 @@ export async function lookupCompanies(input: {
     } catch (error) {
       if (!(error instanceof CompanyRegistryError)) throw error;
       if (error.reason === "rate_limited") limited = true;
-      const old = input.cached.get(cnpj);
+      const old = cached.get(cnpj);
       results.set(cnpj, old?.status === "found" ? served(old, true) : { status: "error", reason: error.reason, message: error.message });
     }
   };

@@ -129,7 +129,8 @@ describe("company registry client", () => {
     const spaced = `${person.slice(0, 3)} ${person.slice(3, 6)} ${person.slice(6, 9)} ${person.slice(9)}`, dashed = `${person.slice(0, 3)}-${person.slice(3, 6)}-${person.slice(6, 9)}–${person.slice(9)}`;
     for (const name of [`ZORBINA QUUXWELL ${person}`, `ZORBINA QUUXWELL ${dotted}`, `${person} ZORBINA QUUXWELL`, `ZORBINA QUUXWELL CPF-${dotted}`, `ZORBINA QUUXWELL CPF-${person}`,
       `ZORBINA QUUXWELL ${spaced}`, `ZORBINA QUUXWELL ${dashed}`, `ZORBINA QUUXWELL (${dotted})`, `ZORBINA QUUXWELL\u00a0${spaced.replace(/ /g, "\u00a0")}`,
-      `ZORBINA QUUXWELL ${person.slice(0, 3)}. ${person.slice(3, 6)}. ${person.slice(6, 9)} - ${person.slice(9)}`, `ZORBINA QUUXWELL CPF:${dotted}.`]) {
+      `ZORBINA QUUXWELL ${person.slice(0, 3)}. ${person.slice(3, 6)}. ${person.slice(6, 9)} - ${person.slice(9)}`, `ZORBINA QUUXWELL CPF:${dotted}.`, `ZORBINA QUUXWELL ${spaced.replace(/ /g, "   ")}`,
+      `ZORBINA QUUXWELL ${person.slice(0, 3)} \t. ${person.slice(3, 6)}  /  ${person.slice(6, 9)}\u00a0 -\n${person.slice(9)}`]) {
       const network = fakeFetch(() => json(answer(NUMERIC, { razao_social: name, nome_fantasia: `LOJA ${dotted}`, municipio: `CIDADE ${person}` })));
       const result = await createCompanyRegistryClient({ fetch: network.fetch }).lookup(NUMERIC);
       assert.match(result.status === "found" ? result.record.legalName : "", /^ZORBINA QUUXWELL\D*$/, name);
@@ -142,6 +143,13 @@ describe("company registry client", () => {
       const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: longer }))).fetch }).lookup(NUMERIC);
       assert.equal(kept.status === "found" && kept.record.legalName, longer);
     }
+  });
+
+  it("checks registry text again once it is cut to its bound, so a cut never leaves a CPF-shaped number", async () => {
+    const longer = `${"A".repeat(138)} ${"7".repeat(13)}`;
+    const result = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: longer, nome_fantasia: `${"B".repeat(138)} ${"7".repeat(13)}` }))).fetch }).lookup(NUMERIC);
+    assert.equal(result.status === "found" && result.record.legalName, "A".repeat(138));
+    assert.equal(result.status === "found" && result.record.tradeName, "B".repeat(138));
   });
 
   it("says not found, rate limited or unreachable from the status, and refuses any redirect", async () => {
@@ -269,6 +277,32 @@ describe("company registry cache", () => {
     assert.deepEqual(results.get(NUMERIC), { status: "found", record: (old as Extract<CompanyCacheEntry, { status: "found" }>).record, source: old.source, fetchedAt: old.fetchedAt, stale: true });
     assert.deepEqual(results.get(OTHER), { status: "error", reason: "unreachable", message: "The company registry could not be reached. Check the internet connection, or try again later." });
     assert.deepEqual(save, []);
+  });
+
+  it("cleans a cached record by today's rule whenever it serves it: fresh, stale after a failed refresh, or when the registry is rate limited", async () => {
+    // A row an earlier build saved, whose cleaning let a CPF through.
+    const base = "271828182", check = (text: string) => { const sum = [...text].reduce((total, char, index) => total + Number(char) * (text.length + 1 - index), 0); return (sum * 10) % 11 % 10; };
+    const first = check(base), person = `${base}${first}${check(`${base}${first}`)}`;
+    const dotted = `${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)}-${person.slice(9)}`;
+    const db = openDatabase(":memory:");
+    try {
+      const old = (fetchedAt: string) => {
+        const entry = found(NUMERIC, fetchedAt, `ZORBINA QUUXWELL CPF-${dotted}`);
+        if (entry.status === "found") entry.record = { ...entry.record, tradeName: `LOJA ${person.slice(0, 3)}   ${person.slice(3, 6)}   ${person.slice(6, 9)}   ${person.slice(9)}`, city: `CIDADE ${person}` };
+        writeCompanyCache(db, [entry]);
+        return readCompanyCache(db, [NUMERIC]);
+      };
+      for (const [fetchedAt, reply] of [[days(1), () => json(answer(NUMERIC))], [days(400), () => json({}, 503)], [days(400), () => json({}, 429)]] as const) {
+        const { client: registry } = client(reply);
+        const { results } = await lookupCompanies({ cnpjs: [NUMERIC], cached: old(fetchedAt), client: registry, now: () => at, spacingMs: 0 });
+        const served = results.get(NUMERIC);
+        assert.equal(served?.status, "found", fetchedAt);
+        assert.equal(served?.status === "found" && served.record.legalName, "ZORBINA QUUXWELL CPF-");
+        assert.equal(served?.status === "found" && served.record.tradeName, "LOJA");
+        assert.equal(served?.status === "found" && served.record.city, "CIDADE");
+        assert.ok(!containsCpf(JSON.stringify(served)), JSON.stringify(served));
+      }
+    } finally { db.close(); }
   });
 
   it("keeps a not-found answer for a day", async () => {
