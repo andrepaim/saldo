@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
-import { createCategory, findCategory } from "../src/categories.js";
+import { createCategory, deleteCategory, findCategory } from "../src/categories.js";
 import { applyChangeBatch, applySingleChange, type ChangeBatchInput, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../src/changes.js";
 import { openDatabase } from "../src/database.js";
 import { SaldoError } from "../src/errors.js";
@@ -265,6 +265,27 @@ describe("rules in a change batch", () => {
     } finally { db.transaction = transaction; }
     assert.equal(raced, true);
     assert.deepEqual(getChangeBatch(db, draft.id)!.rules.map((rule) => rule.undo), ["removed"]);
+  });
+
+  it("keeps a category a stored rule uses from deletion, so undo never deletes one the person put back", () => {
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    assert.throws(() => deleteCategory(db, "Invented Desk"), /still in use/);
+    assert.equal(undoChangeBatch(db, draft.id).rules[0].undo, "removed");
+    assert.equal(findCategory(db, "Invented Desk"), undefined);
+  });
+
+  it("undo leaves a category the person deleted and created again, once the rule using it was removed", () => {
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    const applied = applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    const created = findCategory(db, "Invented Desk")!;
+    deleteLocalRule(db, applied.rules[0].ruleId!);
+    deleteCategory(db, "Invented Desk");
+    // Put back under the same name, at the same instant: only its identity tells it from the one the batch created.
+    createCategory(db, "Invented Desk");
+    db.prepare("UPDATE categories SET created_at = ? WHERE name = 'Invented Desk'").run(created.createdAt);
+    assert.equal(undoChangeBatch(db, draft.id).rules[0].undo, "deleted");
+    assert.equal(findCategory(db, "Invented Desk")?.name, "Invented Desk");
   });
 
   it("refuses at Apply a rule whose stored category was deleted meanwhile", () => {

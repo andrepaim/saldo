@@ -107,13 +107,14 @@ export async function runTypeScript(file: string, run: SyncRunSpec): Promise<TsR
 
 /** Every table's rows as SQL literals (quote() keeps the storage class),
  * sorted, plus the schema. schema_migrations.applied_at is the wall clock and
- * is left out; with maskErrors, so is the text of failed runs' errors. */
+ * the uid of a category or rule is random (migrations 0009 and 0010), so they
+ * are left out; with maskErrors, so is the text of failed runs' errors. */
 export function dumpLedger(db: SqliteDatabase, options: { maskErrors?: boolean } = {}) {
   const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all() as Array<{ name: string }>).map((row) => row.name);
   const dump: Record<string, string[]> = {};
   for (const table of tables) {
     const columns = (db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).map((row) => row.name)
-      .filter((column) => !(table === "schema_migrations" && column === "applied_at"));
+      .filter((column) => !(table === "schema_migrations" && column === "applied_at") && !((table === "categories" || table === "local_rules") && column === "uid"));
     const select = columns.map((column) => (options.maskErrors && table === "sync_runs" && column === "error")
       ? `CASE WHEN status='failed' THEN '<failed>' ELSE quote("error") END`
       : `quote("${column}")`).join(" || '|' || ");

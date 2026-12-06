@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
-import { createCategory, findCategory, normalizeCategoryName } from "./categories.js";
+import { categoryInUse, createCategory, findCategory, normalizeCategoryName } from "./categories.js";
 import { SaldoError, validationError } from "./errors.js";
 import { fingerprint, LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
@@ -625,6 +625,8 @@ export function applyChangeBatch(db: SqliteDatabase, id: string, options: ApplyC
     // As the batch was just read: the categories it lists as new, and its rules with their categories as resolved then.
     const created = batch.pendingCategories;
     for (const category of created) createCategory(db, category);
+    // The identity of each, so undo deletes only these and never one created again under the same name since.
+    const uids = Object.fromEntries(created.map((name) => [name, db.prepare("SELECT uid FROM categories WHERE name = ?").pluck().get(name)]));
     const appliedAt = new Date().toISOString();
     for (const item of batch.items) {
       const reattach = reattachmentOf(item.preview);
@@ -634,8 +636,8 @@ export function applyChangeBatch(db: SqliteDatabase, id: string, options: ApplyC
     }
     const rules = batch.rules.map(({ preview: _preview, ...rule }) => addBatchRule(db, rule, appliedAt));
     // Still a draft as it is marked applied, or nothing is: another connection may have discarded it meanwhile.
-    if (db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=?, rules_json=? WHERE id=? AND status='draft'")
-      .run(appliedAt, JSON.stringify(created), JSON.stringify(rules), id).changes !== 1) throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${requireBatch(db, id).status}.`);
+    if (db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=?, created_category_uids_json=?, rules_json=? WHERE id=? AND status='draft'")
+      .run(appliedAt, JSON.stringify(created), JSON.stringify(uids), JSON.stringify(rules), id).changes !== 1) throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${requireBatch(db, id).status}.`);
   }).immediate();
   return getChangeBatch(db, id)!;
 }
@@ -698,12 +700,13 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
     }
     // The rules this batch added, each only while it is still as added; the others are left and reported.
     const rules = [...batch.rules].reverse().map((rule) => removeBatchRule(db, rule)).reverse();
-    // Only categories this batch created, and only while nothing else refers to them.
+    // Only categories this batch created, each only while it is the very one created (by its uid; a batch applied
+    // before categories had one, by name) and nothing else refers to it.
+    const uids = parseJson<Record<string, string> | null>(db.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(id) ?? "null");
     for (const category of batch.createdCategories) {
-      const inUse = db.prepare("SELECT 1 FROM transaction_overrides WHERE category_name = ? COLLATE NOCASE LIMIT 1").get(category)
-        ?? db.prepare("SELECT 1 FROM transactions WHERE category_name = ? COLLATE NOCASE LIMIT 1").get(category)
-        ?? db.prepare("SELECT 1 FROM local_rules WHERE category = ? COLLATE NOCASE LIMIT 1").get(category);
-      if (!inUse) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category);
+      if (categoryInUse(db, category)) continue;
+      if (!uids) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category);
+      else if (typeof uids[category] === "string") db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE AND uid = ?").run(category, uids[category]);
     }
     if (db.prepare("UPDATE change_batches SET status='undone', undone_at=?, rules_json=? WHERE id=? AND status='applied'").run(undoneAt, JSON.stringify(rules), id).changes !== 1) {
       throw new SaldoError("CONFLICT", `Only applied batches can be undone; this batch is ${requireBatch(db, id).status}.`);

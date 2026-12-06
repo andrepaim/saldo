@@ -23,7 +23,8 @@ const NEW = new Set(["schema_migrations", "sqlite_autoindex_schema_migrations_1"
   "removed_transactions", "sqlite_autoindex_removed_transactions_1", "idx_removed_transactions_account",
   "company_registry", "sqlite_autoindex_company_registry_1"]);
 // Columns later migrations add to tables the old schema.sql had, as ALTER TABLE writes them into the table's SQL.
-const ADDED_COLUMNS: Record<string, Record<string, string>> = { change_batches: { rules_json: ", rules_json TEXT NOT NULL DEFAULT '[]'" }, local_rules: { uid: ", uid TEXT" } };
+const ADDED_COLUMNS: Record<string, Record<string, string>> = { change_batches: { rules_json: ", rules_json TEXT NOT NULL DEFAULT '[]'", created_category_uids_json: ", created_category_uids_json TEXT" },
+  local_rules: { uid: ", uid TEXT" }, categories: { uid: ", uid TEXT" } };
 
 const directories: string[] = [];
 const scratch = () => { const directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-migrations-")); directories.push(directory); return directory; };
@@ -87,6 +88,7 @@ describe("per-owner migrations", () => {
         { owner: "core", version: 7, name: "change_batch_rules" },
         { owner: "core", version: 8, name: "company_registry" },
         { owner: "core", version: 9, name: "local_rule_uid" },
+        { owner: "core", version: 10, name: "category_uid" },
         { owner: "engine", version: 1, name: "baseline" },
         { owner: "engine", version: 2, name: "plan_model_columns" },
         { owner: "engine", version: 3, name: "manual_review" },
@@ -168,7 +170,7 @@ describe("per-owner migrations", () => {
       return JSON.parse(result.stdout) as { applied: Array<{ owner: string; version: number }>; views: string };
     };
     const owners = (report: ReturnType<typeof migrate>) => report.applied.map((row) => `${row.owner}:${row.version}`);
-    assert.deepEqual(owners(migrate("packages/core/dist/src/cli/index.js")), ["core:1", "core:2", "core:3", "core:4", "core:5", "core:6", "core:7", "core:8", "core:9"]);
+    assert.deepEqual(owners(migrate("packages/core/dist/src/cli/index.js")), ["core:1", "core:2", "core:3", "core:4", "core:5", "core:6", "core:7", "core:8", "core:9", "core:10"]);
     const core = connectDatabase(file);
     assert.equal(core.prepare("SELECT 1 FROM sqlite_schema WHERE name LIKE 'plan_%' OR name LIKE 'classification_%'").get(), undefined);
     core.close();
@@ -180,18 +182,18 @@ describe("per-owner migrations", () => {
     const legacy = legacyDatabase(existing); seedLegacy(legacy); legacy.close();
     const result = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", existing, "migrate"], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).applied.length, 14);
+    assert.equal(JSON.parse(result.stdout).applied.length, 15);
     const doctor = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", existing, "--json", "doctor", "--local", "--config", path.join(scratch(), "missing")], { encoding: "utf8" });
     const schema = (JSON.parse(doctor.stdout) as { checks: Array<{ id: string; status: string; summary: string }> }).checks.find((entry) => entry.id === "database.schema");
     assert.equal(schema?.status, "pass");
-    assert.match(schema!.summary, /All 14 known migrations/);
+    assert.match(schema!.summary, /All 15 known migrations/);
   });
 
   it("let a ledger the core-only CLI created (as its sync does) need only engine migrations", () => {
     const file = path.join(scratch(), "finance.db");
     const core = spawnSync(process.execPath, ["packages/core/dist/src/cli/index.js", "--database", file, "migrate"], { encoding: "utf8" });
     assert.equal(core.status, 0, core.stderr);
-    assert.deepEqual((JSON.parse(core.stdout) as { applied: Array<{ owner: string; version: number }> }).applied.map((row) => `${row.owner}:${row.version}`), ["core:1", "core:2", "core:3", "core:4", "core:5", "core:6", "core:7", "core:8", "core:9"]);
+    assert.deepEqual((JSON.parse(core.stdout) as { applied: Array<{ owner: string; version: number }> }).applied.map((row) => `${row.owner}:${row.version}`), ["core:1", "core:2", "core:3", "core:4", "core:5", "core:6", "core:7", "core:8", "core:9", "core:10"]);
     const db = connectDatabase(file);
     try {
       const first = migrateEngineDatabase(db);

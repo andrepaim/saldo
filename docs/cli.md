@@ -291,10 +291,14 @@ rule that a stored rule already decides for the same transactions; undo
 removes only the rules the batch added, and only while they are as it added
 them: it tells each one by the random `uid` the rule got when added, which no
 other rule is ever given (a batch applied before rules had one is matched by
-the rule's ID, creation time and columns).
+the rule's ID, creation time and columns). Likewise undo deletes a category
+the batch created only while nothing uses it and it still has the `uid` it got
+when created, so never one deleted and created again under the same name (a
+batch applied before categories had one deletes it by name).
 
 Categories: `category create <name>` adds one; `category delete <name> --yes`
-refuses imported categories and categories still in use. To rename a category,
+refuses imported categories and categories still in use: by a transaction's
+own category, the bank's, or a rule. To rename a category,
 move its transactions with a batch, then delete the old name.
 
 ## Local rules and owner names

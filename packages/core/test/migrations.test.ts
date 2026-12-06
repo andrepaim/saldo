@@ -161,6 +161,28 @@ describe("core migrations", () => {
     } finally { migrated.close(); }
   });
 
+  it("gives every category an identity, and undoes a batch applied before categories had one as before (0010)", () => {
+    const databasePath = path.join(scratch(), "finance.db");
+    const db = openDatabase(databasePath);
+    seed(db);
+    const draft = createChangeBatch(db, { title: "Before identities", source: "cli", createCategories: ["Groceries"], changes: [{ transactionId: "one", category: "Groceries" }] });
+    applyChangeBatch(db, draft.id);
+    // As a ledger migrated only up to 0009, whose batch recorded no identity for the category it created.
+    db.exec("ALTER TABLE categories DROP COLUMN uid; ALTER TABLE change_batches DROP COLUMN created_category_uids_json");
+    db.prepare("DELETE FROM schema_migrations WHERE owner='core' AND version=10").run();
+    db.close();
+    const migrated = openDatabase(databasePath);
+    try {
+      const uids = migrated.prepare("SELECT uid FROM categories ORDER BY name").pluck().all() as string[];
+      assert.ok(uids.length && uids.every((uid) => /^[0-9a-f]{32}$/.test(uid)) && new Set(uids).size === uids.length);
+      assert.equal(migrated.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(draft.id), null);
+      // The category it created goes, by name, as before.
+      assert.equal(undoChangeBatch(migrated, draft.id).status, "undone");
+      assert.equal(migrated.prepare("SELECT COUNT(*) FROM categories WHERE name = 'Groceries'").pluck().get(), 0);
+      assert.deepEqual(migrateDatabase(migrated), { applied: [], views: "unchanged" });
+    } finally { migrated.close(); }
+  });
+
   it("creates, applies and undoes a change batch on a core-only database with foreign keys on", () => {
     const db = openDatabase(":memory:");
     try {
@@ -181,7 +203,7 @@ describe("core migrations", () => {
     const migrate = (...args: string[]) => spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, ...args], { cwd: path.resolve("."), encoding: "utf8" });
     const first = migrate("migrate");
     assert.equal(first.status, 0, first.stderr);
-    assert.deepEqual(JSON.parse(first.stdout), { applied: [{ owner: "core", version: 1, name: "baseline" }, { owner: "core", version: 2, name: "change_batch_guards" }, { owner: "core", version: 3, name: "reattachment_candidates" }, { owner: "core", version: 4, name: "removed_transactions" }, { owner: "core", version: 5, name: "removed_card_installments" }, { owner: "core", version: 6, name: "link_card_bills" }, { owner: "core", version: 7, name: "change_batch_rules" }, { owner: "core", version: 8, name: "company_registry" }, { owner: "core", version: 9, name: "local_rule_uid" }], views: "applied" });
+    assert.deepEqual(JSON.parse(first.stdout), { applied: [{ owner: "core", version: 1, name: "baseline" }, { owner: "core", version: 2, name: "change_batch_guards" }, { owner: "core", version: 3, name: "reattachment_candidates" }, { owner: "core", version: 4, name: "removed_transactions" }, { owner: "core", version: 5, name: "removed_card_installments" }, { owner: "core", version: 6, name: "link_card_bills" }, { owner: "core", version: 7, name: "change_batch_rules" }, { owner: "core", version: 8, name: "company_registry" }, { owner: "core", version: 9, name: "local_rule_uid" }, { owner: "core", version: 10, name: "category_uid" }], views: "applied" });
     assert.deepEqual(JSON.parse(migrate("migrate").stdout), { applied: [], views: "unchanged" });
 
     const db = connectDatabase(databasePath);
@@ -236,7 +258,7 @@ describe("core migrations", () => {
     reset.close();
     found = await schemaCheck();
     assert.equal(found.status, "fail");
-    assert.deepEqual(found.details, { missingMigrations: { core: [1, 2, 3, 4, 5, 6, 7, 8, 9] }, viewsCurrent: true });
+    assert.deepEqual(found.details, { missingMigrations: { core: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }, viewsCurrent: true });
 
     const ahead = openDatabase(databasePath);
     ahead.prepare("INSERT INTO schema_migrations VALUES ('core', 99, 'from_a_newer_build', '2026-08-21')").run();
