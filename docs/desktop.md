@@ -250,13 +250,13 @@ chatting**. It says:
 - To find out what a company is, Saldo may look up its CNPJ in a public company
   registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a
   person's CPF, a name or an amount.
-- To find out what a company is, Saldo may also ask ChatGPT to search the web
-  for one name: for a credit card purchase, the merchant's name as Saldo shows
-  it; for any other payment, only the company name your bank recorded with the
-  company's CNPJ. Only that name is sent in the search, never an amount, a
-  date, a PIX message or anything else from your ledger. A transfer or bill
-  with no company's CNPJ is never searched, nor a payment Saldo can tell went
-  to a person.
+- To find out what a business is, Saldo may also ask ChatGPT to search the web
+  for one name, and only for a credit card purchase: the merchant's name as
+  your card statement shows it, without an instalment number. The card network
+  or the merchant writes that name, and Saldo does not check it. Only that name
+  is sent in the search, never an amount, a date or anything else from your
+  ledger. A transfer, a bill, or a payment Saldo can tell went to a person is
+  never searched.
 - Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
   never given to the assistant.
 - The assistant cannot change anything by itself. It can propose category
@@ -415,10 +415,10 @@ you actually bought there, so check the proposal before you apply it.
 #### On the web
 
 A card purchase usually has no CNPJ, only the merchant's name as the card
-network sent it, such as "LOJA EXEMPLO". For those, and for a company the
-registry cannot answer, the assistant can ask ChatGPT to search the web for
-what kind of business the name is. While it does, the answer shows **Looking
-on the web for what a company is…**, and the pages the search cited are listed
+network sent it, such as "LOJA EXEMPLO". For those, and only those, the
+assistant can ask ChatGPT to search the web for what kind of business the name
+is. While it does, the answer shows **Looking on the web for what a company
+is…**, and the pages the search cited are listed
 under the answer as **Sources**, each with its title and site. Clicking one
 opens it in your browser, never inside Saldo. The assistant is told to say
 when a category is a guess from a web lookup: web pages can be wrong, and a
@@ -426,25 +426,31 @@ name can belong to more than one business.
 
 - **What is sent, and to whom.** The search is a separate request to ChatGPT,
   on your plan, that carries one name inside a fixed question that Saldo
-  wrote. For a purchase on a credit card it is the merchant's name the
-  Spending page shows (the payee's name, or else the description without an
-  instalment marker such as "03/10"). For any other payment it is only the
-  company name your bank recorded with the company's CNPJ; a PIX, transfer or
-  boleto with no such name, and a purchase on a bank account (a debit-card
-  purchase cannot be told apart reliably), are not searched, so a description
-  someone else wrote, such as a PIX message, never is. The name is cut to 80
+  wrote: the description your card statement gives for a credit card
+  purchase, as your bank stored it, without an instalment marker such as
+  "03/10". The card network or the merchant writes that description, and
+  Saldo does not check it. Only a plain card purchase is searched: money going
+  out on a credit card account, not a refund, not a transfer or a bill
+  payment by its category, its payment data or its wording. A PIX, transfer,
+  boleto or other bill, a payment to a company's CNPJ (the registry answers
+  that one instead) and a purchase on a bank account (a debit-card purchase
+  cannot be told apart reliably) are not searched, so a description someone
+  else wrote, such as a PIX message, never is. The name is cut to 80
   characters. Nothing else from your ledger goes with it: no amount, date,
-  account, category, PIX message or other transaction, and not the
-  conversation. The assistant cannot choose what is searched: it names one
-  transaction, and Saldo reads the name. The search runs on ChatGPT's own
-  search index rather than fetching pages live, and OpenAI's search service
-  sees the name.
+  account, category, PIX message, payee name, imported enrichment or other
+  transaction, and not the conversation. The assistant cannot choose what is
+  searched: it names one transaction, and Saldo reads the name. When Saldo
+  will not search that transaction, the answer shows **Did not search the web:
+  Saldo only searches a card purchase's merchant**, and nothing is sent. The
+  search runs on ChatGPT's own search index rather than fetching pages live,
+  and OpenAI's search service sees the name.
 - **People are not searched.** Saldo searches nothing for a payment to a CPF,
   for a name that is yours or that your ledger has seen paid to or from a CPF,
-  or one that holds a CPF. The assistant is told only that it was a person, or
-  that there was nothing to search, and asks you. A merchant's or company's
-  name can still be a person's own name (a small trader's, say) that Saldo has
-  no way to recognize.
+  or one that holds a CPF, whether in the whole name or in the part of it that
+  would be sent. The assistant is told only that it was a person, or that
+  there was nothing to search, and asks you. A merchant's name can still be a
+  person's own name (a small trader's, say) that Saldo has no way to
+  recognize.
 - **Limits.** One question makes at most five web lookups. Saldo cannot limit
   how many searches ChatGPT runs for one; it rejects an answer that reports
   more than three, one larger than Saldo reads, one longer than about 1,500
@@ -848,7 +854,8 @@ ID the tool reads `transactions.payment_data_json` and takes the receiver's
 `documentNumber` for money going out (`DEBIT`, or a negative amount when the
 type is missing) and the payer's for money coming in. A document that core's
 `isPersonDocument` (`company-registry.ts`) calls a person's, typed `CPF` in any
-case or of 11 digits, is `{ kind: "individual" }` with no request and no number
+case or of 11 digits once the separators a CPF in text may have (spaces, dot,
+slash, any dash) are dropped, is `{ kind: "individual" }` with no request and no number
 in the result; a missing, unreadable or invalid one, or an unknown ID, is
 `{ kind: "unknown" }`. Only a CNPJ that `normalizeCnpj` in
 `packages/core/src/company-registry.ts` accepts (14 characters, letters
@@ -856,17 +863,24 @@ allowed in the first 12 for the 2026 alphanumeric form, Receita Federal's
 check digits) is looked up, as `GET https://minhareceita.org/<CNPJ>` with
 `redirect: "manual"` (any 3xx, or an answer from another origin, is refused),
 an 8-second timeout, a 1 MiB cap, `Accept: application/json` and a
-`Saldo/<version>` User-Agent. At most two requests are in flight, and starts
-go through one queue, each at least 150 ms after the one before it actually
-started (the clock and the wait can be injected, for tests); the first 429
-ends the batch with a per-item error, as do 404 (no such
+`Saldo/<version>` User-Agent. At most two requests are in flight. Every request
+of the run goes through the start gate of the one registry client the service
+makes (`withRegistryClient` in `companies.ts`), shared by every call and
+question: each is sent at least 150 ms after the one before it was sent, the
+start recorded at dispatch (the clock and the wait can be injected, for
+tests); the first 429 ends the batch with a per-item error, a request waiting
+at the gate sending nothing more, as do 404 (no such
 company), 5xx, network failures and timeouts, each as a plain sentence. The
 answer is parsed with zod into Saldo's own record (partners, addresses and
 contacts are dropped) and its text is stripped of control and format
 characters and of CPF-shaped numbers (a sole trader's company, an MEI, is
 registered under the owner's name and CPF: 3, 3, 3 and 2 digits, apart by
 nothing or a dot, slash or dash with spaces allowed, and not part of a longer
-number by digit boundaries) and cut to fixed lengths. The bridge's abort signal reaches the
+number by digit boundaries; whitespace is collapsed first, removal repeats
+until `containsCpf` finds none, and the text is checked again once cut to its
+fixed length). `lookupCompanies` cleans every cached record the same way
+before it serves it, fresh or stale, so a row an earlier build saved cannot
+return what today's cleaning drops; this needs no migration. The bridge's abort signal reaches the
 requests, so a stopped answer cancels them; everything the tool needs from the
 read connection is read before its first request, since the bridge closes that
 connection as soon as the call is stopped. The result goes through
@@ -887,27 +901,40 @@ returned but not saved), and given only when `SALDO_READ_ONLY` is off.
 `web-lookup.ts` defines `company_web_lookup`, offered when the host passes
 `webLookup: true` to the service (the backend does); like `company_lookup` it
 is not a registry capability. It is a sealed lookup. The strict schema takes
-one `transactionId`. `searchedName` reads, before any request, from
-`classified_transactions`: the counterparty's document with
-`counterpartyDocument` from `companies.ts` (a person's is
-`{ kind: "individual" }`; a CNPJ comes with the name stored beside it). The
-candidate is that stored name when the counterparty is a CNPJ; otherwise, only
-for a card purchase (`cardPurchase`: account type `CREDIT`, no payer or
-receiver in the payment data, neither `operation_type` nor the payment data's
-`paymentMethod` a transfer rail (`PIX`, `TED`, `DOC`, `TEF`, `TRANSF...`) or a
-bill (`BOLETO`, `CONVENIO`, `ARRECADA...`), and no description, raw or
-effective, naming `pix`, `ted`, `doc`, `tef` or `transf...`), the merchant from
-core's `transactionMerchant` (`packages/core/src/analytics.ts`, the Spending
-page's `flowMerchant` rule: the counterparty, else the description without its
-instalment marker); for anything else there is none and the result is
-`{ kind: "unknown" }`. The candidate is cleaned of control and format
-characters and checked whole: a CPF-shaped number in it (`containsCpf`, the
-registry text's rule), or a name equal to one of `readRedactionNames`'s
-`ownerNames` or `personNames` (accents, case and punctuation folded; person
-names come from `isPersonDocument`, the rule `company_lookup` uses), or
-holding a known name of two words or more as whole words, is `individual`;
-only then is it cut to 80 characters (`MAX_LOOKUP_NAME`), and one with no
-letters is `unknown`. Nothing else of the transaction is read. The search is
+one `transactionId`. `searchedName` reads, before any request, one row of
+`classified_transactions` in one query. The counterparty's document comes
+first, with `counterpartyDocument` from `companies.ts`: a person's is
+`{ kind: "individual" }`, and a CNPJ is `{ kind: "company", note }` telling the
+model to use `company_lookup` (`USE_COMPANY_LOOKUP`), with no request, since
+the name stored beside a CNPJ can be anything the payer wrote. Otherwise only a
+card purchase is searched (`cardPurchase`, every field agreeing): account type
+`CREDIT`; `transaction_type` `DEBIT`, the view's own direction for a card
+account (a refund or bill payment is a `CREDIT`, and a row with no type is
+not taken); effective `classification` `expense`; an `effective_category`,
+overrides included, with no transfer or bill word; payment data that is
+absent or an object with no `paymentMethod`, `payer` or `receiver`; an
+`operation_type` that is empty or a card's (`CARTAO...`); and no
+`description`, `description_raw` or `effective_description` with a transfer or
+bill word. The words (`NOT_A_PURCHASE`) are compared folded (no accents, lower
+case): `pix`, `ted`, `doc`, `tef` as words, and `transf`, `boleto`,
+`bloqueto`, `fatura`, `convenio`, `arrecada`, `cobranca`, `pagamento`, `pagto`,
+`pgto`, `payment`, `invest`. Anything else is `{ kind: "unknown" }`. The name
+is the bank's own card text, `description_raw`, else `description`, cleaned of
+control and format characters and without its instalment marker (core's
+`cleanMerchant`, `packages/core/src/analytics.ts`, the rule the Spending page
+groups instalments by); never a counterparty, an enrichment or the effective
+description. The whole name and the name cut to 80 characters
+(`MAX_LOOKUP_NAME`), the one that would be sent, are both checked: a
+CPF-shaped number in either (`containsCpf`, the registry text's rule), or a
+name equal to one of `readRedactionNames`'s `ownerNames` or `personNames`
+(accents, case and punctuation folded; person names come from
+`isPersonDocument`, the rule `company_lookup` uses), or holding a known name
+of two words or more as whole words, is `individual`; a cut name with no
+letters is `unknown`. Nothing else of the transaction is read. Every such
+result is marked declined: the turn reports the call as `declined`, which the
+page shows as "Did not search the web: Saldo only searches a card purchase's
+merchant", apart from `done` (a search was made) and `failed`, and the model
+still reads the result. The search is
 `createWebSearch`: one Responses request through the same client and session,
 under the turn's `connectionId`, model and abort signal, with `refresh: false`
 and `maxBytes`. With `refresh: false` the session's `accessToken` returns the
@@ -930,22 +957,30 @@ conversation or a tool result can never offer web search, and the lookup's
 model never sees the ledger. The stream is read with our limits. Saldo cannot
 limit how many searches the provider runs; it stops reading, and rejects, a
 response that reports more than three `web_search_call` items
-(`MAX_SEARCHES`), streamed or in the completed output. It also rejects one
+(`MAX_SEARCHES`). Items are counted once across the streamed items and the
+completed output, by type and `id` (an item with no `id` counts on its own),
+so a search reported in only one of them still counts. It also rejects one
 over 1 MiB (`MAX_RESPONSE_BYTES`, counted by the event-stream parser before it
-buffers a chunk, which ends the stream with `stream_too_large`) or 32 output
-items (`MAX_ITEMS`), and 45 seconds (`LOOKUP_DEADLINE_MS`), more than 1,500
+buffers a chunk, which ends the stream with `stream_too_large`) or 32 distinct
+output items (`MAX_ITEMS`), and 45 seconds (`LOOKUP_DEADLINE_MS`), more than 1,500
 characters of text (`MAX_SUMMARY_CHARS`) or the turn's Stop each end it; each
 read is raced against the signal, and unknown events and item types are
 ignored. For every request, the parser refuses an event frame over 4 MiB
-before parsing it, and the client reads at most 64 KiB of a failed request's
-body for its error code. A function call, an empty answer, a cut-off stream or
+before parsing it, measured in UTF-8 bytes of the frame without its blank line
+and kept as text arrives, so the same frame passes or fails wherever the
+chunks are cut; the client reads at most 64 KiB of a failed request's body for
+its error code, asking for no more once that much is in and keeping only the
+bytes within it. A function call, an empty answer, a cut-off stream or
 any error becomes a plain lookup error; nothing the lookup does can end the
 turn. Sources are taken only from the answer's `url_citation` annotations:
 never parsed out of the text, and never from a search action's
 `action.sources`, which names pages the answer may not rest on (it is parsed,
 for the live check's counts, and dropped). They are kept only when `https:`,
-with no credentials and at most 500 characters, titles cleaned and cut to 120
-characters, at most five (`MAX_SOURCES`). The result is `{ transactionId, kind:
+with no credentials and at most 500 characters as serialized (`parsed.href`,
+the address opened), titles (else the host) cleaned and cut to 120 characters,
+at most five (`MAX_SOURCES`). `lookupCompanyOnWeb` checks whatever the search
+returned once more with the same `webSource`, which leaves its own output
+unchanged, and gives that one list to the model and the bridge. The result is `{ transactionId, kind:
 "company", searchedFor, summary, sources, note }` or `{ transactionId, kind:
 "company", searchedFor, error }`, through `sanitizeToolValue` and the size caps
 and turn budget like any other; a call that ends in an error is reported to

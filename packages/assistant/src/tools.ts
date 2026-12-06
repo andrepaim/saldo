@@ -49,7 +49,7 @@ export interface ToolBridgeOptions {
   /** Given, the bridge offers `company_lookup` (companies.ts), which makes requests to the public company registry, so
    * it is not a registry capability. It reads in the read context; it saves answers only through `cache`. */
   companies?: CompanyLookupOptions;
-  /** Given, the bridge offers `company_web_lookup` (web-lookup.ts), which sends one merchant or company name from the ledger to
+  /** Given, the bridge offers `company_web_lookup` (web-lookup.ts), which sends one card purchase's merchant name from the ledger to
    * this sealed search. Not a registry capability either. */
   webLookup?: WebSearch;
 }

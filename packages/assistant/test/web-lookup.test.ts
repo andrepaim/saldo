@@ -95,7 +95,7 @@ describe("company_web_lookup", () => {
     insert.run("t-card-untyped", "Yarrow Plenderby", null, null, null);
     insert.run("t-card-long-owner", `${"LOJA INVENTADA ".repeat(5)}QUILLON ZEBEDEE VANTORP`, null, null, null);
     insert.run("t-pix-sole-trader", "Pix enviado Veldrin", null, "PIX", pix({ name: `VELDRIN OSKATH ${dotted}`, documentNumber: { type: "CNPJ", value: SHOP } }));
-    // What is searched: a card purchase's merchant, else only a company's name stored beside its CNPJ; never other text.
+    // What is searched: only a card purchase's own text; a payment to a CNPJ goes to company_lookup instead; never other text.
     const shop = { name: "LOJA DE EXEMPLO LTDA", documentNumber: { type: "CNPJ", value: SHOP } }, paid = (method: string, receiver?: unknown) => JSON.stringify({ payer: me, ...(receiver ? { receiver } : {}), paymentMethod: method });
     insert.run("t-bank-text", "LOJA CANARIO", null, null, null);
     insert.run("t-pix-method-memo", "Pix enviado 10/08 aluguel Plimth", null, null, paid("PIX", { documentNumber: { type: "CNPJ", value: SHOP } }));
