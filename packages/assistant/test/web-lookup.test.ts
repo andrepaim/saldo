@@ -560,6 +560,25 @@ describe("company_web_lookup", () => {
     assert.doesNotMatch(buildInstructions({ now, currency: "BRL", proposals: true, companies: true }), /company_web_lookup/);
   });
 
+  it("bounds a source's serialized URL and its final title, and gives the model and the person the same list", async () => {
+    const wide = `https://wide.example/${"é".repeat(100)}`, host = `${"a".repeat(60)}.${"b".repeat(60)}.example`;
+    assert.ok(wide.length < 500 && host.length > 120);
+    const { provider } = (() => {
+      const events = sealedEvents({ annotations: [citation(wide, "Wide"), citation(`https://${host}/`, null), citation("https://ok.example/", "Ok")] });
+      return { provider: { async *stream() { for await (const event of readResponseStream(chunked(frames(events)))) yield event; } } as ResponsesProvider };
+    })();
+    const outcome = await createWebSearch({ provider, model: "model-a" })("LOJA CANARIO");
+    assert.ok(outcome.ok);
+    assert.deepEqual(outcome.sources.map((source) => source.url), [`https://${host}/`, "https://ok.example/"]);
+    assert.ok(outcome.sources.every((source) => source.url.length <= 500 && Array.from(source.title).length <= 120), JSON.stringify(outcome.sources));
+    // A search that returns anything: the model's list is the one the person is shown.
+    const search: WebSearch = async () => ({ ok: true, summary: "A bakery.", sources: [{ title: "Wide", url: wide }, { title: "", url: `https://${host}/` }, { title: "x".repeat(200), url: "https://ok.example/" }] });
+    const result = await createToolBridge(capabilities, read, { webLookup: search }).run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-card" }) });
+    assert.deepEqual(JSON.parse(result.output).sources, result.sources);
+    assert.deepEqual(result.sources?.map((source) => source.url), [`https://${host}/`, "https://ok.example/"]);
+    assert.ok(result.sources?.every((source) => Array.from(source.title).length <= 120));
+  });
+
   it("is a WebSearch the bridge can be given directly", async () => {
     const search: WebSearch = async () => ({ ok: true, summary: "A bakery.", sources: [{ title: "x", url: "http://not-https.example/" }, { title: "ok", url: "https://ok.example/" }] });
     const result = await createToolBridge(capabilities, read, { webLookup: search }).run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-card" }) });

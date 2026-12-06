@@ -82,15 +82,28 @@ export type WebSearchOutcome = { ok: true; summary: string; sources: WebSource[]
 /** One sealed search for a name. It never throws. */
 export type WebSearch = (name: string, signal?: AbortSignal) => Promise<WebSearchOutcome>;
 
-/** A source that may be shown and opened: https, no credentials, bounded, its title cleaned or else its host. */
+/** A source that may be shown and opened: https, no credentials, its URL as serialized (the one opened) at most MAX_URL
+ * characters, its title cleaned or else its host, at most MAX_TITLE characters, never cut inside a character. Applied
+ * to its own result it changes nothing, so a second check keeps the same list. */
 export function webSource(url: string, title: string | null): WebSource | null {
   if (url.length > MAX_URL) return null;
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname) return null;
-  const cleaned = title ? lookupName(title).slice(0, MAX_TITLE).trim() : "";
-  return { title: cleaned || parsed.hostname, url: parsed.href };
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname || parsed.href.length > MAX_URL) return null;
+  const bound = (text: string) => { let cut = text.slice(0, MAX_TITLE); if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); return cut.trim(); };
+  return { title: bound((title ? bound(lookupName(title)) : "") || parsed.hostname), url: parsed.href };
 }
+
+/** The sources the model is given and the person is shown, one list: each checked by webSource, the same URL once, at
+ * most MAX_SOURCES. */
+const checkedSources = (sources: Array<{ url: string; title: string | null }>) => {
+  const kept = new Map<string, WebSource>();
+  for (const { url, title } of sources) {
+    const source = typeof url === "string" ? webSource(url, typeof title === "string" ? title : null) : null;
+    if (source && !kept.has(source.url) && kept.size < MAX_SOURCES) kept.set(source.url, source);
+  }
+  return [...kept.values()];
+};
 
 const MESSAGES = {
   quota: "ChatGPT's usage limit for apps has been reached, so the web lookup did not run.",
@@ -189,13 +202,9 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       // action's source list, which names pages the answer may not rest on.
       const citations = messages.flatMap(urlCitations);
       report.citations = citations.length;
-      const sources = new Map<string, WebSource>();
-      for (const { url, title } of citations) {
-        const source = webSource(url, title);
-        if (source && !sources.has(source.url) && sources.size < MAX_SOURCES) sources.set(source.url, source);
-      }
-      report.sources = sources.size;
-      return finish({ ok: true, summary, sources: [...sources.values()] });
+      const sources = checkedSources(citations);
+      report.sources = sources.length;
+      return finish({ ok: true, summary, sources });
     } catch (error) {
       if (signal?.aborted) return finish(fail(MESSAGES.stopped));
       if (stopped) return finish(fail(MESSAGES[stopped]));
@@ -288,5 +297,7 @@ export async function lookupCompanyOnWeb(db: SqliteDatabase, args: z.infer<typeo
   const outcome = await search(searched.name, signal);
   // A lookup error is the call's result for the model, and a failed lookup for the person.
   if (!outcome.ok) return { value: { transactionId, kind: "company", searchedFor: searched.name, error: outcome.error }, sources: [], failed: true };
-  return { value: { transactionId, kind: "company", searchedFor: searched.name, summary: outcome.summary, sources: outcome.sources, note: NOTE }, sources: outcome.sources };
+  // Checked here whatever the search returned, so the model and the person get the same list.
+  const sources = checkedSources(Array.isArray(outcome.sources) ? outcome.sources : []);
+  return { value: { transactionId, kind: "company", searchedFor: searched.name, summary: outcome.summary, sources, note: NOTE }, sources };
 }
