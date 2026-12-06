@@ -271,7 +271,11 @@ describe("rules in a change batch", () => {
     createCategory(db, "Invented short-lived");
     const draft = createChangeBatch(db, { title: "Gone", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Invented short-lived" }] });
     db.prepare("DELETE FROM categories WHERE name = 'Invented short-lived'").run();
-    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/no longer exists/));
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/changed since/));
+    // Read again, the draft says Apply will be refused, and it is.
+    const fresh = getChangeBatch(db, draft.id)!;
+    assert.match(fresh.rules[0].preview!.conflict ?? "", /The category Invented short-lived no longer exists/);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: fresh.revision! }), conflict(/no longer exists/));
     assert.deepEqual(listLocalRules(db), []);
   });
 
@@ -292,5 +296,32 @@ describe("rules in a change batch", () => {
     assert.deepEqual(["c1", "c5", "c7"].map((id) => shown(db, id).category), ["Health", "Health", "Health"]);
     // A batch without rules needs none, as before.
     assert.equal(createChangeBatch(db, { title: "One", source: "cli", changes: [{ transactionId: "taxi", category: "Health" }] }).revision, null);
+  });
+
+  it("refuses a revision read while a declared category existed, once applying would create it", () => {
+    createCategory(db, "Invented Desk");
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    assert.deepEqual(draft.pendingCategories, []);
+    db.prepare("DELETE FROM categories WHERE name = 'Invented Desk'").run();
+    const fresh = getChangeBatch(db, draft.id)!;
+    assert.deepEqual(fresh.pendingCategories, ["Invented Desk"]);
+    assert.notEqual(fresh.revision, draft.revision);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/changed since/));
+    assert.deepEqual([findCategory(db, "Invented Desk"), listLocalRules(db)], [undefined, []]);
+    assert.deepEqual(applyChangeBatch(db, draft.id, { revision: fresh.revision! }).createdCategories, ["Invented Desk"]);
+    assert.equal(shown(db, "c1").category, "Invented Desk");
+  });
+
+  it("previews and applies the category's spelling as stored when it is created otherwise after drafting, and refuses the older revision", () => {
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    assert.deepEqual([draft.pendingCategories, draft.rules[0].preview!.sample[0].after.category], [["Invented Desk"], "Invented Desk"]);
+    createCategory(db, "INVENTED DESK");
+    const fresh = getChangeBatch(db, draft.id)!;
+    assert.deepEqual([fresh.pendingCategories, fresh.rules[0].category, fresh.rules[0].preview!.sample[0].after.category], [[], "INVENTED DESK", "INVENTED DESK"]);
+    assert.notEqual(fresh.revision, draft.revision);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/changed since/));
+    const applied = applyChangeBatch(db, draft.id, { revision: fresh.revision! });
+    assert.deepEqual([applied.createdCategories, applied.rules[0].category, listLocalRules(db)[0].category], [[], "INVENTED DESK", "INVENTED DESK"]);
+    assert.equal(shown(db, "c1").category, fresh.rules[0].preview!.sample[0].after.category);
   });
 });

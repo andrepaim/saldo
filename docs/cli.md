@@ -278,10 +278,13 @@ A batch the desktop chat drafts may also carry rules to add
 and how many would change; once applied, with the `ruleId` it added; once
 undone, with `undo` saying whether that rule was `removed`, or left because it
 was `changed` or `deleted` meanwhile. A draft with rules also has a
-`revision`, a fingerprint of every rule's preview, and is applied only with it:
+`revision`, a fingerprint of every rule's preview, of the categories applying
+would create (`pendingCategories`) and of each rule's category as Apply would
+write it (a category's stored spelling), and is applied only with it:
 `batch apply <batch-id> --revision <revision> --yes`. Without one Apply
 refuses with `VALIDATION_ERROR`; if the preview changed since (a sync brought
-more matching transactions, say), with `CONFLICT`, the new `revision` and the
+more matching transactions, or a category it uses was created or deleted, say),
+with `CONFLICT`, the new `revision` and the
 `rules` as they are now in its details, and nothing is applied. Apply adds the
 rules in the same transaction as the changes and refuses, with `CONFLICT`, a
 rule that a stored rule already decides for the same transactions; undo

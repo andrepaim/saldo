@@ -811,8 +811,11 @@ read with the view's own predicate and precedence: the transactions the rule
 matches now, how many would change, how many keep their own override or the
 draft's own change, a sample of the latest with what each shows now and
 `after` Apply, for both category and classification, and whether Apply would
-refuse the rule (`conflict`). The batch's `revision` fingerprints every rule's
-preview; the card sends it back with Apply, which core checks in the same
+refuse the rule (`conflict`). Core resolves the draft's categories once per
+read (the declared ones applying would create, and each rule's category in its
+stored spelling) and uses that one answer for the preview, `pendingCategories`
+and what Apply writes. The batch's `revision` fingerprints every rule's
+preview and that resolution; the card sends it back with Apply, which core checks in the same
 write transaction and refuses with `CONFLICT` when the preview changed, and the
 card then shows the batch as it is now. Once applied, each rule records the
 `ruleId` and random `ruleUid` it added; once

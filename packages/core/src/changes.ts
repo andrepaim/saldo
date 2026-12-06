@@ -322,7 +322,7 @@ function overlaidView(db: SqliteDatabase) {
 /** What each of a draft's rules does if the draft is applied now, read from the view itself (see `overlaidView`): what
  * each matched transaction shows with the draft's own changes alone, with this rule added to them, and with the whole
  * draft. */
-function previewRules(db: SqliteDatabase, rules: BatchRule[], items: ChangeBatch["items"]): { rules: Array<BatchRule & { preview: RulePreview }>; revision: string | null } {
+function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, pending, missing }: ResolvedCategories): { rules: Array<BatchRule & { preview: RulePreview }>; revision: string | null } {
   if (!rules.length) return { rules: [], revision: null };
   const matched = rules.map((rule) => localRuleMatches(db, rule)), all = [...new Set(matched.flat())];
   const rows = new Map((db.prepare(`
@@ -349,21 +349,25 @@ function previewRules(db: SqliteDatabase, rules: BatchRule[], items: ChangeBatch
       const outcome = mine.category !== base.category || mine.classification !== base.classification ? "change" : shadowed ? (item ? "proposal" : "own") : "same";
       return [{ id, date: row.date, description: row.description, amount: row.amount, currency: row.currency, category: row.category, classification: row.classification, after, outcome }];
     });
-    return { matches, conflict: ruleConflict(db, rule, "apply")?.message ?? null };
+    return { matches, conflict: ruleConflict(db, rule, "apply")?.message ?? (missing[index] ? missingCategory(rule.category!) : null) };
   });
-  // Over every match, not only the sample: a transaction synced since the preview was read changes it.
-  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 1, rules, previews }), rules: rules.map((rule, index) => {
+  // Over every match, not only the sample: a transaction synced since the preview was read changes it. And over the
+  // categories Apply creates and the spelling of each rule's, which a category created or deleted since changes.
+  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 2, rules, previews, pending }), rules: rules.map((rule, index) => {
     const { matches, conflict } = previews[index], count = (outcome: RuleMatch["outcome"]) => matches.filter((match) => match.outcome === outcome).length;
     return { ...rule, preview: { count: matches.length, changes: count("change"), own: count("own"), proposal: count("proposal"), sample: matches.slice(0, RULE_SAMPLE), conflict } };
   }) };
 }
 
-/** Adds one of an applying batch's rules, as approved, and returns it with the rule's ID. */
+const missingCategory = (name: string) => `The category ${name} no longer exists. Nothing was changed. Discard this proposal.`;
+
+/** Adds one of an applying batch's rules, as approved (its category resolved as `resolveCategories` does, and created
+ * by now if pending), and returns it with the rule's ID. */
 function addBatchRule(db: SqliteDatabase, rule: BatchRule, createdAt: string): BatchRule {
   const conflict = ruleConflict(db, rule, "apply");
   if (conflict) throw new SaldoError("CONFLICT", conflict.message, 4, 409, { ruleId: conflict.rule.id });
-  const category = rule.category === null ? null : findCategory(db, rule.category)?.name ?? null;
-  if (rule.category !== null && !category) throw new SaldoError("CONFLICT", `The category ${rule.category} no longer exists. Nothing was changed. Discard this proposal.`, 4, 409, { category: rule.category });
+  const category = rule.category;
+  if (category !== null && findCategory(db, category)?.name !== category) throw new SaldoError("CONFLICT", missingCategory(category), 4, 409, { category });
   const ruleUid = randomUUID();
   const result = db.prepare(`INSERT INTO local_rules (description_key, account_type, transaction_type, rail, classification, category, created_at, uid)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(rule.descriptionKey, rule.accountType, rule.direction, rule.rail, rule.classification, category, createdAt, ruleUid);
@@ -527,6 +531,17 @@ function categoriesToCreate(db: SqliteDatabase, declared: string[]) {
   return created;
 }
 
+/** A draft's categories as one read finds them: `pending`, the declared ones applying would create now; each rule with
+ * its category as Apply would write it, the stored category's own spelling, else the pending one it names (`missing`
+ * when neither exists, which Apply refuses). The preview, the card's new categories, the revision and Apply all use
+ * this one answer. */
+type ResolvedCategories = { pending: string[]; rules: BatchRule[]; missing: boolean[] };
+function resolveCategories(db: SqliteDatabase, declared: string[], rules: BatchRule[]): ResolvedCategories {
+  const pending = categoriesToCreate(db, declared), same = db.prepare("SELECT ? = ? COLLATE NOCASE").pluck();
+  const names = rules.map((rule) => rule.category === null ? null : findCategory(db, rule.category)?.name ?? pending.find((name) => same.get(name, rule.category)) ?? null);
+  return { pending, rules: rules.map((rule, index) => ({ ...rule, category: names[index] ?? rule.category })), missing: names.map((name, index) => rules[index].category !== null && name === null) };
+}
+
 export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | null {
   const row = db.prepare(`
     SELECT id, title, summary, source, status, created_categories_json AS createdCategoriesJson, rules_json AS rulesJson,
@@ -539,11 +554,12 @@ export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | nu
   const rows = db.prepare(`SELECT transaction_id AS transactionId, before_json AS beforeJson, after_json AS afterJson, preview_json AS previewJson FROM change_batch_items WHERE batch_id = ? ORDER BY position`).all(id) as Array<Record<string, unknown>>;
   const items = rows.map((item) => ({ transactionId: String(item.transactionId), before: parseJson<OverrideSnapshot>(item.beforeJson), after: parseJson<OverrideSnapshot>(item.afterJson), preview: parseJson<Record<string, unknown>>(item.previewJson) }));
   const createdCategories = parseJson<string[]>(createdCategoriesJson), rules = parseJson<BatchRule[]>(rulesJson);
-  const previewed = batch.status === "draft" ? previewRules(db, rules, items) : { rules, revision: null };
+  const categories = batch.status === "draft" ? resolveCategories(db, createdCategories, rules) : null;
+  const previewed = categories ? previewRules(db, items, categories) : { rules, revision: null };
   return {
     ...batch,
     createdCategories,
-    pendingCategories: batch.status === "draft" ? categoriesToCreate(db, createdCategories) : [],
+    pendingCategories: categories?.pending ?? [],
     items,
     ...previewed,
   };
@@ -606,7 +622,8 @@ export function applyChangeBatch(db: SqliteDatabase, id: string, options: ApplyC
       throw new SaldoError("CONFLICT", "This changed since you last looked: its rules now match other transactions, or would change them otherwise. Nothing was changed. Check it again, then apply.",
         4, 409, { batchId: id, revision: batch.revision, rules: batch.rules });
     }
-    const created = categoriesToCreate(db, batch.createdCategories);
+    // As the batch was just read: the categories it lists as new, and its rules with their categories as resolved then.
+    const created = batch.pendingCategories;
     for (const category of created) createCategory(db, category);
     const appliedAt = new Date().toISOString();
     for (const item of batch.items) {
