@@ -43,8 +43,8 @@ describe("change API", () => {
     assert.equal(read.statusCode, 200);
     const [rule] = read.json().rules;
     assert.deepEqual([rule.description, rule.category, rule.ruleId], ["shop", "Groceries", undefined]);
-    assert.deepEqual({ ...rule.preview, sample: rule.preview.sample.map((match: { id: string; category: string; outcome: string }) => [match.id, match.category, match.outcome]) },
-      { count: 1, changes: 1, own: 0, proposal: 0, conflict: null, sample: [["txn", "Shopping", "change"]] });
+    assert.deepEqual({ ...rule.preview, sample: rule.preview.sample.map((match: { id: string; category: string; after: { category: string }; outcome: string }) => [match.id, match.category, match.after.category, match.outcome]) },
+      { count: 1, changes: 1, own: 0, proposal: 0, conflict: null, sample: [["txn", "Shopping", "Groceries", "change"]] });
     const listed = (await app.inject({ method: "GET", url: "/api/change-batches?status=draft" })).json() as Array<{ id: string; changeCount: number; ruleCount: number }>;
     assert.deepEqual(listed.filter((row) => row.id === draft.id).map((row) => [row.changeCount, row.ruleCount]), [[0, 1]]);
     assert.deepEqual(listLocalRules(db), []);

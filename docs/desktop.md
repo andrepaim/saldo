@@ -806,8 +806,9 @@ uses (SQLite's `NOCASE`), so the page never decides itself which are new. For
 a draft each of its `rules` carries a `preview` that core computes on every
 read with the view's own predicate and precedence: the transactions the rule
 matches now, how many would change, how many keep their own override or the
-draft's own change, a sample of the latest, and whether Apply would refuse the
-rule (`conflict`). Once applied, each rule records the `ruleId` it added; once
+draft's own change, a sample of the latest with what each shows now and
+`after` Apply, for both category and classification, and whether Apply would
+refuse the rule (`conflict`). Once applied, each rule records the `ruleId` it added; once
 undone, `undo` says whether it was `removed`, or left because it had
 `changed` or been `deleted`. The page
 decides the batch through the existing

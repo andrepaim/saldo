@@ -18,7 +18,9 @@ type Item = { transactionId: string; preview: { date?: unknown; description?: un
 // by the ledger's own rules, of the transactions it matches now and what applying does to each (see core's
 // RulePreview); once undone, `undo` says whether the rule was removed or left because it had changed meanwhile.
 type RuleUndo = "removed" | "changed" | "deleted";
-type RuleMatch = { id: string; date: string; description: string; amount: number; currency: string; category: string; classification: string; outcome: "change" | "same" | "own" | "proposal" };
+// `category` and `classification`: what the transaction shows now; `after`: what it shows once the proposal is applied.
+type RuleMatch = { id: string; date: string; description: string; amount: number; currency: string; category: string; classification: string;
+  after: { category: string; classification: string }; outcome: "change" | "same" | "own" | "proposal" };
 type Rule = {
   description: string; category: string | null; classification: string | null; accountType: string | null; direction: string | null; rail: string | null;
   undo?: RuleUndo; preview?: { count: number; changes: number; own: number; proposal: number; sample: RuleMatch[]; conflict: string | null };
@@ -80,8 +82,15 @@ const matchCount = ({ count, changes, own, proposal }: NonNullable<Rule["preview
   own ? `${own === 1 ? "1 keeps the category or type set for it" : `${own} keep the category or type set for them`}.` : "",
   proposal ? `${proposal === 1 ? "1 is" : `${proposal} are`} already changed above.` : "",
 ].filter(Boolean).join(" ");
-const outcomeOf = (rule: Rule, match: RuleMatch) => match.outcome === "own" ? "Keeps its own" : match.outcome === "proposal" ? "Changed above"
-  : match.outcome === "same" ? "No change" : rule.category && rule.category !== match.category ? `${match.category} → ${rule.category}` : `→ ${targetOf(rule)}`;
+// What applying does to a matched transaction, field by field, as the server worked it out with the ledger's own rules:
+// a rule's type can move the category too, and a category the transaction has of its own can keep its type.
+const typeOf = (value: string) => CLASSIFICATIONS[value] ?? value;
+const outcomeOf = (match: RuleMatch) => {
+  if (match.outcome !== "change") return match.outcome === "own" ? "Keeps its own" : match.outcome === "proposal" ? "Changed above" : "No change";
+  const moves = [match.category !== match.after.category ? `${match.category} → ${match.after.category}` : "",
+    match.classification !== match.after.classification ? `${typeOf(match.classification)} → ${typeOf(match.after.classification)}` : ""].filter(Boolean);
+  return moves.length ? moves.join("; ") : "No change";
+};
 // What undo did to a rule it did not remove.
 const LEFT: Record<Exclude<RuleUndo, "removed">, string> = { changed: "Left as it is.", deleted: "It had already been deleted." };
 // What undo did to the rules, `left` of them changed meanwhile and so not removed.
@@ -107,7 +116,7 @@ function RuleRow({ rule, open }: { rule: Rule; open: boolean }) {
           <td className="chat-proposal-date">{match.date ? day(match.date) : ""}</td>
           <td>{match.description || "Transaction"}</td>
           <td className="amount">{match.currency ? moneyLabel(match.amount, match.currency) : match.amount.toFixed(2)}</td>
-          <td>{outcomeOf(rule, match)}</td>
+          <td>{outcomeOf(match)}</td>
         </tr>)}</tbody>
       </table>
     </div>}
