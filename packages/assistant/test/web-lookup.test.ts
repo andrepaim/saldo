@@ -126,6 +126,13 @@ describe("company_web_lookup", () => {
     card.run("t-card-override-category", "LOJA CANARIO", null, "DEBIT", null);
     card.run("t-card-raw", "Canario pets", "LOJA CANARIO 01/03", "DEBIT", null);
     card.run("t-card-enriched", "LOJA CANARIO", null, "DEBIT", null);
+    // Names whose cut to the longest a lookup sends ends on a known person's name, or turns a longer number into a
+    // CPF-shaped one; and a person the ledger knows only from a payment whose document is an untyped, slash-grouped CPF.
+    card.run("t-card-cut-owner", `${"M".repeat(MAX_LOOKUP_NAME - 24)} QUILLON ZEBEDEE VANTORPZZ`, null, "DEBIT", null);
+    card.run("t-card-cut-digits", `${"M".repeat(MAX_LOOKUP_NAME - 12)} ${"4".repeat(12)}`, null, "DEBIT", null);
+    const slashed = cpf("314159265"), grouped = `${slashed.slice(0, 3)}/${slashed.slice(3, 6)}/${slashed.slice(6, 9)}/${slashed.slice(9)}`;
+    insert.run("t-pix-slashed", "Pix enviado Ulmer", null, "PIX", pix({ name: "Ulmer Grastow", documentNumber: { value: grouped } }));
+    card.run("t-card-slashed", "ULMER GRASTOW", null, "DEBIT", null);
     const overrides = db.prepare("INSERT INTO transaction_overrides (transaction_id, classification, category_name, updated_at) VALUES (?, ?, ?, '2026-08-20')");
     overrides.run("t-card-override-class", "internal_transfer", null);
     overrides.run("t-card-override-category", null, "Transfers");
@@ -264,7 +271,8 @@ describe("company_web_lookup", () => {
     assert.deepEqual(await run("t-pix-nodoc"), { transactionId: "t-pix-nodoc", kind: "unknown" });
     assert.deepEqual(await run("t-blank"), { transactionId: "t-blank", kind: "unknown" });
     // The known-person list takes a CPF as company_lookup does; the whole name is compared, before it is cut to 80.
-    for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+    // The name that would be sent is checked too, once cut; and a document's CPF separators are the ones text has.
+    for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner", "t-card-cut-owner", "t-card-cut-digits", "t-pix-slashed", "t-card-slashed"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
     const again = createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
     assert.deepEqual(JSON.parse((await again.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-nowhere" }) })).output),
       { transactionId: "t-nowhere", kind: "unknown", error: "There is no transaction with this id." });

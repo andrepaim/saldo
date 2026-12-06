@@ -7,8 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
-  COMPANY_REGISTRY, type CompanyCacheEntry, CompanyRegistryError, cnpjCheckDigits, createCompanyRegistryClient, FOUND_TTL_MS, lookupCompanies, normalizeCnpj,
-  NOT_FOUND_TTL_MS, readCompanyCache, type RegistryFetch, writeCompanyCache,
+  COMPANY_REGISTRY, type CompanyCacheEntry, CompanyRegistryError, cnpjCheckDigits, containsCpf, createCompanyRegistryClient, FOUND_TTL_MS, isPersonDocument, lookupCompanies,
+  normalizeCnpj, NOT_FOUND_TTL_MS, readCompanyCache, type RegistryFetch, writeCompanyCache,
 } from "../src/company-registry.js";
 import { connectDatabase, openDatabase } from "../src/database.js";
 
@@ -58,6 +58,18 @@ describe("CNPJ validation", () => {
     for (const value of [wrong, `${ALPHA.slice(0, 12)}53`, NUMERIC.slice(1), `${NUMERIC}0`, `${ALPHA.slice(0, 12)}3A`, "0".repeat(14), "1".repeat(14),
       `${NUMERIC.slice(0, 4)}#${NUMERIC.slice(5)}`, `${NUMERIC.slice(0, 4)}Ç${NUMERIC.slice(5)}`, "", "x".repeat(50)]) assert.equal(normalizeCnpj(value), null, value);
     for (const value of [Number(NUMERIC), null, undefined, { value: NUMERIC }]) assert.equal(normalizeCnpj(value), null);
+  });
+});
+
+describe("a person's document", () => {
+  it("is a typed CPF, or any value that text would call a CPF, with the same separators", () => {
+    const person = "31415926535", group = (separator: string) => [person.slice(0, 3), person.slice(3, 6), person.slice(6, 9), person.slice(9)].join(separator);
+    for (const value of [person, group("."), group("/"), group(" "), group("   "), group(" / "), group("–"), `${group(".").slice(0, 11)}/${person.slice(9)}`, ` ${person} `]) {
+      assert.equal(containsCpf(`NAME ${value}`), true, value);
+      assert.equal(isPersonDocument({ value }), true, value);
+    }
+    assert.equal(isPersonDocument({ type: " cpf ", value: "anything" }), true);
+    for (const value of [NUMERIC, punctuated(NUMERIC), person.slice(0, 10), `${person}0`]) assert.equal(isPersonDocument({ value }), false, value);
   });
 });
 

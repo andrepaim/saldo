@@ -64,13 +64,16 @@ export function normalizeCnpj(value: unknown): string | null {
   return cnpjCheckDigits(cnpj.slice(0, 12)) === cnpj.slice(12) ? cnpj : null;
 }
 
+// The characters a CPF's digit groups may be apart by, in a document and in text alike: spaces, dot, slash, any dash.
+const CPF_SEPARATORS = String.raw`[\s./\p{Pd}]`;
+
 /** Whether a payment-data `documentNumber` is a private person's (a CPF): typed CPF in any case or spacing, or, whatever
- * its type says, a value of 11 digits once spaces, dots and dashes are dropped. The one rule for company_lookup, the web
- * lookup's list of known people and the output redaction's person names. */
+ * its type says, a value of 11 digits once CPF_SEPARATORS are dropped, so every value containsCpf would find in text.
+ * The one rule for company_lookup, the web lookup's list of known people and the output redaction's person names. */
 export function isPersonDocument(document: unknown): boolean {
   if (!document || typeof document !== "object") return false;
   const { type, value } = document as { type?: unknown; value?: unknown };
-  const digits = (typeof value === "string" ? value : typeof value === "number" ? String(value) : "").replace(/[\s.-]/g, "");
+  const digits = (typeof value === "string" ? value : typeof value === "number" ? String(value) : "").replace(new RegExp(CPF_SEPARATORS, "gu"), "");
   return (typeof type === "string" && type.trim().toUpperCase() === "CPF") || /^\d{11}$/.test(digits);
 }
 
@@ -86,14 +89,16 @@ export interface CompanyRecord {
 // Control, format (bidirectional marks, zero-width characters), private-use and lone surrogate code points.
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 // A CPF, bare or punctuated: 3, 3, 3 and 2 digits, each group apart by nothing or one dot, slash or dash, with a space
-// either side allowed. A sole trader's company (MEI) is registered under the owner's name followed by their CPF, and
-// Saldo never returns a CPF, so any CPF-shaped number is dropped from registry text. Digit-boundary aware: a digit right
-// before or after it, or one past a single dot, slash or dash, makes it part of a longer number (a CNPJ, a code), kept.
+// either side allowed (CPF_SEPARATORS, the ones isPersonDocument drops), in text whose whitespace is collapsed first so
+// any run of spaces counts as one. A sole trader's company (MEI) is registered under the owner's name followed by
+// their CPF, and Saldo never returns a CPF, so any CPF-shaped number is dropped from registry text. Digit-boundary
+// aware: a digit right before or after it, or one past a single dot, slash or dash, makes it part of a longer number (a
+// CNPJ, a code), kept.
 const CPF_SEPARATOR = String.raw`\s?[./\p{Pd}]?\s?`;
 const CPF_SOURCE = String.raw`(?<!\d[./\p{Pd}]?)\d{3}${CPF_SEPARATOR}\d{3}${CPF_SEPARATOR}\d{3}${CPF_SEPARATOR}\d{2}(?![./\p{Pd}]?\d)`;
 const CPF_LIKE = new RegExp(CPF_SOURCE, "gu");
 /** Whether `text` holds a CPF-shaped number, by the rule registry text is cleaned with. */
-export const containsCpf = (text: string) => new RegExp(CPF_SOURCE, "u").test(text);
+export const containsCpf = (text: string) => new RegExp(CPF_SOURCE, "u").test(text.replace(/\s+/g, " "));
 /** Registry text as data: normalised, without control or format characters or CPF-shaped numbers, whitespace
  * collapsed, at most `max` code points. Empty becomes null. */
 function clean(value: unknown, max: number): string | null {
