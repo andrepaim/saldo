@@ -257,7 +257,14 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     return getChangeBatch(db, id) ?? reply.code(404).send({ error: "Change batch not found" });
   });
   app.post("/api/change-batches", async (request) => createChangeBatch(db, { ...batchSchema.parse(request.body), source: "dashboard" }));
-  for (const [action, handler] of Object.entries({ apply: applyChangeBatch, undo: undoChangeBatch, discard: discardChangeBatch })) {
+  // Apply takes the `revision` of the draft the person checked: a draft with rules is applied only while its preview is
+  // still that one (see core's applyChangeBatch).
+  app.post("/api/change-batches/:id/apply", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const { revision } = z.object({ revision: z.string().min(1).max(200).optional() }).strict().parse(request.body ?? {});
+    return applyChangeBatch(db, id, { revision });
+  });
+  for (const [action, handler] of Object.entries({ undo: undoChangeBatch, discard: discardChangeBatch })) {
     app.post(`/api/change-batches/:id/${action}`, async (request) => {
       const { id } = z.object({ id: z.string() }).parse(request.params);
       return handler(db, id);

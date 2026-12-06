@@ -54,7 +54,7 @@ describe("output redaction mode", () => {
 
   it("leaves opaque IDs, dates, numbers and field names alone", () => {
     const value = { id: "00112233-4455-6677-8899-aabbccddeeff", transactionId: "12345678901", account_id: "acct-1234567", date: "2026-08-03",
-      at: "2026-08-03T10:11:12.000Z", amount: 12345678, ok: true, description: "Pix 12345678901", byCategory: { "Zorbina Quuxwell": 1, "2026-08": 2 } };
+      at: "2026-08-03T10:11:12.000Z", revision: "0123456789abcdef0123456789abcdef", amount: 12345678, ok: true, description: "Pix 12345678901", byCategory: { "Zorbina Quuxwell": 1, "2026-08": 2 } };
     assert.deepEqual(redactor.value(value), { ...value, description: "Pix [TAX_ID]", byCategory: { "[COUNTERPARTY]": 1, "2026-08": 2 } });
   });
 

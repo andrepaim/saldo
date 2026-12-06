@@ -127,7 +127,9 @@ What the MCP server does not expose: sync, doctor, transaction edit and reset,
 categories, adding or deleting rules (`rule_list` only reads them, with how
 many transactions each matches now), owner aliases, enrichment, plan editing
 and the classification review queue. Corrections go through `batch_draft`, a preview,
-and `batch_apply`. The plan tools read only a month that already exists; for a
+and `batch_apply`. A draft that adds rules (only the desktop chat drafts one)
+is applied only with the `revision` that `batch_show` gave with its rules'
+preview, and only while that preview is unchanged. The plan tools read only a month that already exists; for a
 month never opened, they return `NOT_FOUND` and ask you to run
 `saldo plan show --month <month>` once.
 

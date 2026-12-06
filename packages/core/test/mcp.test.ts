@@ -8,6 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { createCategory } from "../src/categories.js";
+import { createChangeBatch } from "../src/changes.js";
 import { openDatabase } from "../src/database.js";
 import { addLocalRule } from "../src/local-rules.js";
 import { sanitizeToolValue } from "../src/mcp/server.js";
@@ -97,6 +98,21 @@ describe("saldo mcp over stdio", () => {
     const second = await call(client, "batch_draft", { title: "Discard me", changes: [{ transactionId: "t-pix", classification: "expense" }] });
     assert.equal((await call(client, "batch_discard", { id: second.value.id })).value.status, "discarded");
     assert.deepEqual((await call(client, "batch_list", { status: "draft" })).value, []);
+  });
+
+  it("applies a draft that adds rules only with the revision batch_show gave, which redaction leaves whole", async () => {
+    const db = openDatabase(databasePath);
+    const id = createChangeBatch(db, { title: "Remember", source: "advisor", changes: [], rules: [{ description: "PIX ENVIADO ZORBINA QUUXWELL 123.456.789-01", category: "Groceries" }] }).id;
+    db.close();
+    const client = await connect();
+    const refused = await call(client, "batch_apply", { id });
+    assert.deepEqual([refused.isError, refused.value.error.code], [true, "VALIDATION_ERROR"]);
+    const { revision } = (await call(client, "batch_show", { id })).value as { revision: string };
+    assert.match(revision, /^[0-9a-f]{64}$/);
+    assert.equal((await call(client, "batch_apply", { id, revision: "0".repeat(64) })).value.error.code, "CONFLICT");
+    const applied = await call(client, "batch_apply", { id, revision });
+    assert.equal(applied.value.status, "applied", applied.text);
+    assert.equal((await call(client, "batch_undo", { id })).value.status, "undone");
   });
 
   it("returns structured error codes without stack traces or paths", async () => {

@@ -144,7 +144,7 @@ describe("core migrations", () => {
     const db = openDatabase(databasePath);
     seed(db);
     const draft = createChangeBatch(db, { title: "Before identities", source: "advisor", changes: [], rules: [{ description: "Market", classification: "other" }, { description: "Salary", classification: "income" }] });
-    const applied = applyChangeBatch(db, draft.id);
+    const applied = applyChangeBatch(db, draft.id, { revision: draft.revision! });
     // As a ledger migrated only up to 0008, whose batch recorded no identity for the rules it added.
     db.exec("ALTER TABLE local_rules DROP COLUMN uid");
     db.prepare("UPDATE change_batches SET rules_json = ? WHERE id = ?").run(JSON.stringify(applied.rules.map(({ ruleUid: _uid, ...rule }) => rule)), draft.id);

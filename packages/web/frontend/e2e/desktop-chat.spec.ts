@@ -679,6 +679,9 @@ test.describe("desktop chat", () => {
         .toBe(`I put it under Restaurants for you.\n\n[Proposal "${title}": applied, then undone by the user]`);
     });
 
+    // Another payment to the seeded payee, as a later sync would bring it.
+    const laterPayment = (id: string) => ({ id, account: "bank", date: daysAgo(7), description: `PIX to ${seeded.payee}`, amount: -250, category: "Transfers", type: "DEBIT", rail: "PIX" });
+
     test("a proposal that remembers a payee shows the rule, Apply adds it so a later transaction takes the category, and Undo removes it", async ({ page }) => {
       await acceptNotice(page);
       const description = `PIX to ${seeded.payee}`, rulesTitle = "Invented: remember the cleaner";
@@ -687,7 +690,7 @@ test.describe("desktop chat", () => {
         changes: [{ transactionId: "pix-out-1", category: "Invented Cleaning" }], rules: [{ description, category: "Invented Cleaning" }] } });
       expect(drafted.ok()).toBe(true);
       const id = (await drafted.json()).batchId as string;
-      const later = { id: "e2e-rule-later", account: "bank", date: daysAgo(7), description, amount: -250, category: "Transfers", type: "DEBIT", rail: "PIX" };
+      const later = laterPayment("e2e-rule-later");
       let reply = proposing(id, "Here it is. The rule will also apply to future payments.");
       const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
       try {
@@ -770,6 +773,49 @@ test.describe("desktop chat", () => {
       await card.getByRole("button", { name: "Discard" }).click();
       await expect(card).toContainText("Discarded. Nothing was changed.");
       await expect(card).toContainText("Nothing was remembered.");
+    });
+
+    test("a rule's matches show each field Apply moves, and Apply refuses rules that would now reach more than the card showed", async ({ page }) => {
+      await acceptNotice(page);
+      const description = `PIX to ${seeded.payee}`, rulesTitle = "Invented: count the payee as my own";
+      // The first payment already has the type of its own; the view still infers its category from the bank's, which the
+      // rule's type moves.
+      const own = await page.request.patch("/api/transactions/pix-out-1", { headers: MARKER, data: { classification: "internal_transfer" } });
+      expect(own.ok()).toBe(true);
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle, rules: [{ description, classification: "internal_transfer" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string, later = laterPayment("e2e-rule-synced");
+      await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "Here it is.") }) } });
+      try {
+        await page.goto("/#chat");
+        await ask(page, `${seeded.payee} is me.`);
+        const card = page.getByRole("region", { name: rulesTitle });
+        const remembered = card.getByRole("region", { name: "Remember for next time" });
+        await expect(remembered).toContainText("Matches 2 transactions now; 2 will change.");
+        await expect(remembered.locator("tbody tr", { hasText: "R$250.00" })).toContainText("Uncategorized → Transfers");
+        await expect(remembered.locator("tbody tr", { hasText: "R$250.00" })).not.toContainText("Internal transfer");
+        await expect(remembered.locator("tbody tr", { hasText: "R$150.00" })).toContainText("Uncategorized → Transfers; Expense → Internal transfer");
+
+        // Synced after the card was shown: the rule would reach it too, so Apply changes nothing and the card shows it.
+        expect((await page.request.post(controlUrl("/transactions"), { data: later })).ok()).toBe(true);
+        await card.getByRole("button", { name: "Apply" }).click();
+        await expect(card.getByRole("alert")).toContainText("This changed since you last looked");
+        await expect(card.getByRole("alert")).toContainText("Check it again, then apply.");
+        await expect(card).toContainText("Waiting for your decision. Nothing has changed yet.");
+        await expect(remembered).toContainText("Matches 3 transactions now; 3 will change.");
+        expect(await statusOf(page.request, id)).toBe("draft");
+        expect(await categoryOf(page.request, later.id)).toBe("Uncategorized");
+
+        await card.getByRole("button", { name: "Apply" }).click();
+        await expect(card).toContainText("Applied. You can undo it.");
+        expect(await categoryOf(page.request, later.id)).toBe("Transfers");
+        await card.getByRole("button", { name: "Undo" }).click();
+        await expect(card).toContainText("Undone.");
+        expect(await categoryOf(page.request, "pix-out-2")).toBe("Uncategorized");
+      } finally {
+        await page.request.fetch(controlUrl("/transactions"), { method: "DELETE", data: { id: later.id } });
+        expect((await page.request.post(`/api/change-batches/${(await own.json()).batchId}/undo`, { headers: MARKER })).ok()).toBe(true);
+      }
     });
 
     test("names as new only the categories the server says applying would create", async ({ page }) => {

@@ -106,7 +106,7 @@ export function readRedactionNamesAt(path: string, open?: SqliteDatabase): Redac
   try { return readRedactionNames(db); } finally { db.close(); }
 }
 
-const OPAQUE_KEY = /^(?:id|ids)$|[a-z0-9](?:Id|Ids)$|_ids?$|fingerprint|Fingerprint|^hash$|Hash$/;
+const OPAQUE_KEY = /^(?:id|ids)$|[a-z0-9](?:Id|Ids)$|_ids?$|fingerprint|Fingerprint|^hash$|Hash$|^revision$/;
 /** Fields that hold another party's name: masked whole, and their values are
  * also masked wherever else they appear in the same result. */
 const COUNTERPARTY_KEY = /^(?:enriched_?)?counterparty(?:_?key|_?name)?$|^(?:payer|receiver)(?:_?name)?$/i;

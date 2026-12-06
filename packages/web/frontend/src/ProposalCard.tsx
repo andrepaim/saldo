@@ -26,8 +26,9 @@ type Rule = {
   undo?: RuleUndo; preview?: { count: number; changes: number; own: number; proposal: number; sample: RuleMatch[]; conflict: string | null };
 };
 // `pendingCategories`: the categories applying this draft would create now, as the server finds them with the lookup
-// Apply itself uses. `createdCategories`: once applied, the ones it created.
-type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; pendingCategories: string[]; items: Item[]; rules?: Rule[] };
+// Apply itself uses. `createdCategories`: once applied, the ones it created. `revision`: for a draft with rules, which
+// preview of them this is; Apply sends it back, and the server refuses it if what the rules do changed since.
+type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; pendingCategories: string[]; items: Item[]; rules?: Rule[]; revision?: string | null };
 type Action = "apply" | "undo" | "discard";
 
 // More rows than this fold away behind "Show all"; the list scrolls inside the card either way.
@@ -171,7 +172,9 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
   const act = async (action: Action) => {
     setBusy(action); setError(""); setAnnounced("");
     try {
-      await latest(api<Batch>(`${url}/${action}`, { method: "POST" }));
+      // Apply names the rules' preview this card shows: if they would now do otherwise, the server changes nothing and
+      // says so, and the card shows them as they are now, to check and apply again.
+      await latest(api<Batch>(`${url}/${action}`, { method: "POST", ...(action === "apply" && batch?.revision ? { body: JSON.stringify({ revision: batch.revision }) } : {}) }));
       setAnnounced(DONE[action]); moveFocus.current = action;
       if (action !== "discard") ledgerChanged();
     } catch (failure) {

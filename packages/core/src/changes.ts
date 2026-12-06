@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { createCategory, findCategory, normalizeCategoryName } from "./categories.js";
 import { SaldoError, validationError } from "./errors.js";
-import { LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
+import { fingerprint, LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
 import { getLocalRule, localRuleKey, localRuleMatches, overlappingLocalRule, type LocalRule, type LocalRuleKey } from "./local-rules.js";
 
@@ -111,6 +111,9 @@ export type ChangeBatch = {
   items: Array<{ transactionId: string; before: OverrideSnapshot; after: OverrideSnapshot; preview: Record<string, unknown> }>;
   /** The rules the batch adds on Apply. For a draft, each carries `preview`, computed when the batch is read. */
   rules: Array<BatchRule & { preview?: RulePreview }>;
+  /** For a draft with rules, a fingerprint of what its rules' previews say, every match included (see `previewRules`):
+   * Apply adds the rules only when given the revision of the preview that was checked, and it is still the same. */
+  revision: string | null;
 };
 
 const has = (value: object, key: string) => Object.hasOwn(value, key);
@@ -319,8 +322,8 @@ function overlaidView(db: SqliteDatabase) {
 /** What each of a draft's rules does if the draft is applied now, read from the view itself (see `overlaidView`): what
  * each matched transaction shows with the draft's own changes alone, with this rule added to them, and with the whole
  * draft. */
-function previewRules(db: SqliteDatabase, rules: BatchRule[], items: ChangeBatch["items"]): Array<BatchRule & { preview: RulePreview }> {
-  if (!rules.length) return [];
+function previewRules(db: SqliteDatabase, rules: BatchRule[], items: ChangeBatch["items"]): { rules: Array<BatchRule & { preview: RulePreview }>; revision: string | null } {
+  if (!rules.length) return { rules: [], revision: null };
   const matched = rules.map((rule) => localRuleMatches(db, rule)), all = [...new Set(matched.flat())];
   const rows = new Map((db.prepare(`
     SELECT ct.id, substr(ct.transaction_date, 1, 10) AS date, ct.effective_description AS description, ROUND(ABS(ct.amount), 2) AS amount,
@@ -348,10 +351,11 @@ function previewRules(db: SqliteDatabase, rules: BatchRule[], items: ChangeBatch
     });
     return { matches, conflict: ruleConflict(db, rule, "apply")?.message ?? null };
   });
-  return rules.map((rule, index) => {
+  // Over every match, not only the sample: a transaction synced since the preview was read changes it.
+  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 1, rules, previews }), rules: rules.map((rule, index) => {
     const { matches, conflict } = previews[index], count = (outcome: RuleMatch["outcome"]) => matches.filter((match) => match.outcome === outcome).length;
     return { ...rule, preview: { count: matches.length, changes: count("change"), own: count("own"), proposal: count("proposal"), sample: matches.slice(0, RULE_SAMPLE), conflict } };
-  });
+  }) };
 }
 
 /** Adds one of an applying batch's rules, as approved, and returns it with the rule's ID. */
@@ -535,12 +539,13 @@ export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | nu
   const rows = db.prepare(`SELECT transaction_id AS transactionId, before_json AS beforeJson, after_json AS afterJson, preview_json AS previewJson FROM change_batch_items WHERE batch_id = ? ORDER BY position`).all(id) as Array<Record<string, unknown>>;
   const items = rows.map((item) => ({ transactionId: String(item.transactionId), before: parseJson<OverrideSnapshot>(item.beforeJson), after: parseJson<OverrideSnapshot>(item.afterJson), preview: parseJson<Record<string, unknown>>(item.previewJson) }));
   const createdCategories = parseJson<string[]>(createdCategoriesJson), rules = parseJson<BatchRule[]>(rulesJson);
+  const previewed = batch.status === "draft" ? previewRules(db, rules, items) : { rules, revision: null };
   return {
     ...batch,
     createdCategories,
     pendingCategories: batch.status === "draft" ? categoriesToCreate(db, createdCategories) : [],
     items,
-    rules: batch.status === "draft" ? previewRules(db, rules, items) : rules,
+    ...previewed,
   };
 }
 
@@ -576,13 +581,30 @@ function verifyPreviewFingerprint(db: SqliteDatabase, batchId: string, item: Cha
   if (ledgerFingerprint(db, item.transactionId) !== expected) throw new SaldoError("CONFLICT", `Transaction evidence changed after preview: ${item.transactionId}`);
 }
 
-export function applyChangeBatch(db: SqliteDatabase, id: string) {
-  const batch = requireBatch(db, id);
-  if (batch.status !== "draft") throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${batch.status}.`);
+export type ApplyChangeBatchOptions = {
+  /** The `revision` of the draft as it was checked. A draft with rules is applied only with it, and only while its
+   * rules' preview is still that one. */
+  revision?: string;
+};
+
+export function applyChangeBatch(db: SqliteDatabase, id: string, options: ApplyChangeBatchOptions = {}) {
+  // Read, checked and written in one write transaction, begun at once, so nothing a sync adds between the check of a
+  // draft's rule preview and the rules' insert goes unseen.
   db.transaction(() => {
+    const batch = requireBatch(db, id);
+    if (batch.status !== "draft") throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${batch.status}.`);
     for (const item of batch.items) {
       verifyPreviewFingerprint(db, batch.id, item);
       if (!snapshotEqual(currentSnapshot(db, item.transactionId), item.before)) throw new SaldoError("CONFLICT", `Transaction changed after preview: ${item.transactionId}`, 4, 409, { transactionId: item.transactionId });
+    }
+    // A rule reaches every transaction with its description, those synced after the draft was read too, so its
+    // preview is checked as a whole: the revision read with it must still be the draft's.
+    if (batch.revision !== null && options.revision === undefined) {
+      throw validationError(`Batch ${id} adds rules, so applying it needs the revision of its preview as you checked it: read the batch (saldo batch show) and pass that revision. Nothing was changed.`, { batchId: id });
+    }
+    if (batch.revision !== null && options.revision !== batch.revision) {
+      throw new SaldoError("CONFLICT", "This changed since you last looked: its rules now match other transactions, or would change them otherwise. Nothing was changed. Check it again, then apply.",
+        4, 409, { batchId: id, revision: batch.revision, rules: batch.rules });
     }
     const created = categoriesToCreate(db, batch.createdCategories);
     for (const category of created) createCategory(db, category);
@@ -597,7 +619,7 @@ export function applyChangeBatch(db: SqliteDatabase, id: string) {
     // Still a draft as it is marked applied, or nothing is: another connection may have discarded it meanwhile.
     if (db.prepare("UPDATE change_batches SET status='applied', applied_at=?, created_categories_json=?, rules_json=? WHERE id=? AND status='draft'")
       .run(appliedAt, JSON.stringify(created), JSON.stringify(rules), id).changes !== 1) throw new SaldoError("CONFLICT", `Only draft batches can be applied; this batch is ${requireBatch(db, id).status}.`);
-  })();
+  }).immediate();
   return getChangeBatch(db, id)!;
 }
 

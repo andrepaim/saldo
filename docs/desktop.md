@@ -363,7 +363,10 @@ category), and the latest of them, folded.
 
 - **Apply** makes the changes and adds the rules. If a transaction changed
   after the proposal was made, or Saldo got a rule for the same description
-  meanwhile, Saldo refuses and says why, and nothing is applied.
+  meanwhile, Saldo refuses and says why, and nothing is applied. If the rules
+  would now do something other than the card shows (a sync brought more
+  transactions they match, say), nothing is applied either: the card shows them
+  as they are now and asks you to check again, then apply.
 - **Discard** drops the proposal; nothing changes.
 - **Undo**, after Apply, puts the transactions back as they were, removes the
   rules it added and the new categories nothing else uses. If one of the
@@ -808,7 +811,11 @@ read with the view's own predicate and precedence: the transactions the rule
 matches now, how many would change, how many keep their own override or the
 draft's own change, a sample of the latest with what each shows now and
 `after` Apply, for both category and classification, and whether Apply would
-refuse the rule (`conflict`). Once applied, each rule records the `ruleId` it added; once
+refuse the rule (`conflict`). The batch's `revision` fingerprints every rule's
+preview; the card sends it back with Apply, which core checks in the same
+write transaction and refuses with `CONFLICT` when the preview changed, and the
+card then shows the batch as it is now. Once applied, each rule records the
+`ruleId` it added; once
 undone, `undo` says whether it was `removed`, or left because it had
 `changed` or been `deleted`. The page
 decides the batch through the existing

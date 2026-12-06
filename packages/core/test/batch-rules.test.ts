@@ -53,7 +53,7 @@ describe("rules in a change batch", () => {
     const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", createCategories: ["Home help"],
       changes: [{ transactionId: "c1", category: "Home help" }], rules: [{ description: CLEANER, category: "Home help" }] });
     const before = addLocalRule(db, { description: "Taxi", category: "Transport" });
-    const applied = applyChangeBatch(db, draft.id);
+    const applied = applyChangeBatch(db, draft.id, { revision: draft.revision! });
     assert.equal(applied.rules.length, 1);
     const ruleId = applied.rules[0].ruleId!;
     assert.ok(ruleId > before.id);
@@ -74,7 +74,7 @@ describe("rules in a change batch", () => {
   it("leaves a rule undo finds changed or deleted, says so, and keeps a category such a rule still uses", () => {
     const draft = createChangeBatch(db, { title: "Two rules", source: "advisor", createCategories: ["Home help"], changes: [],
       rules: [{ description: CLEANER, category: "Home help" }, { description: "Taxi", classification: "other" }] });
-    const [cleaner, taxi] = applyChangeBatch(db, draft.id).rules;
+    const [cleaner, taxi] = applyChangeBatch(db, draft.id, { revision: draft.revision! }).rules;
     db.prepare("UPDATE local_rules SET classification = 'expense' WHERE id = ?").run(cleaner.ruleId);
     deleteLocalRule(db, taxi.ruleId!);
     const undone = undoChangeBatch(db, draft.id);
@@ -100,7 +100,7 @@ describe("rules in a change batch", () => {
     const outcomes = Object.fromEntries(draft.rules[0].preview!.sample.map((match) => [match.id, [match.category, match.outcome]]));
     assert.deepEqual(outcomes, { c1: ["Food", "proposal"], c2: ["Transport", "own"], c3: ["Food", "change"], c4: ["Food", "change"] });
     assert.deepEqual({ ...draft.rules[0].preview, sample: undefined }, { count: 4, changes: 2, own: 1, proposal: 1, conflict: null, sample: undefined });
-    applyChangeBatch(db, draft.id);
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
     assert.deepEqual(["c1", "c2", "c3", "c4"].map((id) => shown(db, id).category), ["Health", "Transport", "Health", "Health"]);
   });
 
@@ -110,7 +110,7 @@ describe("rules in a change batch", () => {
     const draft = createChangeBatch(db, { title: "Bill", source: "advisor", changes: [], rules: [{ description: "Invented card bill", classification: "other" }] });
     const outcomes = Object.fromEntries(draft.rules[0].preview!.sample.map((match) => [match.id, match.outcome]));
     assert.deepEqual(outcomes, { bill: "same", "bill-2": "change" });
-    applyChangeBatch(db, draft.id);
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
     assert.deepEqual([shown(db, "bill").classification, shown(db, "bill-2").classification], ["debt_payment", "other"]);
   });
 
@@ -139,7 +139,7 @@ describe("rules in a change batch", () => {
     // Added meanwhile from the command line: the draft now says Apply will be refused, and Apply changes nothing.
     const later = addLocalRule(db, { description: CLEANER, category: "Transport" });
     assert.match(getChangeBatch(db, draft.id)!.rules[0].preview!.conflict ?? "", new RegExp(`rule ${later.id}: .*Nothing was changed`));
-    assert.throws(() => applyChangeBatch(db, draft.id), conflict(/would contradict/));
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: getChangeBatch(db, draft.id)!.revision! }), conflict(/would contradict/));
     assert.equal(getChangeBatch(db, draft.id)!.status, "draft");
     assert.equal(shown(db, "taxi").category, "Transport");
     assert.equal(listLocalRules(db).length, 2);
@@ -178,7 +178,7 @@ describe("rules in a change batch", () => {
     const [match] = draft.rules[0].preview!.sample;
     assert.deepEqual([match.outcome, match.category, match.classification, match.after], ["change", "Uncategorized", "internal_transfer", { category: "Transfers", classification: "internal_transfer" }]);
     assert.equal(draft.rules[0].preview!.changes, 1);
-    applyChangeBatch(db, draft.id);
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
     assert.deepEqual(shown(db, "pix"), match.after);
   });
 
@@ -218,7 +218,7 @@ describe("rules in a change batch", () => {
         const draft = createChangeBatch(ledger, { title: "Property", source: "advisor", changes, rules: descriptions.map((description) => ({ description, ...drafted })) as ChangeBatchInput["rules"] });
         const previews = draft.rules.map((rule) => rule.preview!);
         for (const preview of previews) assert.equal(preview.sample.length, preview.count);
-        const applied = applyChangeBatch(ledger, draft.id);
+        const applied = applyChangeBatch(ledger, draft.id, { revision: draft.revision! });
         const after = new Map([...before.keys()].map((id) => [id, shown(ledger, id)]));
         // What the draft's own changes alone show: Apply's result without the rules it added.
         for (const rule of applied.rules) deleteLocalRule(ledger, rule.ruleId!);
@@ -238,7 +238,7 @@ describe("rules in a change batch", () => {
 
   it("undo leaves a rule recreated with the same ID and time as the one it added", () => {
     const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
-    const [added] = applyChangeBatch(db, draft.id).rules;
+    const [added] = applyChangeBatch(db, draft.id, { revision: draft.revision! }).rules;
     deleteLocalRule(db, added.ruleId!);
     // Recreated in the same millisecond: SQLite hands the deleted highest ID out again.
     const again = addLocalRule(db, { description: CLEANER, category: "Health" });
@@ -250,7 +250,7 @@ describe("rules in a change batch", () => {
 
   it("lets only one of two undos that start together undo a batch, so the record of what it removed stays", () => {
     const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
-    applyChangeBatch(db, draft.id);
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
     // The other undo runs to the end after this one has started and before it opens its transaction, as one on
     // another connection can.
     const transaction = db.transaction.bind(db);
@@ -271,7 +271,26 @@ describe("rules in a change batch", () => {
     createCategory(db, "Invented short-lived");
     const draft = createChangeBatch(db, { title: "Gone", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Invented short-lived" }] });
     db.prepare("DELETE FROM categories WHERE name = 'Invented short-lived'").run();
-    assert.throws(() => applyChangeBatch(db, draft.id), conflict(/no longer exists/));
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/no longer exists/));
     assert.deepEqual(listLocalRules(db), []);
+  });
+
+  it("applies rules only with the revision of the preview the person saw, and refuses one that matches more since", () => {
+    const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
+    assert.match(draft.revision ?? "", /^[0-9a-f]{64}$/);
+    assert.equal(getChangeBatch(db, draft.id)!.revision, draft.revision);
+    // Synced after the card was shown: the rule would now give these the category too.
+    for (const id of ["c5", "c6", "c7"]) insert(db, id, CLEANER);
+    const fresh = getChangeBatch(db, draft.id)!;
+    assert.equal(fresh.rules[0].preview!.count, 7);
+    assert.notEqual(fresh.revision, draft.revision);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT"
+      && /changed since/.test(error.message) && (error.details as { revision: string }).revision === fresh.revision);
+    assert.throws(() => applyChangeBatch(db, draft.id), (error: unknown) => error instanceof SaldoError && /revision/.test(error.message));
+    assert.deepEqual([getChangeBatch(db, draft.id)!.status, listLocalRules(db), shown(db, "c5").category], ["draft", [], "Food"]);
+    applyChangeBatch(db, draft.id, { revision: fresh.revision! });
+    assert.deepEqual(["c1", "c5", "c7"].map((id) => shown(db, id).category), ["Health", "Health", "Health"]);
+    // A batch without rules needs none, as before.
+    assert.equal(createChangeBatch(db, { title: "One", source: "cli", changes: [{ transactionId: "taxi", category: "Health" }] }).revision, null);
   });
 });

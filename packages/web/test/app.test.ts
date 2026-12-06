@@ -49,7 +49,14 @@ describe("change API", () => {
     assert.deepEqual(listed.filter((row) => row.id === draft.id).map((row) => [row.changeCount, row.ruleCount]), [[0, 1]]);
     assert.deepEqual(listLocalRules(db), []);
 
-    const applied = await app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: `/api/change-batches/${draft.id}/apply` });
+    // Applied only with the revision of the preview that was read, and only while it is still that one.
+    const apply = (payload?: object) => app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: `/api/change-batches/${draft.id}/apply`, ...(payload ? { payload } : {}) });
+    assert.equal((await apply()).statusCode, 400);
+    const stale = await apply({ revision: "0".repeat(64) });
+    assert.deepEqual([stale.statusCode, stale.json().code, stale.json().details.revision], [409, "CONFLICT", read.json().revision]);
+    assert.match(stale.json().error, /This changed since you last looked/);
+    assert.deepEqual(listLocalRules(db), []);
+    const applied = await apply({ revision: read.json().revision });
     assert.equal(applied.json().rules[0].ruleId, listLocalRules(db)[0].id);
     assert.equal((await app.inject({ method: "GET", url: "/api/transactions/txn" })).json().category, "Groceries");
     const undone = await app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: `/api/change-batches/${draft.id}/undo` });

@@ -124,7 +124,7 @@ describe("rules in a proposal", () => {
     ]);
     // Applied by the person, the rules are added; undone, they are removed.
     ledger((db) => {
-      applyChangeBatch(db, result.proposal!);
+      applyChangeBatch(db, result.proposal!, { revision: getChangeBatch(db, result.proposal!)!.revision! });
       assert.equal(listLocalRules(db).length, 2);
       assert.equal(undoChangeBatch(db, result.proposal!).rules.every((rule) => rule.undo === "removed"), true);
       assert.deepEqual(listLocalRules(db), []);

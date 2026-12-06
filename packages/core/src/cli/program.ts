@@ -372,8 +372,14 @@ export function createCoreProgram(): SaldoCli {
   batch.command("show").argument("<id>").action((id, _options, command) => {
     const found = getChangeBatch(db(command), id); if (!found) throw new SaldoError("NOT_FOUND", `Change batch not found: ${id}`); print(found, json(command));
   });
+  // A batch with rules is applied only with the revision `batch show` gave with its preview (see applyChangeBatch).
+  batch.command("apply").argument("<id>").option("--revision <revision>", "the revision batch show gave, needed for a batch with rules").option("-y, --yes", "skip confirmation")
+    .action(async (id, options, command) => {
+      await confirm(`Apply change batch ${id}`, options.yes, json(command));
+      print(applyChangeBatch(db(command), id, { revision: options.revision }), json(command));
+    });
   for (const [name, action, verb] of [
-    ["apply", applyChangeBatch, "Apply"], ["undo", undoChangeBatch, "Undo"], ["discard", discardChangeBatch, "Discard"],
+    ["undo", undoChangeBatch, "Undo"], ["discard", discardChangeBatch, "Discard"],
   ] as const) {
     batch.command(name).argument("<id>").option("-y, --yes", "skip confirmation").action(async (id, options, command) => {
       await confirm(`${verb} change batch ${id}`, options.yes, json(command));
