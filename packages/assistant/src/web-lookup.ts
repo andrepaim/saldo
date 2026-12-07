@@ -456,6 +456,10 @@ function mayBeOwnersDocument(db: SqliteDatabase, receiver: unknown, payer: unkno
   return !whole.length || whole.some((digits) => compatible(document.masked, digits));
 }
 
+/** The label CPF as a word of its own in folded text, its letters together or apart by any spacing or sign ("CPF",
+ * "C.P.F.", "c p f"): a name that says it may go on to spell a CPF out in words. */
+const CPF_LABEL = /(?<![\p{L}\p{N}])c ?p ?f(?![\p{L}\p{N}])/u;
+
 type LookupRow = {
   transaction_type: string | null; amount: number | null; payment_data_json: string | null; operation_type: string | null; account_type: string | null;
   description: string | null; description_raw: string | null; effective_description: string | null; classification: string | null; inferred_classification: string | null;
@@ -512,8 +516,9 @@ function cardPurchase(row: LookupRow): boolean {
  *   an investment, a debt payment, income or `other` is never searched, whatever the bank's category says.
  * - The name: the receiver's `name` in the payment data, never a description, the PIX message or the document. NFC, one
  *   line, single spaces, trimmed, and cut to the longest a lookup sends without splitting a character. It must have a
- *   letter, and no digit in any script, nor anything containsCpf or mayHoldCpf would call a CPF, as stored, as one line
- *   and once cut (a person's name has no digit, which also keeps any CPF out).
+ *   letter, and no digit in any script, nor anything containsCpf or mayHoldCpf would call a CPF, nor the label CPF as a
+ *   word of its own (CPF_LABEL, so a CPF spelled out in words never goes), as stored, as one line and once cut (a
+ *   person's name has no digit, which also keeps any CPF out).
  * - The name, in those three forms, is not the owner's nor another person's the ledger knows, matched as the card path
  *   matches them (knownPersonTest, folded and as its letters alone): transfers to oneself or to people the owner pays as
  *   a household are not searched. The ledger's person names (readRedactionNames' personNames) are every name paid to or
@@ -541,7 +546,7 @@ function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   const stored = receiver && typeof receiver === "object" && typeof (receiver as { name?: unknown }).name === "string" ? (receiver as { name: string }).name : "";
   const line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];
   if (!/\p{L}/u.test(name)) return refused;
-  if (forms.some((text) => /\p{N}/u.test(text) || containsCpf(text) || mayHoldCpf(text))) return refused;
+  if (forms.some((text) => /\p{N}/u.test(text) || containsCpf(text) || mayHoldCpf(text) || CPF_LABEL.test(fold(text)))) return refused;
   // Only the whole name is the receiver's own: the cut one may be another person's whole name, which still counts.
   const names = readRedactionNames(db), own = new Set([stored, line].flatMap((text) => [fold(text), letters(text)]));
   const others = (names.personNames ?? []).filter((person) => !own.has(fold(person)) && !own.has(letters(person)));

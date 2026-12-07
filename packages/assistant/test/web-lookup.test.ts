@@ -415,6 +415,15 @@ describe("company_web_lookup", () => {
     insert.run("t-third-entre-joined", "TRANSF ENTRE CONTAS PARA TERCEIROS", null, "TEF", thirdParty("Thessaly Brumwick", TRADER));
     insert.run("t-third-owner-document", "Transferência entre contas de terceiros", null, "TEF", thirdParty("QUILLON Z VANTORP", cpf("111444777")));
     insert.run("t-third-owner-name", "Transferência entre contas de terceiros", null, "TEF", thirdParty("Quillon Zebedee Vantorp", cpf("753951852")));
+    // Person round 2: a name that says the label CPF, as a word of its own in any spelling, and may spell one out in words.
+    const spelled = "um dois tres quatro cinco seis sete oito nove zero um";
+    for (const [id, name, base] of [["t-name-cpf", `Brenna Oxley CPF ${spelled}`, "975312461"], ["t-name-cpf-dotted", `Calder Ruskin C.P.F. ${spelled}`, "975312462"],
+      ["t-name-cpf-spaced", "Dalia c p f Penrose", "975312463"], ["t-name-cpf-colon", "Esmond Tull cpf:", "975312464"], ["t-name-cpf-wide", "Fenna \uFF23\uFF30\uFF26 Quarry", "975312465"],
+      ["t-name-cpf-dashed", "Gideon C-P-F Lusk", "975312466"]] as const) {
+      insert.run(id, "Pix enviado", null, "PIX", toPerson(name, cpf(base)));
+    }
+    // Not the label: letters that only start a longer word.
+    insert.run("t-name-cpf-word", "Pix enviado", null, "PIX", toPerson("Hollis C P Fonseca", cpf("975312467")));
     insert.run("t-third-also-own", "Transferência entre contas de terceiros, mesma titularidade", null, "TEF", thirdParty("Thessaly Brumwick", TRADER));
     // A name exactly as long as a lookup sends under one CPF, and the same name and " Junior" under another: the second's
     // cut name is the first person's whole name.
@@ -913,6 +922,19 @@ describe("company_web_lookup", () => {
         assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
       }
+    });
+
+    it("round 2: refuses a name that says the label CPF as a word of its own, in any spelling", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      const refused = ["t-name-cpf", "t-name-cpf-dotted", "t-name-cpf-spaced", "t-name-cpf-colon", "t-name-cpf-wide", "t-name-cpf-dashed"];
+      for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(seen, [], "nothing was searched");
+      for (const group of [refused.slice(0, 3), refused.slice(3)]) {
+        const { sent, results } = await atTheBoundary(group);
+        assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
+        assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
+      }
+      assert.equal((await run("t-name-cpf-word")).searchedFor, "Hollis C P Fonseca");
     });
 
     it("round 2: does not read a transfer to a third party's account as a self-transfer, and still checks the owner's document and name", async () => {
