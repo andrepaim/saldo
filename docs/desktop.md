@@ -1002,8 +1002,11 @@ control and format characters and without its instalment marker (core's
 groups instalments by, which takes the marker only after whitespace or a
 letter, as in `SOFA 4/6` or `SOFA4/6`, never after a digit or a separator, so
 never digits inside a longer number); never a counterparty, an enrichment or the
-effective description. The descriptor as one line before the marker is removed,
-the name without it, and that name cut to 80 characters (`MAX_LOOKUP_NAME`),
+effective description. Every description the row stores (`description`,
+`description_raw` and `effective_description`, as stored and as one clean
+line), whichever is sent, so a person named in the one not sent still stops the
+search; the descriptor as one line before the marker is removed;
+the name without it; and that name cut to 80 characters (`MAX_LOOKUP_NAME`),
 the one that would be sent, are all checked: a CPF in any of them
 (`containsCpf`, the registry text's rule), or a
 name equal to one of `readRedactionNames`'s `ownerNames` or `personNames`

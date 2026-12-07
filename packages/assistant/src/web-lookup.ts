@@ -283,9 +283,9 @@ function cardPurchase(row: LookupRow): boolean {
 /** What may be searched for one transaction, read in one query before anything is sent. `null`: there is no such
  * transaction. Only a card purchase's own text: the bank's raw description, else its description, without the
  * instalment marker (core's cleanMerchant, as Spending groups instalments), never an enrichment or a counterparty. A
- * payment to a company's CNPJ is `cnpj`: company_lookup answers it. Then neither the descriptor as stored (one clean
- * line, its instalment marker kept), nor the name without the marker, nor that cut to the longest a lookup sends may be or
- * hold a person's: a removal can hide a CPF's last digits, and a cut can end on a known name or turn a longer number into a CPF. */
+ * payment to a company's CNPJ is `cnpj`: company_lookup answers it. Then none of the row's descriptions (the bank's, its
+ * raw one and the effective one, whichever is sent), nor the descriptor as stored (one clean line, its instalment marker
+ * kept), nor the name without the marker, nor that cut to the longest a lookup sends may be or hold a person's: a removal can hide a CPF's last digits, and a cut can end on a known name or turn a longer number into a CPF. */
 export function searchedName(db: SqliteDatabase, transactionId: string): Searched | null {
   const row = db.prepare(`SELECT transaction_type, amount, payment_data_json, operation_type, account_type, description, description_raw, effective_description, classification, inferred_classification,
     category_name, effective_category FROM classified_transactions WHERE id = ?`).get(transactionId) as LookupRow | undefined;
@@ -306,8 +306,11 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
     const folded = fold(text);
     return known.some((person) => folded === person || (person.includes(" ") && ` ${folded} `.includes(` ${person} `)));
   };
-  // The whole descriptor first, before the marker is removed: removing it can leave too few digits to read as a CPF.
-  if (personal(original) || personal(line) || personal(name)) return { kind: "individual" };
+  // Every description the row stores, the one not sent too (a bank can give two versions of one purchase, and either
+  // may name the person), and the whole descriptor before the marker is removed: removing it can leave too few digits
+  // to read as a CPF.
+  const stored = [row.description, row.description_raw, row.effective_description].flatMap((text) => text?.trim() ? [text, lookupName(text)] : []);
+  if ([...stored, original, line, name].some(personal)) return { kind: "individual" };
   return /\p{L}/u.test(name) ? { kind: "company", name } : { kind: "unknown" };
 }
 

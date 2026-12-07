@@ -470,8 +470,11 @@ so they never get web search. The lookup is sealed instead:
   a CPF (typed so in any case, or holding one by the registry lookup's rule),
   a name that holds a CPF, and a name equal to the owner's or to
   one the ledger has seen paid to or from a CPF, or holding such a name of two
-  words or more, get `individual` and no request. The card text as stored,
-  before its instalment marker is removed, the name without the marker, and
+  words or more, get `individual` and no request. Every description stored
+  for the purchase (the bank's description, its raw description and an
+  imported enrichment's), whichever of them is sent, so a person named in the
+  one not sent still stops the search; the card text as stored,
+  before its instalment marker is removed; the name without the marker; and
   that name cut to 80 characters, the one that would be sent, are all checked,
   since removing the marker can leave a CPF too short to recognize, and a cut
   can end on a known name or turn a longer number into a CPF. The marker is
