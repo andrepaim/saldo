@@ -793,6 +793,42 @@ test.describe("desktop chat", () => {
       expect(await statusOf(page.request, id)).toBe("undone");
     });
 
+    test("after Undo, the rules' note counts the rules it removed, the ones left as changed and the ones already deleted", async ({ page }) => {
+      await acceptNotice(page);
+      const rulesTitle = "Invented: three rules";
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle, rules: [
+        { description: `PIX to ${seeded.payee}`, classification: "internal_transfer" }, { description: seeded.cardMerchant, category: "Food and drinks", accountType: "CREDIT" },
+        { description: "Cloud Backup", classification: "other" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string;
+      let reply = proposing(id, "Three rules.");
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      await page.goto("/#chat");
+      await ask(page, "Remember these?");
+      const card = page.getByRole("region", { name: rulesTitle });
+      await card.getByRole("button", { name: "Apply" }).click();
+      await expect(card).toContainText("Applied. You can undo it.");
+      // The server's word when one rule was edited and another deleted before this Undo; Undo itself removes all three.
+      await page.route(`**/api/change-batches/${id}/undo`, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        body.rules[1].undo = "changed";
+        body.rules[2].undo = "deleted";
+        await route.fulfill({ response, json: body });
+      });
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(card).toContainText("Undone.");
+      await expect(card.locator(".chat-proposal-rules-note")).toHaveText("Removed, except one that was changed after this proposal was applied, which stays as it is, and one that had already been deleted.");
+      const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
+      await expect(rules.nth(0)).not.toContainText("Left as it is.");
+      await expect(rules.nth(1)).toContainText("Left as it is.");
+      await expect(rules.nth(2)).toContainText("It had already been deleted.");
+      reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+      await ask(page, "And now?");
+      await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
+      expect(lastHistory(mock)[1].text).toMatch(/Undo left a rule the user had changed: “Coffee Roasters”.*; and removed: “PIX to .+”.*\. A rule had already been deleted: “Cloud Backup” → counted as Other\]$/);
+      expect(await statusOf(page.request, id)).toBe("undone");
+    });
+
     test("a draft whose rule Saldo would refuse says so before Apply, and the drafting tool refuses a description no transaction has", async ({ page }) => {
       await acceptNotice(page);
       const refused = await page.request.post(controlUrl("/proposals"), { data: { title: "Invented: planted", rules: [{ description: "Invented text never seen", category: "Transport" }] } });
