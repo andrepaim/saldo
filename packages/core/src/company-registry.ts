@@ -68,7 +68,7 @@ export function normalizeCnpj(value: unknown): string | null {
 
 /** Whether 11 digits are a CPF by its two check digits: the first nine weighted 10 down to 2, the first ten 11 down to
  * 2; ten times the sum modulo 11 is the digit, 10 counting as 0. */
-function validCpf(digits: string): boolean {
+export function validCpf(digits: string): boolean {
   const digit = (length: number) => {
     let sum = 0;
     for (let index = 0; index < length; index++) sum += Number(digits[index]) * (length + 1 - index);

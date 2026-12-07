@@ -194,12 +194,12 @@ export function withAsciiDigits(text: string): string {
 export const documentDigitsOf = (text: string) => withAsciiDigits(text).replace(/[^0-9]/g, "");
 
 /** Every identity document Saldo stores for the account owner (each Item's identity tax number and document, and each
- * account's holder tax number), as their digits alone (documentDigitsOf: full-width digits and any script's decimal
- * digits count). */
-export function ownerDocumentDigits(db: SqliteDatabase): string[] {
+ * account's holder tax number), as stored, trimmed, each once: masks and separators kept, so a reader can tell a whole
+ * document from a masked or incomplete one and read its digits alike (documentDigitsOf). */
+export function ownerDocuments(db: SqliteDatabase): string[] {
   const values = db.prepare("SELECT tax_number FROM identities UNION ALL SELECT document FROM identities UNION ALL SELECT tax_number FROM accounts").pluck().all() as unknown[];
-  const digits = values.flatMap((value) => typeof value === "string" || typeof value === "number" ? [documentDigitsOf(String(value))] : []);
-  return [...new Set(digits.filter(Boolean))];
+  const documents = values.flatMap((value) => typeof value === "string" || typeof value === "number" ? [String(value).trim()] : []);
+  return [...new Set(documents.filter(Boolean))];
 }
 
 function aliasName(value: string) {

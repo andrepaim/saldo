@@ -510,15 +510,16 @@ name can belong to more than one business.
   for the name of the person you paid**). Saldo does not search, and sends
   nothing, when the name is missing or has no letter, holds any digit (so a CPF
   never goes), the word `CPF` in any spelling or three or more words for
-digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is yours or holds yours or the name of another person your
+digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is the payer's or yours or holds yours or the name of another person your
   ledger has paid or been paid by through a CPF (also once cut to 80
-  characters), when the receiver's CPF is yours (the payer's, or one Saldo
-  stores for you, its digits read alike in any script), when it is masked or
-  incomplete (`***.982.247-**`) and its visible digits could be yours, or
-  Saldo holds no whole CPF of yours to compare it with, or the payment (its
-  PIX message included) says it is between your own accounts
-  ("Same person transfer", "mesma titularidade", "entre contas", though not
-  "entre contas de terceiros"), when your
+  characters), when the receiver's CPF is not whole (eleven digits with valid
+  check digits, read alike in any script, nothing masked: `***.982.247-**` is
+  never searched), when the payer's document is not a whole CPF or a whole
+  CNPJ, or is the receiver's, when the receiver's CPF is one Saldo stores for
+  you (or one a masked or incomplete document of yours could be), when the payment
+  (its PIX message included) plainly says it is between your own accounts
+  ("Same person transfer", "mesma titularidade", "mesmo titular", "conta
+  própria", "own account"), when your
   bank does not mark it as a PIX, TED, DOC, TEF or transfer (an `OUTROS` or a
   missing payment type is not searched), when it reads as a bill, boleto, tax,
   cash withdrawal, PIX change or fee (in the PIX message too; `PIX_SAQUE`,
@@ -1172,20 +1173,21 @@ the receiver by, exported from `companies.ts`); not a `CREDIT` account;
 `operation_type` and the payment method, each one present and at least one,
 match `TRANSFER_RAIL` folded (`pix`, `ted`, `doc`, `tef` as a first word, or a
 first word starting `transfer`), so `OUTROS` or no rail at all is refused; the
-receiver's document (`mayBeOwnersDocument`), its digits read by core's
-`withAsciiDigits` (NFKC, then any script's decimal digit as its ASCII digit,
-as core's `documentDigitsOf` and `ownerDocumentDigits` read every document),
-is neither the payer's nor any of core's `ownerDocumentDigits`
-(`identities.tax_number`, `identities.document`, `accounts.tax_number`), and,
-when it is masked or incomplete (`readDocument`: a leading `CPF` label and
-separators dropped, any other character not a digit, or fewer than eleven
-digits), its visible digits fit none of those held whole (eleven digits or
-more) position by position (`compatible`; a pattern of another length: each
-run of visible digits found in it), and Saldo holds at least one whole; no
+receiver's document is a whole CPF (`wholeCpf`: core's `documentDigitsOf`,
+NFKC and any script's decimal digit as its ASCII digit, gives exactly eleven
+digits with core's `validCpf` check digits, and `bareDocument`, the value with
+a leading `CPF` label and its separators dropped, is those digits and nothing
+else, so no mask); the payer's is a whole CPF the same way or a whole valid
+CNPJ (`normalizeCnpj`), and not the receiver's; the receiver's CPF is none of
+core's `ownerDocuments` (`identities.tax_number`, `identities.document`,
+`accounts.tax_number`, as stored) by `mayBeOwners`: equal to one held whole
+(eleven digits or more once bare), or `compatible` position by position with
+one masked or incomplete (a pattern of another length: each run of visible
+digits found in it), a whole CNPJ never counting; no
 description, category, PIX `reason`, `operation_type` or payment method
-matches `OWN_TRANSFER` (core's `SAME_OWNER_TRANSFER_PHRASES` and a few more,
-words apart or joined; `entre contas` not when `de terceiros` or `para
-terceiros` follows, a third party's account) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
+matches `OWN_TRANSFER` (core's `SAME_OWNER_TRANSFER_PHRASES`, `mesmo
+titular`, `conta propria`, `contas proprias`, `own account`, words apart or
+joined; nothing that may say either, such as `entre contas`) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
 `TAX_WORDS`, `CASH_WORDS`, `FEE_WORDS`, `cash` and `troco` as a word start, so
 `PIX_TROCO` and `PIX_SAQUE` are refused, read as `notPurchase` reads text);
 the view's
@@ -1201,7 +1203,7 @@ fewer than three words for digits (`spellsDigits`: `NUMBER_WORDS`, zero to nine
 in Portuguese and English, `um`/`uma`, `dois`/`duas` and `tres` included,
 counted among its folded words of letters alone); not the owner's or another person's name
 by `knownPersonTest` (the card path's matcher, folded and as letters alone,
-a name of two words or more also inside a longer one) over `ownerNames` and
+a name of two words or more also inside a longer one) over the payer's name, `ownerNames` and
 `personNames` minus the receiver's own whole name (as stored and as one line,
 never its cut form) in its folded and letters forms, since `personNames` (every
 name paid to or from a CPF) always holds it, checked against the name as stored,

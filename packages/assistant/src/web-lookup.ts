@@ -37,10 +37,10 @@
  */
 import { z } from "zod";
 import { CARD_FEE_PATTERN, cleanMerchant, detachInstalment, type Instalment, isCardIssuerCharge } from "@saldo/core/analytics";
-import { containsCpf, mayHoldCpf } from "@saldo/core/company-registry";
+import { containsCpf, mayHoldCpf, normalizeCnpj, validCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
-import { documentDigitsOf, ownerDocumentDigits, SAME_OWNER_TRANSFER_PHRASES, withAsciiDigits } from "@saldo/core/local-rules";
+import { documentDigitsOf, ownerDocuments, SAME_OWNER_TRANSFER_PHRASES, withAsciiDigits } from "@saldo/core/local-rules";
 import { jsonCountSql } from "@saldo/core/provider-json";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { refundWords, settlementWords } from "@saldo/engine/classification-provider";
@@ -456,46 +456,50 @@ const readsAsNoTransfer = (text: string) => readings(text).some((form) => NOT_A_
 /** A rail, folded, that says a PIX, a TED, a DOC, a TEF or a bank transfer ("PIX", "PIX_DEVOLUCAO", "TRANSFERENCIA_MESMA_INSTITUICAO"). */
 const TRANSFER_RAIL = /^(?:(?:pix|ted|doc|tef)\b|transfer)/;
 
-/** Phrases that say a transfer between the owner's own accounts: core's SAME_OWNER_TRANSFER_PHRASES (the view's `Same
- * person transfer` category, "mesma titularidade") and other ways a bank or the owner writes it. Each matches from the
- * start of a word, its words apart or joined ("MESMATITULARIDADE"), in folded text or its words of letters alone. Only
- * "entre contas" followed by "de terceiros" or "para terceiros" ("Transferencia entre contas de terceiros") says a
- * third party's account instead, so it is not one; the owner's document and name are still checked. */
-const OWN_TRANSFER = new RegExp(String.raw`\b(?:${[...SAME_OWNER_TRANSFER_PHRASES, "mesmo titular", "entre contas(?! (?:de|para) terceiros)", "conta propria", "contas proprias", "own account"]
+/** Phrases that say, unambiguously, a transfer between the owner's own accounts: core's SAME_OWNER_TRANSFER_PHRASES (the
+ * view's `Same person transfer` category, "mesma titularidade", which enrichment reads too), "mesmo titular", "conta
+ * propria", "contas proprias" and "own account". Each matches from the start of a word, its words apart or joined
+ * ("MESMATITULARIDADE"), in folded text or its words of letters alone. Wording that may say either ("entre contas") is
+ * not read: the documents and names decide. */
+const OWN_TRANSFER = new RegExp(String.raw`\b(?:${[...SAME_OWNER_TRANSFER_PHRASES, "mesmo titular", "conta propria", "contas proprias", "own account"]
   .map((phrase) => phrase.replace(/ /g, String.raw`\s*`)).join("|")})`);
 const readsAsOwnTransfer = (text: string) => [fold(text), letters(text)].some((form) => OWN_TRANSFER.test(form));
-/** A payment-data document's value as text: "" when there is none. */
-const documentValue = (party: unknown) => {
-  const value = party && typeof party === "object" ? (party as { documentNumber?: { value?: unknown } | null }).documentNumber?.value : undefined;
-  return typeof value === "string" || typeof value === "number" ? String(value) : "";
+/** A payment-data party's name and document value, as text: "" for either it does not have. */
+const partyText = (party: unknown) => {
+  const record = party && typeof party === "object" ? party as { name?: unknown; documentNumber?: { value?: unknown } | null } : {};
+  const value = record.documentNumber && typeof record.documentNumber === "object" ? record.documentNumber.value : undefined;
+  return { name: typeof record.name === "string" ? record.name : "", document: typeof value === "string" || typeof value === "number" ? String(value) : "" };
 };
 /** What may stand between a document's digits: whitespace, a dot, a comma, a slash, a colon, any dash or minus, a
  * middle dot. Every other character that is not a digit hides one (an asterisk, an x, a bullet). */
 const DOCUMENT_SEPARATORS = /[\s.,/\\:\p{Pd}\u2212\u207b\u208b\u2796\u02d7\u2043\u00b7\u2027\u30fb\uff65]+/gu;
+/** A leading label CPF, its letters apart by any sign, as core's registry reads one ("CPF", "C.P.F.", "C-P-F"). */
+const DOCUMENT_LABEL = /^\s*c[^\p{L}\p{N}]*p[^\p{L}\p{N}]*f(?!\p{L})/iu;
 /** A document as the person check reads it: its digits written in ASCII (core's withAsciiDigits), a leading CPF label
- * dropped, then its separators. `full`: eleven digits or more and nothing else. Otherwise it is masked or incomplete
- * ("***.982.247-**", fewer than eleven digits, none at all), and `masked` keeps each character left, every one that is
- * not a digit standing for a hidden digit. */
-function readDocument(text: string): { full: string } | { masked: string } {
-  const bare = withAsciiDigits(text).replace(/^\s*c[.\s]*p[.\s]*f(?![\p{L}])/iu, "").replace(DOCUMENT_SEPARATORS, "");
-  return /^[0-9]{11,}$/.test(bare) ? { full: bare } : { masked: bare };
+ * dropped, then its separators. Whatever else is left in it is a mask or not a document's. */
+const bareDocument = (text: string) => withAsciiDigits(text).replace(DOCUMENT_LABEL, "").replace(DOCUMENT_SEPARATORS, "");
+/** A whole CPF's eleven digits, or null: its digits (core's documentDigitsOf) are exactly eleven with a CPF's check
+ * digits (core's validCpf), and nothing in it hides a digit (bareDocument is those digits and nothing else). */
+function wholeCpf(text: string): string | null {
+  const digits = documentDigitsOf(text);
+  return digits.length === 11 && validCpf(digits) && bareDocument(text) === digits ? digits : null;
 }
+/** Whether a document is a whole valid CNPJ (core's normalizeCnpj, its digits in ASCII), which no mask passes. */
+const wholeCnpj = (text: string) => normalizeCnpj(withAsciiDigits(text).trim()) !== null;
 /** Whether a masked or incomplete document may be `full`, position by position: as long, each visible digit equal to the
  * one in its place; of another length, each run of visible digits found somewhere in it. */
 function compatible(masked: string, full: string): boolean {
   if (masked.length === full.length) return [...masked].every((char, index) => !/[0-9]/.test(char) || char === full[index]);
   return (masked.match(/[0-9]+/g) ?? []).every((run) => full.includes(run));
 }
-/** Whether the receiver's document may be the owner's: equal to the payer's or to an identity document Saldo stores for
- * the owner (core's ownerDocumentDigits), every one read the same way (documentDigitsOf); or masked or incomplete and
- * compatible with one of those that is whole, or with none whole to compare it with. */
-function mayBeOwnersDocument(db: SqliteDatabase, receiver: unknown, payer: unknown): boolean {
-  const owners = [documentDigitsOf(documentValue(payer)), ...ownerDocumentDigits(db)].filter(Boolean);
-  const document = readDocument(documentValue(receiver));
-  if ("full" in document) return owners.includes(document.full);
-  const whole = owners.filter((digits) => digits.length >= 11);
-  return !whole.length || whole.some((digits) => compatible(document.masked, digits));
-}
+/** Whether a receiver's whole CPF may be the owner's, by the identity documents Saldo stores for the owner (core's
+ * ownerDocuments): equal to one held whole (eleven digits or more, nothing hidden), or compatible, position by position,
+ * with one masked or incomplete. A whole valid CNPJ is a company's and never a CPF. */
+const mayBeOwners = (db: SqliteDatabase, digits: string) => ownerDocuments(db).some((document) => {
+  if (wholeCnpj(document)) return false;
+  const bare = bareDocument(document);
+  return /^[0-9]{11,}$/.test(bare) ? bare === digits : compatible(bare, digits);
+});
 
 /** The label CPF as a word of its own in folded text, its letters together or apart by any spacing or sign ("CPF",
  * "C.P.F.", "c p f"): a name that says it may go on to spell a CPF out in words. */
@@ -550,12 +554,13 @@ function cardPurchase(row: LookupRow): boolean {
  *   description, category (the bank's and the effective one), PIX message or rail reads as a bill, a boleto, a tax, a
  *   cash withdrawal or change ("PIX_SAQUE", "PIX_TROCO") or a fee (NOT_A_TRANSFER, the card path's own words for them,
  *   "cash" and "troco").
- * - Not to the owner (mayBeOwnersDocument): the receiver's document, its digits in any script read as ASCII digits, is
- *   neither the payer's nor any identity document Saldo stores for the owner (core's ownerDocumentDigits), all read the
- *   same way; a masked or incomplete one ("***.982.247-**", fewer than eleven digits) is refused when its visible digits
- *   may be one of those, position by position, and always when Saldo holds none whole to compare it with. And no
- *   description, category (the bank's and the effective one), PIX message, operation type or payment method reads as a
- *   transfer between the owner's own accounts (OWN_TRANSFER). The name check below still holds.
+ * - Documents, whole on both sides, and not the owner's: the receiver's is a whole CPF (wholeCpf: its digits in any
+ *   script read as ASCII digits are exactly eleven, with a CPF's check digits, and nothing in it hides a digit); the
+ *   payer's is a whole CPF or a whole valid CNPJ, and not the receiver's; and the receiver's CPF may be none of the
+ *   identity documents Saldo stores for the owner (mayBeOwners: equal to one held whole, or compatible position by
+ *   position with one masked or incomplete). Anything else, a masked or missing document on either side included, is
+ *   refused. And no description, category (the bank's and the effective one), PIX message, operation type or payment
+ *   method says, unambiguously, a transfer between the owner's own accounts (OWN_TRANSFER).
  * - Its effective classification (the owner's correction, else the view's) is `expense`. The view's classifications
  *   are expense, income, internal_transfer, investment, debt_payment and other (core's CLASSIFICATIONS): only an
  *   expense can pay for something a business sold, so a transfer between the owner's own accounts (internal_transfer),
@@ -566,9 +571,9 @@ function cardPurchase(row: LookupRow): boolean {
  *   word of its own (CPF_LABEL), nor three or more words for digits (spellsDigits: "cinco dois nove", "one two
  *   three", so a CPF spelled out in words never goes, whatever comes before it), as stored, as one line and once cut (a
  *   person's name has no digit, which also keeps any CPF out).
- * - The name, in those three forms, is not the owner's nor another person's the ledger knows, matched as the card path
- *   matches them (knownPersonTest, folded and as its letters alone): transfers to oneself or to people the owner pays as
- *   a household are not searched. The ledger's person names (readRedactionNames' personNames) are every name paid to or
+ * - The name, in those three forms, is not the payer's, the owner's nor another person's the ledger knows, matched as
+ *   the card path matches them (knownPersonTest, folded and as its letters alone): transfers to oneself or to people the
+ *   owner pays as a household are not searched. The ledger's person names (readRedactionNames' personNames) are every name paid to or
  *   from a CPF, so they always hold the receiver's own name: that whole name (as stored and as one line, folded and as
  *   its letters alone, never its cut form) is left out of the list, or no person could ever be searched; every other one
  *   counts, against the cut name too (a cut can end on another person's whole name).
@@ -581,26 +586,24 @@ function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   let data: unknown;
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return refused; }
   if (!data || typeof data !== "object" || Array.isArray(data)) return refused;
-  const { payer, receiver, paymentMethod, reason } = data as { payer?: unknown; receiver?: unknown; paymentMethod?: unknown; reason?: unknown };
+  const { paymentMethod, reason } = data as { paymentMethod?: unknown; reason?: unknown };
+  const payer = partyText((data as { payer?: unknown }).payer), receiver = partyText((data as { receiver?: unknown }).receiver);
   // A PIX or a transfer said by the rail itself: every rail the row has, and at least one, says so.
   const rails = [row.operation_type, paymentMethod].filter((rail) => rail !== null && rail !== undefined && !(typeof rail === "string" && !rail.trim()));
   if (!rails.length || !rails.every((rail) => typeof rail === "string" && TRANSFER_RAIL.test(fold(rail)))) return refused;
-  // Money to the owner's own CPF: the payer's, or any identity document Saldo stores for the owner, or a masked one that
-  // may be either.
-  if (mayBeOwnersDocument(db, receiver, payer)) return refused;
+  // Whole documents on both sides, two different ones, and the receiver's none the owner's.
+  const receiverCpf = wholeCpf(receiver.document), payerCpf = wholeCpf(payer.document);
+  if (!receiverCpf || !(payerCpf || wholeCnpj(payer.document)) || payerCpf === receiverCpf || mayBeOwners(db, receiverCpf)) return refused;
   const fields = [row.description, row.description_raw, row.effective_description, row.category_name, row.effective_category, reason, row.operation_type, paymentMethod];
-  if (fields.some((text) => typeof text === "string" && (readsAsOwnTransfer(text) || readsAsNoTransfer(text)))) return refused;
-  const stored = receiver && typeof receiver === "object" && typeof (receiver as { name?: unknown }).name === "string" ? (receiver as { name: string }).name : "";
-  const line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];
+  if (fields.some((text) => typeof text === "string" && (readsAsOwnTransfer(text) || readsAsNoTransfer(text) || readsAsReturn(text)))) return refused;
+  const stored = receiver.name, line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];
   if (!/\p{L}/u.test(name)) return refused;
   if (forms.some((text) => /\p{N}/u.test(text) || containsCpf(text) || mayHoldCpf(text) || CPF_LABEL.test(fold(text)) || spellsDigits(text))) return refused;
   // Only the whole name is the receiver's own: the cut one may be another person's whole name, which still counts.
   const names = readRedactionNames(db), own = new Set([stored, line].flatMap((text) => [fold(text), letters(text)]));
   const others = (names.personNames ?? []).filter((person) => !own.has(fold(person)) && !own.has(letters(person)));
-  const isKnownPerson = knownPersonTest([...names.ownerNames, ...others]);
+  const isKnownPerson = knownPersonTest([payer.name, ...names.ownerNames, ...others]);
   if (forms.some((text) => isKnownPerson(fold(text)) || isKnownPerson(letters(text)))) return refused;
-  const written = [row.description, row.description_raw, row.effective_description, row.category_name, row.effective_category, reason, row.operation_type, paymentMethod];
-  if (written.some((text) => typeof text === "string" && readsAsReturn(text))) return refused;
   return { kind: "person", name };
 }
 

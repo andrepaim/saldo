@@ -359,12 +359,12 @@ describe("company_web_lookup", () => {
     set("account_id = 'card'", "t-person-card");
     overrides.run("t-person-own-transfer", "internal_transfer", null);
     // Self-transfers the view counts as an expense: an abbreviated owner name the name check misses, to the payer's own
-    // CPF, to the owner's identity document with no payer document, or to the card account's holder tax number (set
-    // apart from the identity's here, so each source is tested); and a category or description that says a transfer
-    // between the owner's own accounts, to someone else's CPF.
+    // CPF, or, paid from another whole document, to the owner's identity document or to the card account's holder tax
+    // number (set apart from the identity's here, so each source is tested); and a category or description that says a
+    // transfer between the owner's own accounts, to someone else's CPF.
     db.prepare("UPDATE identities SET tax_number = ? WHERE id = 'identity-1'").run(dottedCpf(cpf("111444777")));
     db.prepare("UPDATE accounts SET tax_number = ? WHERE id = 'card'").run(cpf("246802468"));
-    const abbreviated = (document: string, withPayer = true) => JSON.stringify({ ...(withPayer ? { payer: me } : { payer: { name: "Quillon Zebedee Vantorp" } }),
+    const abbreviated = (document: string, withPayer = true) => JSON.stringify({ payer: withPayer ? me : { name: "Quillon Zebedee Vantorp", documentNumber: { type: "CPF", value: cpf("909808707") } },
       receiver: { name: "QUILLON Z VANTORP", documentNumber: { type: "CPF", value: document } }, paymentMethod: "PIX" });
     insert.run("t-self-payer", "Pix enviado", null, "PIX", abbreviated(cpf("111444777")));
     insert.run("t-self-identity", "Pix enviado", null, "PIX", abbreviated(cpf("111444777"), false));
@@ -453,6 +453,18 @@ describe("company_web_lookup", () => {
     insert.run("t-mask-arabic-dotted", "Pix enviado", null, "PIX", maskedTo(dottedCpf(arabic(cpf("111444777"))), { name: "Maria Aparecida da Silva" }));
     insert.run("t-mask-reason", "Pix enviado", null, "PIX", maskedTo(cpf("864297531"), maria, { reason: "Transferência mesma titularidade" }));
     insert.run("t-mask-other", "Pix enviado", null, "PIX", maskedTo("***.555.666-**"));
+    insert.run("t-mask-whole", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531"))));
+    // Person round 3: a whole receiver's CPF paid from a masked one that may be it, both masked alike, a payer with no
+    // document or one whose check digits fail, a receiver whose check digits fail, a payer whose name is the receiver's;
+    // and a payer that is a company's whole CNPJ, searched.
+    const masked = `***.${MARIA.slice(3, 6)}.${MARIA.slice(6, 9)}-**`, payerWith = (value: string, name = maria.name) => ({ name, documentNumber: { type: "CPF", value } });
+    insert.run("t-r3-payer-masked", "Pix enviado", null, "PIX", maskedTo(dottedCpf(MARIA), payerWith(masked)));
+    insert.run("t-r3-both-masked", "Pix enviado", null, "PIX", maskedTo(masked, payerWith(masked)));
+    insert.run("t-r3-payer-none", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531")), { name: maria.name }));
+    insert.run("t-r3-payer-invalid", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531")), payerWith(`${MARIA.slice(0, 10)}${(Number(MARIA[10]) + 1) % 10}`)));
+    insert.run("t-r3-receiver-invalid", "Pix enviado", null, "PIX", maskedTo(`${cpf("864297531").slice(0, 10)}${(Number(cpf("864297531")[10]) + 1) % 10}`));
+    insert.run("t-r3-same-name", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531")), payerWith(dottedCpf(MARIA), "MARIA A. DA SILVA")));
+    insert.run("t-r3-payer-cnpj", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531")), { name: "PADARIA INVENTADA LTDA", documentNumber: { type: "CNPJ", value: BAKERY } }));
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -843,40 +855,50 @@ describe("company_web_lookup", () => {
 
     it("refuses a transfer to the owner's own CPF or one that says it is between the owner's own accounts, whatever the name", async () => {
       const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
-      const refused = ["t-self-payer", "t-self-identity", "t-self-account", "t-self-all", "t-self-category", "t-self-text", "t-self-titularidade"];
+      const refused = ["t-self-payer", "t-self-identity", "t-self-account", "t-self-all", "t-self-category", "t-self-titularidade"];
       for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
       assert.deepEqual(seen, [], "nothing was searched");
-      for (const group of [refused.slice(0, 4), refused.slice(4)]) {
+      for (const group of [refused.slice(0, 3), refused.slice(3)]) {
         const { sent, results } = await atTheBoundary(group);
         assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
       }
     });
 
-    it("round 2: refuses a masked or incomplete receiver's document that may be the payer's or the owner's, any script's digits read alike, and a same-owner PIX message", async () => {
+    it("rounds 2 and 3: searches only a whole receiver's CPF paid from another whole document, any script's digits read alike, and never with a same-owner PIX message", async () => {
       const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
-      const refused = ["t-pix-lower-no-digits", "t-mask-payer", "t-mask-payer-x", "t-mask-payer-bullets", "t-mask-identity", "t-mask-short", "t-mask-hidden", "t-mask-arabic", "t-mask-arabic-dotted", "t-mask-reason"];
+      // Round 3: every masked or incomplete receiver's document is refused, whatever its visible digits (t-mask-other
+      // was searched in round 2, as no whole document Saldo holds could be it); so is a masked, missing or invalid
+      // payer's document, and a payer whose name is the receiver's.
+      const refused = ["t-pix-lower-no-digits", "t-mask-payer", "t-mask-payer-x", "t-mask-payer-bullets", "t-mask-identity", "t-mask-short", "t-mask-hidden", "t-mask-arabic", "t-mask-arabic-dotted", "t-mask-reason",
+        "t-mask-other", "t-r3-payer-masked", "t-r3-both-masked", "t-r3-payer-none", "t-r3-payer-invalid", "t-r3-receiver-invalid", "t-r3-same-name"];
       for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
       assert.deepEqual(seen, [], "nothing was searched");
-      for (const group of [refused.slice(0, 5), refused.slice(5)]) {
+      for (const group of [refused.slice(0, 5), refused.slice(5, 10), refused.slice(10, 15), refused.slice(15)]) {
         const { sent, results } = await atTheBoundary(group);
         assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
       }
-      // A masked document no whole one Saldo holds can be is searched.
-      assert.equal((await run("t-mask-other")).searchedFor, "Maria A da Silva");
-      assert.deepEqual(seen, [["Maria A da Silva", "person"]]);
+      // A whole receiver's CPF that is no owner's, paid from a whole CPF or a company's whole CNPJ, is searched.
+      for (const id of ["t-mask-whole", "t-r3-payer-cnpj"]) assert.equal((await run(id)).searchedFor, "Maria A da Silva", id);
+      assert.deepEqual(seen, [["Maria A da Silva", "person"], ["Maria A da Silva", "person"]]);
     });
 
-    it("round 2: refuses any masked or incomplete receiver's document when Saldo holds no whole document of the owner or the payer to compare it with", async () => {
+    it("round 3: refuses a whole receiver's CPF that a masked or incomplete owner's document may be, position by position", async () => {
       const own = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-web-lookup-bare-")), bare = path.join(own, "finance.db");
       try {
         const db = openEngineDatabase(bare);
         db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
-        db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 1000, 'BRL', '{}', '2026-08-20')").run();
+        // The owner's identity holds a masked document and an incomplete one; the account holds a company's CNPJ.
+        db.prepare("INSERT INTO identities (id, item_id, full_name, tax_number, document, raw_json, synced_at) VALUES ('identity-1', 'item-1', 'Maria Aparecida da Silva', '***.321.654-**', '1357924', '{}', '2026-08-20')").run();
+        db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, tax_number, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 1000, 'BRL', ?, '{}', '2026-08-20')").run(BAKERY);
         const add = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, operation_type, status, payment_data_json, raw_json, synced_at)
           VALUES (?, 'bank', '2026-08-10T12:00:00.000Z', 'Pix enviado', NULL, 'BRL', 'DEBIT', 'PIX', 'POSTED', ?, '{}', '2026-08-20')`);
-        const to = (document: string) => JSON.stringify({ payer: { name: "Maria Aparecida da Silva" }, receiver: { name: "Thessaly Brumwick", documentNumber: { type: "CPF", value: document } }, paymentMethod: "PIX" });
+        const to = (document: string) => JSON.stringify({ payer: { name: "Maria Aparecida da Silva", documentNumber: { type: "CPF", value: cpf("731982247") } },
+          receiver: { name: "Thessaly Brumwick", documentNumber: { type: "CPF", value: document } }, paymentMethod: "PIX" });
+        // Compatible with the masked document by position, or holding the incomplete one's digits; and a CPF neither can be.
+        add.run("t-bare-masked-owner", to(dottedCpf(cpf("000321654"))));
+        add.run("t-bare-incomplete-owner", to(cpf("913579240")));
         add.run("t-bare-masked", to("***.555.666-**"));
         add.run("t-bare-whole", to(dottedCpf(TRADER)));
         db.close();
@@ -885,7 +907,7 @@ describe("company_web_lookup", () => {
           webLookup: async (name) => { seen.push(name); return { ok: true, summary: "A sole trader who repairs bicycles, fairly sure.", sources: [] }; },
         });
         const run = async (transactionId: string) => JSON.parse((await bridge.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
-        assert.deepEqual(await run("t-bare-masked"), { transactionId: "t-bare-masked", kind: "individual" });
+        for (const id of ["t-bare-masked-owner", "t-bare-incomplete-owner", "t-bare-masked"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
         assert.deepEqual(seen, []);
         assert.equal((await run("t-bare-whole")).searchedFor, "Thessaly Brumwick");
       } finally { fs.rmSync(own, { recursive: true, force: true }); }
@@ -955,11 +977,13 @@ describe("company_web_lookup", () => {
       for (const [id, name] of [["t-name-spelled-one", "Joao Sete Lagoas"], ["t-name-spelled-two", "Ana Uma Dois Lima"]] as const) assert.equal((await run(id)).searchedFor, name, id);
     });
 
-    it("round 2: does not read a transfer to a third party's account as a self-transfer, and still checks the owner's document and name", async () => {
+    it("rounds 2 and 3: reads only unambiguous wording as a self-transfer, and still checks the owner's document and name", async () => {
       const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
-      for (const id of ["t-third-entre", "t-third-para", "t-third-entre-joined"]) assert.equal((await run(id)).searchedFor, "Thessaly Brumwick", id);
-      for (const id of ["t-third-owner-document", "t-third-owner-name", "t-third-also-own", "t-self-text"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
-      assert.deepEqual(seen, [["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"]]);
+      // Round 3: "entre contas" alone says neither way, so it no longer refuses (t-self-text was refused in round 2); the
+      // documents and names decide.
+      for (const id of ["t-third-entre", "t-third-para", "t-third-entre-joined", "t-self-text"]) assert.equal((await run(id)).searchedFor, "Thessaly Brumwick", id);
+      for (const id of ["t-third-owner-document", "t-third-owner-name", "t-third-also-own", "t-self-titularidade"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(seen, [["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"]]);
     });
 
     it("exempts only the receiver's whole name from the people it knows: a cut name that is another person's is refused", async () => {

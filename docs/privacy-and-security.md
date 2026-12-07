@@ -550,20 +550,25 @@ so they never get web search. The lookup is sealed instead:
     one name is left out of the comparison: otherwise no person could be
     searched. Its cut form is not left out, so a cut that ends on another
     person's whole name stops the search;
-  - the receiver's document, as its digits alone (any script's decimal digits,
-    Arabic-Indic say, read as ASCII digits, as for every document compared), is
-    the payer's or any identity document Saldo stores for the owner (the
-    identity record's tax number and document, an account's holder tax
-    number); or it is masked or incomplete (a character such as `*`, `x` or a
-    bullet in place of digits, or fewer than eleven digits) and its visible
-    digits match, position by position, the payer's or one of those documents
-    stored whole, or Saldo stores none whole to compare it with; or any
-    description, category (the bank's or the effective one), the PIX message,
-    operation type or payment method says a
-    transfer between the owner's own accounts (`Same person transfer`,
-    `mesma titularidade`, `mesmo titular`, `entre contas` unless followed by
-    `de terceiros` or `para terceiros`, `conta propria`, `own account`), so a self-transfer the name check misses, such as one to an
-    abbreviated name, is not searched;
+  - the documents are not whole on both sides, or may be the owner's: the
+    receiver's must be a whole CPF (its digits alone, any script's decimal
+    digits, Arabic-Indic say, read as ASCII digits, exactly eleven with a CPF's
+    valid check digits, and no character such as `*`, `x` or a bullet in place
+    of a digit); the payer's must be a whole CPF the same way or a whole valid
+    CNPJ, and not the receiver's; and the receiver's must be none of the
+    identity documents Saldo stores for the owner (the identity record's tax
+    number and document, an account's holder tax number), equal to one stored
+    whole or matching, position by position, one stored masked or incomplete.
+    A masked, incomplete or missing document on either side stops it, so a
+    self-transfer the name check misses, such as one to an abbreviated name,
+    is not searched;
+  - the name is the payer's;
+  - any description, category (the bank's or the effective one), the PIX
+    message, operation type or payment method plainly says a transfer between
+    the owner's own accounts (`Same person transfer`, `mesma titularidade`,
+    `mesmo titular`, `conta propria`, `contas proprias`, `own account`);
+    wording that may say either, such as `entre contas`, is left to the
+    documents and names;
   - any description (the bank's, its raw one, an enrichment's), category (the
     bank's or the effective one), the PIX message, the operation type or the
     payment method reads as a refund, return or reversal (a word starting with
