@@ -82,13 +82,16 @@ const cutName = (line: string) => lookupName(line.slice(0, /[\uD800-\uDBFF]/.tes
  * which notPurchase applies too and which match whole words only, as it does the engine's settlement words. notPurchase
  * also reads every one of them in a text's words of letters alone and with two words in a row joined, and each phrase
  * of more than one word written joined (JOINED_PHRASES). */
+const BILL_WORDS = String.raw`boleto|bloqueto|fatura|settlement|invoice|convenio|arrecada|cobranca|\bbills?\b`;
+const TAX_WORDS = String.raw`\btax(?:es)?\b|imposto|tribut`;
+const CASH_WORDS = String.raw`saque|withdraw|\batm\b|caixa eletronico|caixa 24|retirada|em especie|adiantamento|cash advance|\bavance\b`;
+const FEE_WORDS = String.raw`\bfees?\b|tarifa|\btaxas?\b|anuidade|juros|\binterests?\b|\biof\b|encargo|\bmultas?\b`;
+const REFUND_WORDS = String.raw`refund|estorn|reembols|reimburs|devoluc|cancelad|cancelament|chargeback|cashback|\brevers(?:als?|ed|ao|oes)\b`;
 const NOT_A_PURCHASE = new RegExp([
   String.raw`\b(?:pix|ted|doc|tef)\b|transf`,
-  String.raw`boleto|bloqueto|fatura|settlement|invoice|mensalidade|convenio|arrecada|cobranca|pagamento|pagto|pgto|payment|\bbills?\b|\btax(?:es)?\b|imposto|tribut`,
-  String.raw`saque|withdraw|\batm\b|caixa eletronico|caixa 24|retirada|em especie|adiantamento|cash advance|\bavance\b`,
-  String.raw`\bfees?\b|tarifa|\btaxas?\b|anuidade|juros|\binterests?\b|\biof\b|encargo|\bmultas?\b`,
+  BILL_WORDS, String.raw`mensalidade|pagamento|pagto|pgto|payment`, TAX_WORDS, CASH_WORDS, FEE_WORDS,
   String.raw`invest|aplicacao|resgate|renda fixa|fixed income`,
-  String.raw`refund|estorn|reembols|reimburs|devoluc|cancelad|cancelament|chargeback|cashback|\brevers(?:als?|ed|ao|oes)\b`,
+  REFUND_WORDS,
 ].join("|"));
 /** Word starts that mark a return, a reversal or a cancellation, in Portuguese or English: any word, of letters alone
  * (digits and signs set it apart, so "03DEVOLVIDA" and "Refunded03/10" count), that starts with one makes the text no
@@ -359,10 +362,15 @@ const letters = (value: string) => fold(value).replace(/[^\p{L}]+/gu, " ").trim(
  * "CAIXA24H"). Joining can also make a word no purchase where there is none: on purpose, as with RETURN_STEMS. */
 const notPurchase = (text: string) => {
   const words = letters(text).split(" ");
-  return [fold(text), words.join(" "), words.slice(1).map((word, index) => words[index] + word).join(" ")]
-    .some((form) => notAPurchase(form) || isCardIssuerCharge("", form))
+  return readings(text).some((form) => notAPurchase(form) || isCardIssuerCharge("", form))
     || [words.join(""), fold(text).replace(/ /g, "")].some((joined) => JOINED_PHRASES.test(joined));
 };
+/** Text in three forms: folded; as its words of letters alone, so a word glued to digits or signs reads whole; and as
+ * those words with each two in a row joined, so a compound split by a sign or a space reads as one. */
+function readings(text: string): string[] {
+  const words = letters(text).split(" ");
+  return [fold(text), words.join(" "), words.slice(1).map((word, index) => words[index] + word).join(" ")];
+}
 
 /** Word starts that write an instalment out, in Portuguese, English or Spanish: parcela, parc, prestacao, instalment,
  * installment, cuota. */
@@ -386,11 +394,15 @@ function knownPersonTest(names: string[]) {
 /** Whether text reads as a refund, a return or a reversal: the classification engine's refundWords (whole words), or a
  * word starting with one of RETURN_STEMS, in the text folded, as its words of letters alone, and with each two words in
  * a row joined ("CHARGE BACK"), as notPurchase reads them. */
-const readsAsReturn = (text: string) => {
-  const words = letters(text).split(" ");
-  return [fold(text), words.join(" "), words.slice(1).map((word, index) => words[index] + word).join(" ")]
-    .some((form) => refundWords.test(form) || form.split(" ").some((word) => RETURN_STEMS.some((stem) => word.startsWith(stem))));
-};
+const readsAsReturn = (text: string) => readings(text)
+  .some((form) => refundWords.test(form) || form.split(" ").some((word) => RETURN_STEMS.some((stem) => word.startsWith(stem))));
+
+/** The words the card path reads as a bill, a tax, a cash withdrawal or a fee, and "cash" alone: a payment that says one
+ * is no PIX or transfer to a person for something they sold. */
+const NOT_A_TRANSFER = new RegExp([BILL_WORDS, TAX_WORDS, CASH_WORDS, String.raw`\bcash\b`, FEE_WORDS].join("|"));
+const readsAsNoTransfer = (text: string) => readings(text).some((form) => NOT_A_TRANSFER.test(form));
+/** A rail, folded, that says a PIX, a TED, a DOC, a TEF or a bank transfer ("PIX", "PIX_DEVOLUCAO", "TRANSFERENCIA_MESMA_INSTITUICAO"). */
+const TRANSFER_RAIL = /^(?:(?:pix|ted|doc|tef)\b|transfer)/;
 
 /** Phrases that say a transfer between the owner's own accounts: core's SAME_OWNER_TRANSFER_PHRASES (the view's `Same
  * person transfer` category, "mesma titularidade") and other ways a bank or the owner writes it. Each matches from the
@@ -442,7 +454,11 @@ function cardPurchase(row: LookupRow): boolean {
  * `individual`, and nothing is sent.
  * - Money goes out (moneyGoesOut, the rule counterpartyDocument reads the receiver by). Money coming in from a person is
  *   not searched.
- * - A PIX or a transfer: not on a credit-card account, and no boleto in the operation type or the payment method.
+ * - A PIX or a transfer, said by the rail: not on a credit-card account; the operation type and the payment data's
+ *   payment method, each one the row has and at least one of them, say PIX, TED, DOC, TEF or a transfer
+ *   (TRANSFER_RAIL: "PIX", "TRANSFERENCIA_MESMA_INSTITUICAO"); anything else, "OUTROS" or none included, is refused. No
+ *   description, category (the bank's and the effective one) or rail reads as a bill, a boleto, a tax, a cash
+ *   withdrawal or a fee (NOT_A_TRANSFER, the card path's own words for them, and "cash").
  * - Not to the owner: the receiver's document, as its digits alone, is neither the payer's nor any identity document
  *   Saldo stores for the owner (core's ownerDocumentDigits), and no description, category (the bank's and the effective
  *   one), operation type or payment method reads as a transfer between the owner's own accounts (OWN_TRANSFER). The
@@ -469,12 +485,14 @@ function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return refused; }
   if (!data || typeof data !== "object" || Array.isArray(data)) return refused;
   const { payer, receiver, paymentMethod, reason } = data as { payer?: unknown; receiver?: unknown; paymentMethod?: unknown; reason?: unknown };
-  if ([row.operation_type, paymentMethod].some((rail) => typeof rail === "string" && /boleto|bloqueto/.test(fold(rail)))) return refused;
+  // A PIX or a transfer said by the rail itself: every rail the row has, and at least one, says so.
+  const rails = [row.operation_type, paymentMethod].filter((rail) => rail !== null && rail !== undefined && !(typeof rail === "string" && !rail.trim()));
+  if (!rails.length || !rails.every((rail) => typeof rail === "string" && TRANSFER_RAIL.test(fold(rail)))) return refused;
   // Money to the owner's own CPF: the payer's, or any identity document Saldo stores for the owner.
   const document = documentDigits(receiver);
   if (document && [documentDigits(payer), ...ownerDocumentDigits(db)].includes(document)) return refused;
   const fields = [row.description, row.description_raw, row.effective_description, row.category_name, row.effective_category, row.operation_type, paymentMethod];
-  if (fields.some((text) => typeof text === "string" && readsAsOwnTransfer(text))) return refused;
+  if (fields.some((text) => typeof text === "string" && (readsAsOwnTransfer(text) || readsAsNoTransfer(text)))) return refused;
   const stored = receiver && typeof receiver === "object" && typeof (receiver as { name?: unknown }).name === "string" ? (receiver as { name: string }).name : "";
   const line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];
   if (!/\p{L}/u.test(name)) return refused;

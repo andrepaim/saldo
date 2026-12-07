@@ -373,6 +373,21 @@ describe("company_web_lookup", () => {
     insert.run("t-self-titularidade", "PIX MESMA TITULARIDADE", null, "PIX", toPerson("Thessaly Brumwick"));
     set("category_name = 'Same person transfer'", "t-self-category");
     set("category_name = 'Same person transfer'", "t-self-all");
+    // The rail: a person search needs the operation type or the payment method to say PIX, TED, DOC, TEF or a transfer,
+    // every one the row has; and no bill, boleto, tax, withdrawal or fee in any description, category or rail.
+    const sentTo = (method?: string) => JSON.stringify({ payer: me, receiver: { name: "Thessaly Brumwick", documentNumber: { type: "CPF", value: TRADER } }, ...(method ? { paymentMethod: method } : {}) });
+    for (const [id, description, rail, method] of [
+      ["t-rail-none", "Pagamento", null, undefined], ["t-rail-outros", "Pagamento", "OUTROS", undefined], ["t-rail-outros-pix", "Pix enviado", "OUTROS", "PIX"],
+      ["t-rail-boleto-bare", "Pagamento de boleto", null, undefined], ["t-rail-boleto-text", "Pagamento de boleto", "PIX", "PIX"], ["t-rail-saque", "Saque", "SAQUE", "CASH"],
+      ["t-rail-cash", "Pix enviado", "PIX", "CASH"], ["t-rail-fee", "Tarifa Pix", "PIX", "PIX"], ["t-rail-category-cash", "Pix enviado", "PIX", "PIX"], ["t-rail-category-tax", "TED enviada", "TED", "TED"],
+      ["t-rail-category-bills", "Pix enviado", "PIX", "PIX"],
+      // Searched: a transfer within one bank with no payment method, a DOC by its payment method alone, a TEF.
+      ["t-rail-same-bank", "Transferencia enviada", "TRANSFERENCIA_MESMA_INSTITUICAO", undefined], ["t-rail-doc", "DOC enviado", null, "DOC"], ["t-rail-tef", "TEF enviada", "TEF", "TEF"],
+    ] as const) insert.run(id, description, null, rail, sentTo(method));
+    set("category_name = 'Bills'", "t-rail-boleto-bare");
+    set("category_name = 'Cash withdrawal'", "t-rail-category-cash");
+    set("category_name = 'Taxes'", "t-rail-category-tax");
+    set("category_name = 'Bills'", "t-rail-category-bills");
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -769,6 +784,21 @@ describe("company_web_lookup", () => {
         assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
       }
+    });
+
+    it("searches only a payment its rail calls a PIX or a transfer, and never one that says a bill, a tax, a withdrawal or a fee", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      const refused = ["t-rail-none", "t-rail-outros", "t-rail-outros-pix", "t-rail-boleto-bare", "t-rail-boleto-text", "t-rail-saque", "t-rail-cash", "t-rail-fee",
+        "t-rail-category-cash", "t-rail-category-tax", "t-rail-category-bills"];
+      for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(seen, [], "nothing was searched");
+      for (const group of [refused.slice(0, 5), refused.slice(5, 10), refused.slice(10)]) {
+        const { sent, results } = await atTheBoundary(group);
+        assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
+        assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
+      }
+      for (const id of ["t-rail-same-bank", "t-rail-doc", "t-rail-tef"]) assert.equal((await run(id)).searchedFor, "Thessaly Brumwick", id);
+      assert.deepEqual(seen, [["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"]]);
     });
 
     it("a failed person search is that call's error, marked as a person's", async () => {
