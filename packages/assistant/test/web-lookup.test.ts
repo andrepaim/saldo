@@ -303,6 +303,13 @@ describe("company_web_lookup", () => {
     // Round 11: a card fee said with the Portuguese "taxa", beside a neutral raw merchant or alone; and a penalty.
     for (const [id, text, raw] of [["t-card-r11-taxa-raw", "TAXA DE MANUTENÇÃO DO CARTÃO", "EMISSOR CENTRAL"], ["t-card-r11-taxa", "TAXA DE EMISSÃO DE SEGUNDA VIA", null],
       ["t-card-r11-taxas", "TAXAS DO CARTAO", "EMISSOR CENTRAL"], ["t-card-r11-multa", "MULTA CONTRATUAL", "EMISSOR CENTRAL"]] as const) card.run(id, text, raw, "DEBIT", null);
+    // Round 11: an instalment number written with an ordinal indicator, or after an instalment word the earlier check
+    // missed, the metadata stating 3 of 10.
+    const eleventh = [["t-card-r11-ordinal", "PADARIA 3ª DE 10"], ["t-card-r11-ordinal-o", "PADARIA 3º DE 10"], ["t-card-r11-ordinal-en", "PADARIA 3RD OF 10"],
+      ["t-card-r11-installment", "LOJA CENTRAL INSTALLMENT 03"], ["t-card-r11-instalment", "LOJA CENTRAL INSTALMENT 3"], ["t-card-r11-cuota", "LOJA CENTRAL CUOTA 3"]] as const;
+    for (const [id, text] of eleventh) card.run(id, text, null, "DEBIT", null);
+    const stated = db.prepare("UPDATE transactions SET raw_json = ? WHERE id = ?");
+    for (const [id] of eleventh) stated.run(JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }), id);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -576,6 +583,19 @@ describe("company_web_lookup", () => {
     // Purchases that only look alike are still searched, through the same boundary.
     const controls = await atTheBoundary(["t-card-taxi", "t-card-r10-setembro"]);
     assert.deepEqual(controls.sent, [businessName("TAXI CANARIO"), businessName("LOJA 7 DE SETEMBRO")]);
+  });
+
+  it("round 11: never sends an instalment number written with an ordinal or after an instalment word: no hosted request at all", async () => {
+    const ids = ["t-card-r11-ordinal", "t-card-r11-ordinal-o", "t-card-r11-ordinal-en", "t-card-r11-installment", "t-card-r11-instalment", "t-card-r11-cuota"];
+    // Five lookups a question at most: two questions.
+    for (const group of [ids.slice(0, 3), ids.slice(3)]) {
+      const { sent, results } = await atTheBoundary(group);
+      assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
+      assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "unknown" })));
+    }
+    // A marker that comes off, and a street-date name, are still searched through the same boundary.
+    const controls = await atTheBoundary(["t-card-r9-marker-cut", "t-card-r10-setembro"]);
+    assert.deepEqual(controls.sent, [businessName("PADARIA"), businessName("LOJA 7 DE SETEMBRO")]);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

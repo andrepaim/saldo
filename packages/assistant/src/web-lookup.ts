@@ -335,11 +335,16 @@ const notPurchase = (text: string) => {
     || [words.join(""), fold(text).replace(/ /g, "")].some((joined) => JOINED_PHRASES.test(joined));
 };
 
-/** Whether text writes an instalment out: a word that starts "parc" or "prest" (parcela, parc, prestacao), folded and read
- * as its words of letters alone ("PARC03" counts), or digits followed by "de" or "of" and digits ("03 DE 10", "03DE10",
- * "3 OF 10"). A merchant whose name starts so is not searched either, on purpose. */
-const writtenInstalment = (text: string) => letters(text).split(" ").some((word) => word.startsWith("parc") || word.startsWith("prest"))
-  || /\p{N}\s*(?:de|of)\s*\p{N}/u.test(fold(text));
+/** Word starts that write an instalment out, in Portuguese, English or Spanish: parcela, parc, prestacao, instalment,
+ * installment, cuota. */
+const INSTALMENT_STEMS = ["parc", "prest", "instal", "cuota"];
+/** Whether text writes an instalment out: a word that starts with one of INSTALMENT_STEMS, folded and read as its words
+ * of letters alone ("PARC03" counts), or digits, an ordinal indicator after them or not, followed by "de" or "of" and
+ * digits ("03 DE 10", "03DE10", "3 OF 10", "3ª DE 10", "3º DE 10", "3RD OF 10"; folding makes "ª" and "º" the letters
+ * "a" and "o", and "°" a space). A merchant whose name starts so is not searched either, on purpose (an "INSTALACOES"
+ * shop included). */
+const writtenInstalment = (text: string) => letters(text).split(" ").some((word) => INSTALMENT_STEMS.some((stem) => word.startsWith(stem)))
+  || /\p{N}(?:[ao]|st|nd|rd|th)?\s*(?:de|of)\s*\p{N}/u.test(fold(text));
 
 type LookupRow = {
   transaction_type: string | null; amount: number | null; payment_data_json: string | null; operation_type: string | null; account_type: string | null;
