@@ -1277,7 +1277,7 @@ describe("company_web_lookup", () => {
       assert.equal((await reply("Rated *** of 5, open 24/7 at 10/08/2026.", [])("t-trader")).output.summary, "Rated *** of 5, open 24/7 at 10/08/2026.");
     });
 
-    it("round 5: never uses an answer or a source that says CPF, or an answer whose long number is glued to a word", async () => {
+    it("round 5: never uses an answer or a source that says CPF, an answer whose long number is glued to a word, or a title with a long number under a mask", async () => {
       const MAY_HOLD = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
       const GLUED = "The web lookup's answer held a long number Saldo could not take out cleanly, so it was left out.";
       const reply = (summary: string, sources: Array<{ title: string; url: string }> = []) => async (transactionId: string) => {
@@ -1316,6 +1316,10 @@ describe("company_web_lookup", () => {
       // A long number glued to a letter or a digit: taking it out would split a word, so the answer is not used.
       for (const summary of ["In 2024\u20132025 3D printing was its main business.", "Since 01/01/2025 3D printing has been its main business.", "Reference AB123456789 on file."]) {
         for (const [id, kind, searchedFor] of both) assert.deepEqual((await reply(summary)(id)).output, { transactionId: id, kind, searchedFor, error: GLUED }, `${id}: ${summary}`);
+      }
+      // A title with nine visible digits and a mask, with the label or without it, is dropped, not shown masked.
+      for (const title of [`Cadastro CPF ${groups[0]}.${groups[1]}.${groups[2]}-**`, `Cadastro ${groups[0]}.${groups[1]}.${groups[2]}-**`]) {
+        assert.equal(webSource("https://listing.example/e", title), null, title);
       }
     });
 

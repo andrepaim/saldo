@@ -279,14 +279,16 @@ const GLUED_NUMBER = "The web lookup's answer held a long number Saldo could not
  * characters, its title cleaned or else its host, at most MAX_TITLE characters, never cut inside a character. Applied
  * to its own result it changes nothing, so a second check keeps the same list. Nothing in it is text the tool bridge's
  * path masking would change, so the model reads the very list the person is shown: a URL that looks like it holds a
- * file path is dropped, and such a title gives way to the host. A masked CPF in its title (MASKED_CPF) is taken out
- * first. A source whose title or URL, as given or serialized, may hold a
+ * file path is dropped, and such a title gives way to the host. A source whose title, as given or percent-decoded,
+ * holds a run of nine digits or more or says CPF (longNumberOrCpf) is dropped before anything is taken out of it; then
+ * a masked CPF in its title (MASKED_CPF) is taken out. A source whose title or URL, as given or serialized, may hold a
  * CPF (mayHoldNumber: a run of nine digits or more, the label CPF, or a CPF, as given or percent-decoded) is dropped
  * too: a CPF never reaches the model or the person. */
 export function webSource(url: string, given: string | null): WebSource | null {
   if (url.length > MAX_URL) return null;
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
+  if (given !== null && anyDecoding(given, longNumberOrCpf)) return null;
   const title = given === null ? null : withoutMaskedCpfs(given);
   if ([url, parsed.href].some(mayHoldNumber) || (title !== null && mayHoldNumber(title))) return null;
   const unmasked = (text: string) => sanitizeToolValue(text) === text;
