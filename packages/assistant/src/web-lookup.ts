@@ -81,7 +81,7 @@ const cutName = (line: string) => lookupName(line.slice(0, /[\uD800-\uDBFF]/.tes
  * bill (a boleto, an invoice, a monthly fee, a utility or tax collection, a payment, a settlement); a cash withdrawal or advance (a
  * saque, a retirada, em especie, an adiantamento, a cash advance, an avance); a bank fee, interest or a penalty (fee,
  * tarifa, taxa, anuidade, juros, interest, IOF, encargo, multa; taxa and multa as whole words, so a taxi is a purchase); an investment; a
- * refund, reimbursement ("ressarcimento"), reversal, cashback or cancellation, by the stem, so every form counts (estornada, devolucoes, cancelamentos,
+ * refund, reimbursement ("ressarcimento"), restitution ("restituicao"), reversal, cashback or cancellation, by the stem, so every form counts (estornada, devolucoes, cancelamentos,
  * chargebacks), with the classification engine's own reversal words, refundWords in its classification-provider.ts,
  * which notPurchase applies too and which match whole words only, as it does the engine's settlement words. notPurchase
  * also reads every one of them in a text's words of letters alone and with two words in a row joined, and each phrase
@@ -90,7 +90,7 @@ const BILL_WORDS = String.raw`boleto|bloqueto|fatura|settlement|invoice|convenio
 const TAX_WORDS = String.raw`\btax(?:es)?\b|imposto|tribut`;
 const CASH_WORDS = String.raw`saque|withdraw|\batm\b|caixa eletronico|caixa 24|retirada|em especie|adiantamento|cash advance|\bavance\b`;
 const FEE_WORDS = String.raw`\bfees?\b|tarifa|\btaxas?\b|anuidade|juros|\binterests?\b|\biof\b|encargo|\bmultas?\b`;
-const REFUND_WORDS = String.raw`refund|estorn|reembols|reimburs|ressarc|devoluc|cancelad|cancelament|chargeback|cashback|\brevers(?:als?|ed|ao|oes)\b`;
+const REFUND_WORDS = String.raw`refund|estorn|reembols|reimburs|ressarc|restitui|devoluc|cancelad|cancelament|chargeback|cashback|\brevers(?:als?|ed|ao|oes)\b`;
 const NOT_A_PURCHASE = new RegExp([
   String.raw`\b(?:pix|ted|doc|tef)\b|transf`,
   BILL_WORDS, String.raw`mensalidade|pagamento|pagto|pgto|payment`, TAX_WORDS, CASH_WORDS, FEE_WORDS,
@@ -407,9 +407,10 @@ const REFUND = new RegExp(REFUND_WORDS);
 const readsAsReturn = (text: string) => readings(text)
   .some((form) => REFUND.test(form) || refundWords.test(form) || form.split(" ").some((word) => RETURN_STEMS.some((stem) => word.startsWith(stem))));
 
-/** The words the card path reads as a bill, a tax, a cash withdrawal or a fee, and "cash" alone: a payment that says one
- * is no PIX or transfer to a person for something they sold. */
-const NOT_A_TRANSFER = new RegExp([BILL_WORDS, TAX_WORDS, CASH_WORDS, String.raw`\bcash\b`, FEE_WORDS].join("|"));
+/** The words the card path reads as a bill, a tax, a cash withdrawal or a fee, "cash" alone and a PIX's change
+ * ("troco": PIX_TROCO, as "saque" makes PIX_SAQUE a withdrawal): a payment that says one is no PIX or transfer to a
+ * person for something they sold. */
+const NOT_A_TRANSFER = new RegExp([BILL_WORDS, TAX_WORDS, CASH_WORDS, String.raw`\bcash\b|\btroco`, FEE_WORDS].join("|"));
 const readsAsNoTransfer = (text: string) => readings(text).some((form) => NOT_A_TRANSFER.test(form));
 /** A rail, folded, that says a PIX, a TED, a DOC, a TEF or a bank transfer ("PIX", "PIX_DEVOLUCAO", "TRANSFERENCIA_MESMA_INSTITUICAO"). */
 const TRANSFER_RAIL = /^(?:(?:pix|ted|doc|tef)\b|transfer)/;
@@ -494,8 +495,9 @@ function cardPurchase(row: LookupRow): boolean {
  * - A PIX or a transfer, said by the rail: not on a credit-card account; the operation type and the payment data's
  *   payment method, each one the row has and at least one of them, say PIX, TED, DOC, TEF or a transfer
  *   (TRANSFER_RAIL: "PIX", "TRANSFERENCIA_MESMA_INSTITUICAO"); anything else, "OUTROS" or none included, is refused. No
- *   description, category (the bank's and the effective one) or rail reads as a bill, a boleto, a tax, a cash
- *   withdrawal or a fee (NOT_A_TRANSFER, the card path's own words for them, and "cash").
+ *   description, category (the bank's and the effective one), PIX message or rail reads as a bill, a boleto, a tax, a
+ *   cash withdrawal or change ("PIX_SAQUE", "PIX_TROCO") or a fee (NOT_A_TRANSFER, the card path's own words for them,
+ *   "cash" and "troco").
  * - Not to the owner (mayBeOwnersDocument): the receiver's document, its digits in any script read as ASCII digits, is
  *   neither the payer's nor any identity document Saldo stores for the owner (core's ownerDocumentDigits), all read the
  *   same way; a masked or incomplete one ("***.982.247-**", fewer than eleven digits) is refused when its visible digits
@@ -518,7 +520,7 @@ function cardPurchase(row: LookupRow): boolean {
  *   counts, against the cut name too (a cut can end on another person's whole name).
  * - No description (the bank's, its raw one and the effective one), category (the bank's and the effective one), PIX
  *   message, operation type or payment method reads as a refund, a return or a reversal (readsAsReturn: "PIX_DEVOLUCAO",
- *   "Ressarcimento", "Reimbursement"). */
+ *   "Ressarcimento", "Restituição", "Reimbursement"). */
 function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   const refused: Searched = { kind: "individual" };
   if (moneyGoesOut(row) !== true || row.account_type === "CREDIT" || row.classification !== "expense") return refused;

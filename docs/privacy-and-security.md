@@ -476,8 +476,9 @@ so they never get web search. The lookup is sealed instead:
   as settling a card bill), a cash withdrawal or advance (`saque`, ATM, `caixa eletronico`,
   `retirada`, `em especie`, `adiantamento`, `cash advance`), a bank fee,
   interest or a penalty (`fee`, `tarifa`, `taxa`, `anuidade`, `juros`,
-  `interest`, `IOF`, `encargo`, `multa`), an investment, or a refund, reversal, chargeback, cashback or
-  cancellation (`estorno`, `estornado`, `estornada`, `devoluções`,
+  `interest`, `IOF`, `encargo`, `multa`), an investment, or a refund,
+  reimbursement, restitution, reversal, chargeback, cashback or
+  cancellation (`ressarcimento`, `restituição`, `estorno`, `estornado`, `estornada`, `devoluções`,
   `cancelamento`, `cancelada`, in any form), in any accents or case. Every
   one of these words, and the card issuer's fees, is also read the cautious
   way, in a description, a category or the name that would be sent: with
@@ -564,8 +565,8 @@ so they never get web search. The lookup is sealed instead:
     payment method reads as a refund, return or reversal (a word starting with
     `estorn`, `devolu`, `devolv`, `cancel`, `chargeback`, `revers`, `reembols`,
     `refund` or `return`, the card path's refund words such as `reimburs`,
-    `ressarc` and `cashback` anywhere in a word, or the categorization review's
-    reversal words), so `PIX_DEVOLUCAO`, `Ressarcimento` or `Reimbursement`
+    `ressarc`, `restitui` and `cashback` anywhere in a word, or the categorization review's
+    reversal words), so `PIX_DEVOLUCAO`, `Ressarcimento`, `Restituição` or `Reimbursement`
     stops it;
   - its classification now (your own correction included) is not an expense:
     a transfer between your own accounts (`internal_transfer`), an investment,
@@ -575,10 +576,11 @@ so they never get web search. The lookup is sealed instead:
     `PIX`, `TED`, `DOC`, `TEF` or a transfer (`TRANSFERENCIA…`, `TRANSFER…`,
     such as `TRANSFERENCIA_MESMA_INSTITUICAO`); any other value, `OUTROS`
     included, or none at all stops it;
-  - any description, category or rail reads as a bill, a boleto, a tax, a cash
-    withdrawal or a fee, in the card path's own words for them (`boleto`,
-    `fatura`, `invoice`, `bills`, `imposto`, `saque`, ATM, `retirada`, `tarifa`,
-    `taxa`, `IOF`, `multa` and the rest) and `cash`;
+  - any description, category, the PIX message or a rail reads as a bill, a
+    boleto, a tax, a cash withdrawal, a PIX's change or a fee, in the card
+    path's own words for them (`boleto`, `fatura`, `invoice`, `bills`,
+    `imposto`, `saque`, ATM, `retirada`, `tarifa`, `taxa`, `IOF`, `multa` and
+    the rest), `cash` and `troco` (so `PIX_SAQUE` and `PIX_TROCO` stop it);
   - it is on a credit-card account.
 
   The request for a person has its own fixed instructions (below), and its

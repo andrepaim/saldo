@@ -397,6 +397,16 @@ describe("company_web_lookup", () => {
     insert.run("t-refund-rail", "Pix enviado", null, "PIX_DEVOLUCAO", toPerson("Thessaly Brumwick"));
     insert.run("t-refund-method", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { paymentMethod: "PIX_DEVOLUCAO" }));
     card.run("t-card-ressarc", "RESSARCIMENTO", "LOJA CENTRAL", "DEBIT", null);
+    // Person round 2: bill wording in the PIX message alone, a PIX withdrawal or change said by a rail, and restitution.
+    insert.run("t-r2-reason-boleto", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: "Pagamento de boleto" }));
+    insert.run("t-r2-reason-tarifa", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: "Tarifa mensal" }));
+    insert.run("t-r2-troco", "PIX Troco", null, "PIX_TROCO", toPerson("Thessaly Brumwick"));
+    insert.run("t-r2-troco-method", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { paymentMethod: "PIX_TROCO" }));
+    insert.run("t-r2-saque", "Pix enviado", null, "PIX_SAQUE", toPerson("Thessaly Brumwick"));
+    insert.run("t-r2-saque-method", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { paymentMethod: "pix saque" }));
+    insert.run("t-r2-restitui", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: "Restituição de valor pago em duplicidade" }));
+    insert.run("t-r2-restituir", "Restituir valor", null, "PIX", toPerson("Thessaly Brumwick"));
+    card.run("t-card-restitui", "RESTITUICAO", "LOJA CENTRAL", "DEBIT", null);
     // A name exactly as long as a lookup sends under one CPF, and the same name and " Junior" under another: the second's
     // cut name is the first person's whole name.
     const fullLength = `Ilvane ${"Q".repeat(MAX_LOOKUP_NAME - 16)} Doristow`;
@@ -880,6 +890,20 @@ describe("company_web_lookup", () => {
       const { sent, results } = await atTheBoundary(refused);
       assert.deepEqual(sent, [], "no hosted request was made");
       assert.deepEqual(results, refused.map((transactionId) => ({ transactionId, kind: "individual" })));
+    });
+
+    it("round 2: refuses bill or fee wording in the PIX message, a PIX withdrawal or change said by a rail, and a restitution", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      const refused = ["t-r2-reason-boleto", "t-r2-reason-tarifa", "t-r2-troco", "t-r2-troco-method", "t-r2-saque", "t-r2-saque-method", "t-r2-restitui", "t-r2-restituir"];
+      for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      // The card path reads restitution as no purchase too.
+      assert.deepEqual(await run("t-card-restitui"), { transactionId: "t-card-restitui", kind: "unknown" });
+      assert.deepEqual(seen, [], "nothing was searched");
+      for (const group of [refused.slice(0, 4), refused.slice(4)]) {
+        const { sent, results } = await atTheBoundary(group);
+        assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
+        assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
+      }
     });
 
     it("exempts only the receiver's whole name from the people it knows: a cut name that is another person's is refused", async () => {

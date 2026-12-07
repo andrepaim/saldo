@@ -519,9 +519,10 @@ name can belong to more than one business.
   ("Same person transfer", "mesma titularidade", "entre contas"), when your
   bank does not mark it as a PIX, TED, DOC, TEF or transfer (an `OUTROS` or a
   missing payment type is not searched), when it reads as a bill, boleto, tax,
-  cash withdrawal or fee, or as a refund, reimbursement or return in any
+  cash withdrawal, PIX change or fee (in the PIX message too; `PIX_SAQUE`,
+  `PIX_TROCO`), or as a refund, reimbursement, restitution or return in any
   description, category, PIX message or payment type (`PIX_DEVOLUCAO`,
-  "Ressarcimento"), when it is not an expense now (a transfer between your own
+  "Ressarcimento", "Restituição"), when it is not an expense now (a transfer between your own
   accounts or an investment, say), when it is on a credit card account, and
   for money you received. An answer that reports no web search is not used
   and shows as a lookup that could not search. Many people share a name, so a
@@ -1080,7 +1081,7 @@ penalty: `fee`, `taxa`, `interest`, `multa` (each also plural) and `iof` as word
 `tarifa`, `anuidade`, `juros`, `encargo`; an investment:
 `invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund,
 reversal or cancellation, by the stem so every feminine and plural form counts:
-`refund`, `estorn`, `reembols`, `reimburs`, `devoluc`, `cancelad`,
+`refund`, `estorn`, `reembols`, `reimburs`, `ressarc`, `restitui`, `devoluc`, `cancelad`,
 `cancelament`, `chargeback`, `cashback`, and `reversal`, `reversals`, `reversed`,
 `reversao`, `reversoes` as words; and the words the classification engine
 reviews as a possible reversal (`refundWords` in
@@ -1167,13 +1168,22 @@ the receiver by, exported from `companies.ts`); not a `CREDIT` account;
 `operation_type` and the payment method, each one present and at least one,
 match `TRANSFER_RAIL` folded (`pix`, `ted`, `doc`, `tef` as a first word, or a
 first word starting `transfer`), so `OUTROS` or no rail at all is refused; the
-receiver's document digits (NFKC) are neither the payer's nor any of core's
-`ownerDocumentDigits` (`identities.tax_number`, `identities.document`,
-`accounts.tax_number`); no description, category, `operation_type` or payment
-method matches `OWN_TRANSFER` (core's `SAME_OWNER_TRANSFER_PHRASES` and a few
-more, words apart or joined) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
-`TAX_WORDS`, `CASH_WORDS`, `FEE_WORDS` and `cash`, read as `notPurchase` reads
-text); the view's
+receiver's document (`mayBeOwnersDocument`), its digits read by core's
+`withAsciiDigits` (NFKC, then any script's decimal digit as its ASCII digit,
+as core's `documentDigitsOf` and `ownerDocumentDigits` read every document),
+is neither the payer's nor any of core's `ownerDocumentDigits`
+(`identities.tax_number`, `identities.document`, `accounts.tax_number`), and,
+when it is masked or incomplete (`readDocument`: a leading `CPF` label and
+separators dropped, any other character not a digit, or fewer than eleven
+digits), its visible digits fit none of those held whole (eleven digits or
+more) position by position (`compatible`; a pattern of another length: each
+run of visible digits found in it), and Saldo holds at least one whole; no
+description, category, PIX `reason`, `operation_type` or payment method
+matches `OWN_TRANSFER` (core's `SAME_OWNER_TRANSFER_PHRASES` and a few more,
+words apart or joined) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
+`TAX_WORDS`, `CASH_WORDS`, `FEE_WORDS`, `cash` and `troco` as a word start, so
+`PIX_TROCO` and `PIX_SAQUE` are refused, read as `notPurchase` reads text);
+the view's
 effective `classification` (overrides included) is `expense`, the only one of
 core's `CLASSIFICATIONS` (`expense`, `income`, `internal_transfer`,
 `investment`, `debt_payment`, `other`) that can pay a business; the receiver's
