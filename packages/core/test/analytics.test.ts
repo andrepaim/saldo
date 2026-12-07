@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type Database from "better-sqlite3";
-import { cleanMerchant, getActivity, getCardDetail, getCards, getCardSpending, getFlows, getOverview, getPayments, getPortfolio, getSpendingAudit } from "../src/analytics.js";
+import { cleanMerchant, detachInstalment, getActivity, getCardDetail, getCards, getCardSpending, getFlows, getOverview, getPayments, getPortfolio, getSpendingAudit } from "../src/analytics.js";
 import { openDatabase } from "../src/database.js";
 import { addLocalRule, addOwnerAlias } from "../src/local-rules.js";
 
@@ -87,6 +87,19 @@ describe("a card merchant's name without its instalment marker", () => {
       ["Invented Shop 529.982.247/25", "Invented Shop 529.982.247/25"], ["Invented Shop 12345/67", "Invented Shop 12345/67"], ["Invented Shop A01/03", "Invented Shop A"],
       ["SOFA4/6", "SOFA"], ["SOFA 5/6", "SOFA"], ["Loja Ção12/12", "Loja Ção"], ["Invented Shop 529-982-247/25", "Invented Shop 529-982-247/25"], ["Invented Shop 12 34/56", "Invented Shop 12"],
       ["Invented Shop 2026/01/03", "Invented Shop 2026/01/03"], ["03/10", "03/10"], ["CAFE\u03012/6", "CAF\u00c9"], ["CAF\u00c92/6", "CAF\u00c9"]]) assert.equal(cleanMerchant(text), merchant, text);
+  });
+
+  it("round 7: sets a glued instalment marker apart, and after a digit only when the row's own instalment number and total state it", () => {
+    const third = { number: 3, total: 10 };
+    for (const [text, instalment, detached, merchant] of [
+      ["SILVA03/10", undefined, "SILVA 03/10", "SILVA"], ["LOJA 03/10", undefined, "LOJA 03/10", "LOJA"], ["LOJA", third, "LOJA", "LOJA"], ["03/10", third, "03/10", "03/10"],
+      ["LOJA 111.222.333-4403/10", third, "LOJA 111.222.333-44 03/10", "LOJA 111.222.333-44"], ["LOJA 111.222.333-443/10", third, "LOJA 111.222.333-44 3/10", "LOJA 111.222.333-44"],
+      ["LOJA 111.222.333-4403/10", undefined, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"], ["LOJA 111.222.333-4403/10", { number: 4, total: 10 }, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"],
+      ["LOJA 111.222.333-4403/10", { number: 3, total: 12 }, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"], ["LOJA 13/10", third, "LOJA 13/10", "LOJA"],
+    ] as const) {
+      assert.equal(detachInstalment(text, instalment), detached, text);
+      assert.equal(cleanMerchant(text, instalment), merchant, text);
+    }
   });
 
   // Round 6: the same name with its accented letter decomposed (E and U+0301) in some instalments and precomposed (É) in

@@ -474,14 +474,18 @@ so they never get web search. The lookup is sealed instead:
   words or more, get `individual` and no request. Every description stored
   for the purchase (the bank's description, its raw description and an
   imported enrichment's), whichever of them is sent, so a person named in the
-  one not sent still stops the search; the card text as stored,
-  before its instalment marker is removed; the name without the marker; and
-  that name cut to 80 characters, the one that would be sent, are all checked,
-  since removing the marker can leave a CPF too short to recognize, and a cut
+  one not sent still stops the search, each also with its instalment marker set
+  apart from what it is glued to (`SILVA03/10` read as `SILVA 03/10`); the
+  card text as stored, before its instalment marker is removed; the name
+  without the marker; and that name cut to 80 characters, the one that would be
+  sent, are all checked, since a glued marker can hide a name or a CPF's check
+  digits, removing the marker can leave a CPF too short to recognize, and a cut
   can end on a known name or turn a longer number into a CPF. The marker is
-  only ever taken after a space or a letter (`SOFA 4/6` or `SOFA4/6`, an
-  accented letter however it is encoded), never digits from inside a longer
-  number.
+  taken after a space or a letter (`SOFA 4/6` or `SOFA4/6`, an accented letter
+  however it is encoded), and after a digit or a sign only when the purchase's
+  own instalment number and total are the ones it states (`…-2503/10` of the
+  3rd of 10 instalments is `…-25` and `03/10`), never otherwise digits from
+  inside a longer number.
 - **A separate request that holds nothing else.** The search goes to the same
   OpenAI endpoint, on the same ChatGPT plan, as its own request:
   fixed instructions written by Saldo (answer in at most three short sentences,

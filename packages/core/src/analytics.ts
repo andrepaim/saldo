@@ -360,14 +360,36 @@ function shapeCard(row: CardSummaryRow) {
   };
 }
 
-/** A merchant string, composed (NFC), minus a trailing installment marker like " 03/10" or "SOFA4/6"'s, so installments
- * group together, an accented letter written as one character or as a letter and a combining mark alike. The marker
- * follows whitespace or a letter (or its combining mark), never a digit or a separator, so digits inside a longer number
- * ("529.982.247/25") are never taken for one. Chat's web lookup strips a card purchase's name with it too, after
- * checking the whole name for a person. */
-export const cleanMerchant = (description: string) => {
-  const text = description.normalize("NFC");
-  return text.replace(/(?<![^\s\p{L}\p{M}])\d{1,2}\/\d{1,2}\s*$/u, "").trim() || text;
+/** A row's own instalment number and plan size, as its card metadata gives them, when it does. */
+export type Instalment = { number?: number | null; total?: number | null };
+
+/** Where a trailing instalment marker ("03/10", "4/6") starts in `text`, or -1. The marker follows whitespace or a
+ * letter (or its combining mark), never a digit or a separator, so digits inside a longer number ("529.982.247/25") are
+ * never taken for one. Only when the row's own instalment number and total are those a trailing number pair states is
+ * that pair the marker whatever stands before it: "…-2503/10" of the 3rd of 10 is "…-25" and "03/10", and so is
+ * "…-253/10" ("53/10" states no 3rd, its last digit does). */
+function instalmentStart(text: string, instalment?: Instalment): number {
+  const plain = /(?<![^\s\p{L}\p{M}])\d{1,2}\/\d{1,2}\s*$/u.exec(text)?.index ?? -1;
+  const { number, total } = instalment ?? {}, stated = /(\d{1,2})\/(\d{1,2})\s*$/u.exec(text);
+  if (plain >= 0 || !stated || !Number.isInteger(number) || Number(stated[2]) !== total) return plain;
+  if (Number(stated[1]) === number) return stated.index;
+  return stated[1]!.length === 2 && Number(stated[1]![1]) === number ? stated.index + 1 : -1;
+}
+
+/** `description`, composed (NFC), with a trailing instalment marker set apart from what it is glued to by a space
+ * ("SILVA03/10" is "SILVA 03/10"), so a word or a number before it reads whole; unchanged when it has none. Chat's web
+ * lookup checks this form of every description for a person and for what is no purchase. */
+export function detachInstalment(description: string, instalment?: Instalment): string {
+  const text = description.normalize("NFC"), start = instalmentStart(text, instalment);
+  return start < 0 ? text : `${text.slice(0, start).trimEnd()} ${text.slice(start)}`.trim();
+}
+
+/** A merchant string, composed (NFC), minus a trailing installment marker like " 03/10" or "SOFA4/6"'s (instalmentStart),
+ * so installments group together, an accented letter written as one character or as a letter and a combining mark
+ * alike. Chat's web lookup strips a card purchase's name with it too, after checking the whole name for a person. */
+export const cleanMerchant = (description: string, instalment?: Instalment) => {
+  const text = description.normalize("NFC"), start = instalmentStart(text, instalment);
+  return (start < 0 ? text : text.slice(0, start)).trim() || text;
 };
 
 export function getCards(db: SqliteDatabase) {

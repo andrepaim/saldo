@@ -1007,12 +1007,18 @@ control and format characters and without its instalment marker (core's
 `cleanMerchant`, `packages/core/src/analytics.ts`, the rule the Spending page
 groups instalments by, which composes the text (NFC) first, so an accented
 letter written as a letter and a combining mark groups like the one character,
-and takes the marker only after whitespace or a
-letter, as in `SOFA 4/6` or `SOFA4/6`, never after a digit or a separator, so
-never digits inside a longer number); never a counterparty, an enrichment or the
+and takes the marker after whitespace or a
+letter, as in `SOFA 4/6` or `SOFA4/6`, and after a digit or a separator only
+when the row's own `creditCardMetadata.installmentNumber` and
+`totalInstallments` are the number and total it states, so `…-2503/10` of the
+3rd of 10 is `…-25` and `03/10`, and otherwise never digits inside a longer
+number); never a counterparty, an enrichment or the
 effective description. Every description the row stores (`description`,
 `description_raw` and `effective_description`, as stored and as one clean
-line), whichever is sent, so a person named in the one not sent still stops the
+line, each of those also with its instalment marker set apart from what it is
+glued to, core's `detachInstalment` by the same rule, so `SILVA03/10` reads as
+`SILVA 03/10` and a CPF's check digits stand whole), whichever is sent, so a
+person named in the one not sent still stops the
 search; the descriptor as one line before the marker is removed;
 the name without it; and that name cut to 80 characters (`MAX_LOOKUP_NAME`),
 the one that would be sent, are all checked: a CPF in any of them

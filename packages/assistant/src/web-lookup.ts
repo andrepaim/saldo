@@ -22,10 +22,11 @@
  * the turn.
  */
 import { z } from "zod";
-import { cleanMerchant, isCardIssuerCharge } from "@saldo/core/analytics";
+import { cleanMerchant, detachInstalment, type Instalment, isCardIssuerCharge } from "@saldo/core/analytics";
 import { containsCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
+import { jsonCountSql } from "@saldo/core/provider-json";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { refundWords } from "@saldo/engine/classification-provider";
 import type { ResponsesProvider } from "./chatgpt/client.js";
@@ -260,7 +261,7 @@ const fold = (value: string) => value.normalize("NFD").replace(/\p{M}+/gu, "").t
 type LookupRow = {
   transaction_type: string | null; amount: number | null; payment_data_json: string | null; operation_type: string | null; account_type: string | null;
   description: string | null; description_raw: string | null; effective_description: string | null; classification: string | null; inferred_classification: string | null;
-  category_name: string | null; effective_category: string | null;
+  category_name: string | null; effective_category: string | null; instalment_number: number | null; instalment_total: number | null;
 };
 
 /** Whether a transaction is plainly a card purchase, every field agreeing: on a credit-card account; money going out by
@@ -287,20 +288,25 @@ function cardPurchase(row: LookupRow): boolean {
 
 /** What may be searched for one transaction, read in one query before anything is sent. `null`: there is no such
  * transaction. Only a card purchase's own text: the bank's raw description, else its description, without the
- * instalment marker (core's cleanMerchant, as Spending groups instalments), never an enrichment or a counterparty. A
- * payment to a company's CNPJ is `cnpj`: company_lookup answers it. Then none of the row's descriptions (the bank's, its
- * raw one and the effective one, whichever is sent), nor the descriptor as stored (one clean line, its instalment marker
- * kept), nor the name without the marker, nor that cut to the longest a lookup sends may be or hold a person's: a removal can hide a CPF's last digits, and a cut can end on a known name or turn a longer number into a CPF. */
+ * instalment marker (core's cleanMerchant, as Spending groups instalments, the row's own instalment number and total
+ * confirming one glued to a digit or a sign), never an enrichment or a counterparty. A payment to a company's CNPJ is
+ * `cnpj`: company_lookup answers it. Then none of the row's descriptions (the bank's, its raw one and the effective one,
+ * whichever is sent), each as stored, as one line and with its instalment marker set apart (core's detachInstalment), nor
+ * the descriptor as stored (one clean line, its instalment marker kept), nor the name without the marker, nor that cut
+ * to the longest a lookup sends may be or hold a person's: a marker glued to a name or a CPF hides it, a removal can
+ * hide a CPF's last digits, and a cut can end on a known name or turn a longer number into a CPF. */
 export function searchedName(db: SqliteDatabase, transactionId: string): Searched | null {
   const row = db.prepare(`SELECT transaction_type, amount, payment_data_json, operation_type, account_type, description, description_raw, effective_description, classification, inferred_classification,
-    category_name, effective_category FROM classified_transactions WHERE id = ?`).get(transactionId) as LookupRow | undefined;
+    category_name, effective_category, ${jsonCountSql("raw_json", "$.creditCardMetadata.installmentNumber")} AS instalment_number,
+    ${jsonCountSql("raw_json", "$.creditCardMetadata.totalInstallments")} AS instalment_total FROM classified_transactions WHERE id = ?`).get(transactionId) as LookupRow | undefined;
   if (!row) return null;
   const party = counterpartyDocument(row);
   if (party.kind === "individual") return { kind: "individual" };
   if (party.kind === "company") return { kind: "cnpj" };
   if (!cardPurchase(row)) return { kind: "unknown" };
   // The descriptor as one clean line, that line without its instalment marker, and that cut never inside a character.
-  const original = lookupName(row.description_raw?.trim() ? row.description_raw : row.description ?? ""), line = cleanMerchant(original);
+  const instalment: Instalment = { number: row.instalment_number, total: row.instalment_total };
+  const original = lookupName(row.description_raw?.trim() ? row.description_raw : row.description ?? ""), line = cleanMerchant(original, instalment);
   const name = lookupName(line.slice(0, /[\uD800-\uDBFF]/.test(line.charAt(MAX_LOOKUP_NAME - 1)) ? MAX_LOOKUP_NAME - 1 : MAX_LOOKUP_NAME));
   if (!/\p{L}/u.test(line)) return { kind: "unknown" };
   const names = readRedactionNames(db), known = [...names.ownerNames, ...(names.personNames ?? [])].map(fold).filter(Boolean);
@@ -312,9 +318,11 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
     return known.some((person) => folded === person || (person.includes(" ") && ` ${folded} `.includes(` ${person} `)));
   };
   // Every description the row stores, the one not sent too (a bank can give two versions of one purchase, and either
-  // may name the person), and the whole descriptor before the marker is removed: removing it can leave too few digits
-  // to read as a CPF.
-  const stored = [row.description, row.description_raw, row.effective_description].flatMap((text) => text?.trim() ? [text, lookupName(text)] : []);
+  // may name the person), as stored, as one line and with its instalment marker set apart (a marker glued to a name or
+  // to a CPF's check digits hides them), and the whole descriptor before the marker is removed: removing it can leave
+  // too few digits to read as a CPF.
+  const stored = [row.description, row.description_raw, row.effective_description]
+    .flatMap((text) => text?.trim() ? [text, lookupName(text)].flatMap((form) => [form, detachInstalment(form, instalment)]) : []);
   if ([...stored, original, line, name].some(personal)) return { kind: "individual" };
   return /\p{L}/u.test(name) ? { kind: "company", name } : { kind: "unknown" };
 }
