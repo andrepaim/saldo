@@ -1411,9 +1411,12 @@ describe("company_web_lookup", () => {
         assert.equal((await searchFor(ended([statusless(type)])).search("Thessaly Brumwick", undefined, "person")).ok, true, type);
         assert.equal((await searchFor(ended([statusless(type)], true)).search("Thessaly Brumwick", undefined, "person")).ok, true, `${type}, streamed`);
       }
-      for (const type of ["skipped", "unknown", "SEARCH"]) {
-        assert.deepEqual(await searchFor(ended([statusless(type)])).search("Thessaly Brumwick", undefined, "person"),
-          { ok: false, error: "The web lookup answered without searching the web, so its answer was left out." }, type);
+      // Round 4: the action type is compared as given, so one that only cleans to a declared type ("search!") does not count.
+      for (const type of ["skipped", "unknown", "SEARCH", "search!", " open_page", "find\u0000"]) {
+        for (const streamed of [false, true]) {
+          assert.deepEqual(await searchFor(ended([statusless(type)], streamed)).search("Thessaly Brumwick", undefined, "person"),
+            { ok: false, error: "The web lookup answered without searching the web, so its answer was left out." }, `${JSON.stringify(type)}${streamed ? ", streamed" : ""}`);
+        }
       }
       // Person round 3: a search finished on the stream counts even when the completed list holds only the message.
       const messageOnly = fakeProvider([{ type: "item", item: search("a") } as StreamEvent, { type: "text", delta: "Unknown." }, { type: "completed", output: [cited("Unknown.")] as OutputItem[] }]).provider;

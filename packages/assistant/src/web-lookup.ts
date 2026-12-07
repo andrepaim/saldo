@@ -313,9 +313,15 @@ const refusesWebSearch = (error: AssistantError) => error.detail.code === "subsc
 /** Whether a finished output item is a web search that completed: a `web_search_call` whose status is `completed`, or
  * that has no status at all but reports an action of a type protocol.ts lists as web work (WEB_SEARCH_ACTIONS: search,
  * open_page, find). One whose status is anything else (`failed`, `in_progress`, `searching`), one with no status and
- * another action or none, or a search known only from a progress event, is no evidence that the web was searched. */
-const completedSearch = (item: OutputItem) => item.type === "web_search_call"
-  && (item.status === "completed" || ((item.status === undefined || item.status === null) && WEB_SEARCH_ACTIONS.includes(webSearchAction(item).action)));
+ * another action or none, or a search known only from a progress event, is no evidence that the web was searched. The
+ * action's type is compared as the response gives it, never cleaned ("search!" is no search). */
+const rawActionType = (item: OutputItem) => { const action: unknown = item.action; return action && typeof action === "object" ? (action as { type?: unknown }).type : undefined; };
+const completedSearch = (item: OutputItem) => {
+  if (item.type !== "web_search_call") return false;
+  if (item.status === "completed") return true;
+  const type = rawActionType(item);
+  return (item.status === undefined || item.status === null) && typeof type === "string" && WEB_SEARCH_ACTIONS.includes(type);
+};
 
 /** The sealed search on the plan channel, under the turn's connection, with our own limits on the stream. */
 export function createWebSearch(options: { provider: ResponsesProvider; model: string; connectionId?: string; deadlineMs?: number; onReport?: (report: WebLookupReport) => void }): WebSearch {
