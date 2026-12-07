@@ -297,7 +297,9 @@ when created, so never one deleted and created again under the same name. A
 batch applied before categories had one keeps every category it created, since
 nothing tells them from ones created again since. The undone batch lists the
 categories undo left in `keptCategories`, and `batch undo` says so; each can
-be deleted with `category delete` if not needed.
+be deleted with `category delete` if not needed. When undo gives a transaction
+back a category of its own that no longer exists (another batch's undo
+deleted it since), it creates that category again, as sync would.
 
 Categories: `category create <name>` adds one; `category delete <name> --yes`
 refuses imported categories and categories still in use: by a transaction's

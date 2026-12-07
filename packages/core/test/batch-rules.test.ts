@@ -4,6 +4,7 @@ import type Database from "better-sqlite3";
 import { createCategory, deleteCategory, findCategory } from "../src/categories.js";
 import { applyChangeBatch, applySingleChange, type ChangeBatchInput, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../src/changes.js";
 import { openDatabase } from "../src/database.js";
+import { runLocalDoctor } from "../src/doctor.js";
 import { SaldoError } from "../src/errors.js";
 import { addLocalRule, deleteLocalRule, listLocalRules } from "../src/local-rules.js";
 
@@ -326,6 +327,26 @@ describe("rules in a change batch", () => {
     db.prepare("UPDATE categories SET created_at = ? WHERE name = 'Invented Desk'").run(created.createdAt);
     assert.equal(undoChangeBatch(db, draft.id).rules[0].undo, "deleted");
     assert.equal(findCategory(db, "Invented Desk")?.name, "Invented Desk");
+  });
+
+  it("puts back a category undo deleted when a later undo restores a transaction's own category naming it", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    const created = db.prepare("SELECT uid FROM categories WHERE name = 'Invented Desk'").pluck().get();
+    applySingleChange(db, "taxi", { category: "Invented Desk" }, "dashboard");
+    const food = applySingleChange(db, "taxi", { category: "Food" }, "dashboard");
+    // Nothing uses the category once the rule is gone, so undo deletes it.
+    undoChangeBatch(db, draft.id);
+    assert.equal(findCategory(db, "Invented Desk"), undefined);
+    // Undoing the later edit gives the taxi its own category back, so the category is created again, with an
+    // identity of its own, in the same transaction.
+    undoChangeBatch(db, food.id);
+    assert.equal(shown(db, "taxi").category, "Invented Desk");
+    assert.equal(findCategory(db, "Invented Desk")?.name, "Invented Desk");
+    const recreated = db.prepare("SELECT uid FROM categories WHERE name = 'Invented Desk'").pluck().get();
+    assert.ok(typeof recreated === "string" && recreated !== created);
+    assert.equal(integrity(), "pass");
   });
 
   it("refuses to preview, and so to apply, a draft's rules over a classification view other than the one Saldo ships", () => {

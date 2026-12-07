@@ -743,6 +743,9 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
     }
     const undoneAt = new Date().toISOString();
     for (const item of [...batch.items].reverse()) {
+      // A category the restored override names is a canonical one, as sync makes it (seedCategories): another batch's
+      // undo may have deleted it since, and it is created again, with an identity of its own.
+      if (item.before.category !== null) createCategory(db, item.before.category);
       const reattach = reattachmentOf(item.preview);
       if (!reattach) { writeSnapshot(db, item.transactionId, item.before); continue; }
       undoReattachment(db, reattach, undoneAt);
