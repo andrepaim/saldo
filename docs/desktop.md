@@ -1004,7 +1004,9 @@ possible reversal (`refundWords` in
 is the bank's own card text, `description_raw`, else `description`, cleaned of
 control and format characters and without its instalment marker (core's
 `cleanMerchant`, `packages/core/src/analytics.ts`, the rule the Spending page
-groups instalments by, which takes the marker only after whitespace or a
+groups instalments by, which composes the text (NFC) first, so an accented
+letter written as a letter and a combining mark groups like the one character,
+and takes the marker only after whitespace or a
 letter, as in `SOFA 4/6` or `SOFA4/6`, never after a digit or a separator, so
 never digits inside a longer number); never a counterparty, an enrichment or the
 effective description. Every description the row stores (`description`,

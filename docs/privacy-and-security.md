@@ -479,8 +479,9 @@ so they never get web search. The lookup is sealed instead:
   that name cut to 80 characters, the one that would be sent, are all checked,
   since removing the marker can leave a CPF too short to recognize, and a cut
   can end on a known name or turn a longer number into a CPF. The marker is
-  only ever taken after a space or a letter (`SOFA 4/6` or `SOFA4/6`), never
-  digits from inside a longer number.
+  only ever taken after a space or a letter (`SOFA 4/6` or `SOFA4/6`, an
+  accented letter however it is encoded), never digits from inside a longer
+  number.
 - **A separate request that holds nothing else.** The search goes to the same
   OpenAI endpoint, on the same ChatGPT plan, as its own request:
   fixed instructions written by Saldo (answer in at most three short sentences,

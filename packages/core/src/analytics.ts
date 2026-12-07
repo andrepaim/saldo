@@ -360,12 +360,15 @@ function shapeCard(row: CardSummaryRow) {
   };
 }
 
-/** A merchant string minus a trailing installment marker like " 03/10" or "SOFA4/6"'s, so installments group together.
- * The marker follows whitespace or a letter, never a digit or a separator, so digits inside a longer number
+/** A merchant string, composed (NFC), minus a trailing installment marker like " 03/10" or "SOFA4/6"'s, so installments
+ * group together, an accented letter written as one character or as a letter and a combining mark alike. The marker
+ * follows whitespace or a letter (or its combining mark), never a digit or a separator, so digits inside a longer number
  * ("529.982.247/25") are never taken for one. Chat's web lookup strips a card purchase's name with it too, after
  * checking the whole name for a person. */
-export const cleanMerchant = (description: string) =>
-  description.replace(/(?<![^\s\p{L}])\d{1,2}\/\d{1,2}\s*$/u, "").trim() || description;
+export const cleanMerchant = (description: string) => {
+  const text = description.normalize("NFC");
+  return text.replace(/(?<![^\s\p{L}\p{M}])\d{1,2}\/\d{1,2}\s*$/u, "").trim() || text;
+};
 
 export function getCards(db: SqliteDatabase) {
   const rows = db.prepare(`
