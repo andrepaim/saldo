@@ -12,8 +12,8 @@ import { NEW_GROCERY_MERCHANT } from "../scripts/demo/ledger.js";
 // same, pass `doctor --local`, and keep the facts the video's scenes rely on.
 
 const CLI = path.resolve("dist/src/cli/index.js");
-// Bookkeeping Saldo stamps with the wall clock, not part of the demo data.
-const WALL_CLOCK_COLUMNS: Record<string, string[]> = { schema_migrations: ["applied_at"], categories: ["created_at"] };
+// Bookkeeping Saldo stamps with the wall clock, or at random as an identity (migrations 0009 and 0010), not part of the demo data.
+const WALL_CLOCK_COLUMNS: Record<string, string[]> = { schema_migrations: ["applied_at"], categories: ["created_at", "uid"], local_rules: ["uid"] };
 
 let scratch: string, first: string, second: string;
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
-import { createCategory, findCategory } from "../src/categories.js";
+import { createCategory, deleteCategory, findCategory } from "../src/categories.js";
 import { applyChangeBatch, applySingleChange, type ChangeBatchInput, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../src/changes.js";
 import { openDatabase } from "../src/database.js";
 import { SaldoError } from "../src/errors.js";
@@ -26,6 +26,11 @@ function fixture(db: Database.Database) {
 }
 
 const shown = (db: Database.Database, id: string) => db.prepare("SELECT effective_category AS category, classification FROM classified_transactions WHERE id = ?").get(id) as { category: string; classification: string };
+// The same, with whether it counts as spending.
+const shownAll = (db: Database.Database, id: string) => {
+  const row = db.prepare("SELECT effective_category AS category, classification, excluded_from_spending AS excluded FROM classified_transactions WHERE id = ?").get(id) as { category: string; classification: string; excluded: number };
+  return { category: row.category, classification: row.classification, excludedFromSpending: Boolean(row.excluded) };
+};
 const conflict = (pattern: RegExp) => (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT" && pattern.test(error.message);
 
 describe("rules in a change batch", () => {
@@ -45,7 +50,7 @@ describe("rules in a change batch", () => {
     // The trimmed, lower-cased spelling matches too, as it does in the view; the taxi does not.
     assert.deepEqual(rule.preview, { count: 4, changes: 4, own: 0, proposal: 0, conflict: null, sample: ["c1", "c2", "c3", "c4"].map((id) => ({
       id, date: "2026-08-01", description: id === "c2" ? "  pix enviado invented cleaner " : CLEANER, amount: id === "c4" ? 40 : 25, currency: "BRL",
-      category: "Food", classification: "expense", after: { category: "Health", classification: "expense" }, outcome: "change" })) });
+      category: "Food", classification: "expense", excludedFromSpending: false, after: { category: "Health", classification: "expense", excludedFromSpending: false }, outcome: "change", fields: { category: "change" } })) });
     assert.deepEqual(listChangeBatches(db).map((row) => [(row as { changeCount: number }).changeCount, (row as { ruleCount: number }).ruleCount]), [[0, 1]]);
   });
 
@@ -104,6 +109,31 @@ describe("rules in a change batch", () => {
     assert.deepEqual(["c1", "c2", "c3", "c4"].map((id) => shown(db, id).category), ["Health", "Transport", "Health", "Health"]);
   });
 
+  it("previews whether each match counts as spending, and refuses a revision read before that changed", () => {
+    const draft = createChangeBatch(db, { title: "Other", source: "advisor", changes: [], rules: [{ description: CLEANER, classification: "other" }] });
+    const first = draft.rules[0].preview!.sample.find((match) => match.id === "c1")!;
+    assert.deepEqual([first.excludedFromSpending, first.after.excludedFromSpending, first.fields], [false, true, { classification: "change", excludedFromSpending: "change" }]);
+    // The person says it counts as spending whatever its type: the rule no longer moves that.
+    applySingleChange(db, "c1", { excludeFromSpending: false }, "dashboard");
+    const fresh = getChangeBatch(db, draft.id)!, again = fresh.rules[0].preview!.sample.find((match) => match.id === "c1")!;
+    assert.deepEqual([again.after.excludedFromSpending, again.fields], [false, { classification: "change" }]);
+    assert.notEqual(fresh.revision, draft.revision);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/changed since/));
+    applyChangeBatch(db, draft.id, { revision: fresh.revision! });
+    assert.deepEqual(shownAll(db, "c1"), again.after);
+  });
+
+  it("says, field by field, whether a transaction keeps its own value or the proposal's change to it", () => {
+    applySingleChange(db, "c2", { category: "Transport" }, "dashboard");
+    // The proposal changes only whether c2 counts as spending; its category is its own, not the proposal's.
+    const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [{ transactionId: "c2", excludeFromSpending: true }, { transactionId: "c1", category: "Food" }],
+      rules: [{ description: CLEANER, category: "Health" }] });
+    const fields = Object.fromEntries(draft.rules[0].preview!.sample.map((match) => [match.id, [match.outcome, match.fields]]));
+    assert.deepEqual(fields.c2, ["own", { category: "own", excludedFromSpending: "proposal" }]);
+    assert.deepEqual(fields.c1, ["proposal", { category: "proposal" }]);
+    assert.deepEqual(fields.c3, ["change", { category: "change" }]);
+  });
+
   it("previews a classification as the view decides it: the bank's credit card payment category stays a debt payment", () => {
     insert(db, "bill", "Invented card bill", { category: "Credit card payment", rail: null });
     insert(db, "bill-2", "Invented card bill", { rail: null });
@@ -148,8 +178,11 @@ describe("rules in a change batch", () => {
   it("refuses two rules in one batch that set the same thing for the same transactions", () => {
     assert.throws(() => createChangeBatch(db, { title: "Twice", source: "advisor", changes: [],
       rules: [{ description: CLEANER, category: "Health" }, { description: CLEANER.toLowerCase(), category: "Food", direction: "debit" }] }), /Two rules in this batch/);
-    assert.equal(createChangeBatch(db, { title: "Split", source: "advisor", changes: [],
-      rules: [{ description: CLEANER, category: "Health" }, { description: CLEANER, classification: "other" }] }).rules.length, 2);
+    const split = createChangeBatch(db, { title: "Split", source: "advisor", changes: [],
+      rules: [{ description: CLEANER, category: "Health" }, { description: CLEANER, classification: "other" }, { description: "Taxi", category: "Health" }] });
+    // Each is credited only with what it moves itself, though both reach the same transactions.
+    assert.deepEqual(split.rules.map((rule) => rule.preview!.sample.map((match) => match.fields)[0]),
+      [{ category: "change" }, { classification: "change", excludedFromSpending: "change" }, { category: "change" }]);
   });
 
   it("validates each rule as saldo rule add does, and only a declared or stored category", () => {
@@ -176,10 +209,11 @@ describe("rules in a change batch", () => {
     assert.deepEqual(shown(db, "pix"), { category: "Uncategorized", classification: "internal_transfer" });
     const draft = createChangeBatch(db, { title: "Own", source: "advisor", changes: [], rules: [{ description: "Invented payee", classification: "internal_transfer" }] });
     const [match] = draft.rules[0].preview!.sample;
-    assert.deepEqual([match.outcome, match.category, match.classification, match.after], ["change", "Uncategorized", "internal_transfer", { category: "Transfers", classification: "internal_transfer" }]);
+    assert.deepEqual([match.outcome, match.category, match.classification, match.after, match.fields], ["change", "Uncategorized", "internal_transfer",
+      { category: "Transfers", classification: "internal_transfer", excludedFromSpending: true }, { category: "change", classification: "own" }]);
     assert.equal(draft.rules[0].preview!.changes, 1);
     applyChangeBatch(db, draft.id, { revision: draft.revision! });
-    assert.deepEqual(shown(db, "pix"), match.after);
+    assert.deepEqual(shownAll(db, "pix"), match.after);
   });
 
   it("previews exactly what Apply then shows, over the view's precedence cases", () => {
@@ -188,9 +222,11 @@ describe("rules in a change batch", () => {
     // pair of a stored rule and a drafted one. A transaction "changes" through a rule when Apply shows it otherwise than
     // the draft's own changes alone would.
     const imported = ["Food", "Transfers", "Credit card payment"];
-    const own: Array<Record<string, string>> = [{}, { category_name: "Transport" }, { classification: "internal_transfer" }, { category_name: "Transport", classification: "other" }, { note: "Invented note" }];
+    const own: Array<Record<string, string | number>> = [{}, { category_name: "Transport" }, { classification: "internal_transfer" }, { category_name: "Transport", classification: "other" }, { note: "Invented note" },
+      { exclude_from_spending: 0 }, { classification: "other", exclude_from_spending: 0 }];
     const proposed: Array<Record<string, unknown> | null> = [null, { category: "Food" }, { classification: "expense" }, { excludeFromSpending: true }];
     const pairs: Array<[Record<string, string> | null, Record<string, string>]> = [
+      [null, { classification: "expense" }],
       [null, { category: "Health" }], [null, { classification: "internal_transfer" }], [null, { classification: "other" }],
       [null, { category: "Health", classification: "income" }], [null, { category: "Health", accountType: "BANK" }],
       [null, { classification: "internal_transfer", direction: "debit", rail: "pix" }],
@@ -198,7 +234,7 @@ describe("rules in a change batch", () => {
       [{ category: "Transport", accountType: "CREDIT" }, { category: "Health", classification: "other", accountType: "BANK" }],
       [{ classification: "income", accountType: "CREDIT" }, { classification: "other", accountType: "BANK" }],
     ];
-    let checked = 0, changed = 0;
+    let checked = 0, changed = 0, spending = 0;
     for (const [stored, drafted] of pairs) {
       const ledger = openDatabase(":memory:");
       try {
@@ -208,32 +244,35 @@ describe("rules in a change batch", () => {
         for (const category of imported) for (const override of own) for (const change of proposed) for (const account of ["bank", "card"]) {
           const id = `t${n}`, description = `Invented payee ${Math.floor(n++ / 10)}`;
           insert(ledger, id, description, { account, category, rail: account === "bank" ? "PIX" : null });
-          if (Object.keys(override).length) ledger.prepare("INSERT INTO transaction_overrides (transaction_id, classification, category_name, note, updated_at) VALUES (@id, @classification, @category_name, @note, 'now')")
-            .run({ id, classification: null, category_name: null, note: null, ...override });
+          if (Object.keys(override).length) ledger.prepare(`INSERT INTO transaction_overrides (transaction_id, classification, category_name, exclude_from_spending, note, updated_at)
+            VALUES (@id, @classification, @category_name, @exclude_from_spending, @note, 'now')`).run({ id, classification: null, category_name: null, exclude_from_spending: null, note: null, ...override });
           if (change) changes.push({ transactionId: id, ...change } as ChangeBatchInput["changes"][number]);
         }
         const descriptions = [...new Set((ledger.prepare("SELECT description FROM transactions WHERE id LIKE 't%'").all() as Array<{ description: string }>).map((row) => row.description))];
         if (stored) for (const description of descriptions) addLocalRule(ledger, { description, ...stored });
-        const before = new Map((ledger.prepare("SELECT id FROM transactions").pluck().all() as string[]).map((id) => [id, shown(ledger, id)]));
+        const before = new Map((ledger.prepare("SELECT id FROM transactions").pluck().all() as string[]).map((id) => [id, shownAll(ledger, id)]));
         const draft = createChangeBatch(ledger, { title: "Property", source: "advisor", changes, rules: descriptions.map((description) => ({ description, ...drafted })) as ChangeBatchInput["rules"] });
         const previews = draft.rules.map((rule) => rule.preview!);
         for (const preview of previews) assert.equal(preview.sample.length, preview.count);
         const applied = applyChangeBatch(ledger, draft.id, { revision: draft.revision! });
-        const after = new Map([...before.keys()].map((id) => [id, shown(ledger, id)]));
+        const after = new Map([...before.keys()].map((id) => [id, shownAll(ledger, id)]));
         // What the draft's own changes alone show: Apply's result without the rules it added.
         for (const rule of applied.rules) deleteLocalRule(ledger, rule.ruleId!);
         for (const preview of previews) for (const match of preview.sample) {
           const label = JSON.stringify({ stored, drafted, match: match.id });
-          assert.deepEqual({ category: match.category, classification: match.classification }, before.get(match.id), label);
+          assert.deepEqual({ category: match.category, classification: match.classification, excludedFromSpending: match.excludedFromSpending }, before.get(match.id), label);
           assert.deepEqual(match.after, after.get(match.id), label);
-          const alone = shown(ledger, match.id), moved = alone.category !== match.after.category || alone.classification !== match.after.classification;
+          // Each field the rule moves, and only those, is said to change.
+          const alone = shownAll(ledger, match.id), fields = (["category", "classification", "excludedFromSpending"] as const).filter((field) => alone[field] !== match.after[field]);
+          assert.deepEqual(fields, (["category", "classification", "excludedFromSpending"] as const).filter((field) => match.fields[field] === "change"), label);
+          const moved = fields.length > 0;
           assert.equal(match.outcome === "change", moved, label);
-          checked++; changed += Number(moved);
+          checked++; changed += Number(moved); spending += Number(fields.includes("excludedFromSpending"));
         }
         assert.equal(previews.reduce((sum, preview) => sum + preview.changes, 0), previews.flatMap((preview) => preview.sample).filter((match) => match.outcome === "change").length);
       } finally { ledger.close(); }
     }
-    assert.ok(checked > 600 && changed > 100, `${checked} matches checked, ${changed} changed`);
+    assert.ok(checked > 1500 && changed > 500 && spending > 100, `${checked} matches checked, ${changed} changed, ${spending} in whether they count as spending`);
   });
 
   it("undo leaves a rule recreated with the same ID and time as the one it added", () => {
@@ -267,11 +306,53 @@ describe("rules in a change batch", () => {
     assert.deepEqual(getChangeBatch(db, draft.id)!.rules.map((rule) => rule.undo), ["removed"]);
   });
 
+  it("keeps a category a stored rule uses from deletion, so undo never deletes one the person put back", () => {
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    assert.throws(() => deleteCategory(db, "Invented Desk"), /still in use/);
+    assert.equal(undoChangeBatch(db, draft.id).rules[0].undo, "removed");
+    assert.equal(findCategory(db, "Invented Desk"), undefined);
+  });
+
+  it("undo leaves a category the person deleted and created again, once the rule using it was removed", () => {
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    const applied = applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    const created = findCategory(db, "Invented Desk")!;
+    deleteLocalRule(db, applied.rules[0].ruleId!);
+    deleteCategory(db, "Invented Desk");
+    // Put back under the same name, at the same instant: only its identity tells it from the one the batch created.
+    createCategory(db, "Invented Desk");
+    db.prepare("UPDATE categories SET created_at = ? WHERE name = 'Invented Desk'").run(created.createdAt);
+    assert.equal(undoChangeBatch(db, draft.id).rules[0].undo, "deleted");
+    assert.equal(findCategory(db, "Invented Desk")?.name, "Invented Desk");
+  });
+
+  it("refuses to preview, and so to apply, a draft's rules over a classification view other than the one Saldo ships", () => {
+    const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
+    // The same meaning to SQLite, another spelling: a text substitution of table names would miss it.
+    const view = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='classified_transactions'").pluck().get() as string;
+    const edited = view.replace("SELECT r.category FROM local_rules r", "SELECT r.category FROM LOCAL_RULES r");
+    assert.notEqual(edited, view);
+    db.exec(`DROP VIEW classified_transactions; ${edited}`);
+    const refused = (error: unknown) => error instanceof SaldoError && /not the one this version of Saldo ships, so a proposal's rules cannot be shown or applied\. Nothing was changed/.test(error.message);
+    assert.throws(() => getChangeBatch(db, draft.id), refused);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), refused);
+    assert.throws(() => createChangeBatch(db, { title: "Again", source: "advisor", changes: [], rules: [{ description: "Taxi", category: "Health" }] }), refused);
+    assert.deepEqual([listLocalRules(db), listChangeBatches(db).length, shown(db, "c1").category], [[], 1, "Food"]);
+    // It can still be discarded, and a batch without rules still drafts.
+    assert.equal(discardChangeBatch(db, draft.id).status, "discarded");
+    assert.equal(createChangeBatch(db, { title: "One", source: "cli", changes: [{ transactionId: "taxi", category: "Health" }] }).status, "draft");
+  });
+
   it("refuses at Apply a rule whose stored category was deleted meanwhile", () => {
     createCategory(db, "Invented short-lived");
     const draft = createChangeBatch(db, { title: "Gone", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Invented short-lived" }] });
     db.prepare("DELETE FROM categories WHERE name = 'Invented short-lived'").run();
-    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/no longer exists/));
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/changed since/));
+    // Read again, the draft says Apply will be refused, and it is.
+    const fresh = getChangeBatch(db, draft.id)!;
+    assert.match(fresh.rules[0].preview!.conflict ?? "", /The category Invented short-lived no longer exists/);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: fresh.revision! }), conflict(/no longer exists/));
     assert.deepEqual(listLocalRules(db), []);
   });
 
@@ -292,5 +373,32 @@ describe("rules in a change batch", () => {
     assert.deepEqual(["c1", "c5", "c7"].map((id) => shown(db, id).category), ["Health", "Health", "Health"]);
     // A batch without rules needs none, as before.
     assert.equal(createChangeBatch(db, { title: "One", source: "cli", changes: [{ transactionId: "taxi", category: "Health" }] }).revision, null);
+  });
+
+  it("refuses a revision read while a declared category existed, once applying would create it", () => {
+    createCategory(db, "Invented Desk");
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    assert.deepEqual(draft.pendingCategories, []);
+    db.prepare("DELETE FROM categories WHERE name = 'Invented Desk'").run();
+    const fresh = getChangeBatch(db, draft.id)!;
+    assert.deepEqual(fresh.pendingCategories, ["Invented Desk"]);
+    assert.notEqual(fresh.revision, draft.revision);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/changed since/));
+    assert.deepEqual([findCategory(db, "Invented Desk"), listLocalRules(db)], [undefined, []]);
+    assert.deepEqual(applyChangeBatch(db, draft.id, { revision: fresh.revision! }).createdCategories, ["Invented Desk"]);
+    assert.equal(shown(db, "c1").category, "Invented Desk");
+  });
+
+  it("previews and applies the category's spelling as stored when it is created otherwise after drafting, and refuses the older revision", () => {
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    assert.deepEqual([draft.pendingCategories, draft.rules[0].preview!.sample[0].after.category], [["Invented Desk"], "Invented Desk"]);
+    createCategory(db, "INVENTED DESK");
+    const fresh = getChangeBatch(db, draft.id)!;
+    assert.deepEqual([fresh.pendingCategories, fresh.rules[0].category, fresh.rules[0].preview!.sample[0].after.category], [[], "INVENTED DESK", "INVENTED DESK"]);
+    assert.notEqual(fresh.revision, draft.revision);
+    assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/changed since/));
+    const applied = applyChangeBatch(db, draft.id, { revision: fresh.revision! });
+    assert.deepEqual([applied.createdCategories, applied.rules[0].category, listLocalRules(db)[0].category], [[], "INVENTED DESK", "INVENTED DESK"]);
+    assert.equal(shown(db, "c1").category, fresh.rules[0].preview!.sample[0].after.category);
   });
 });

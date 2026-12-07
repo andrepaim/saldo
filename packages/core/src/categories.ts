@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
 
@@ -14,13 +15,23 @@ export function findCategory(db: SqliteDatabase, value: string) {
     .get(name) as { name: string; source: "imported" | "user"; createdAt: string } | undefined;
 }
 
+/** Creates the category, with a random `uid` no other category is ever given (core migration 0010), or returns the
+ * one that exists under that name. */
 export function createCategory(db: SqliteDatabase, value: string, source: "imported" | "user" = "user") {
   const name = normalizeCategoryName(value);
   const existing = findCategory(db, name);
   if (existing) return existing;
   const createdAt = new Date().toISOString();
-  db.prepare("INSERT INTO categories (name, source, created_at) VALUES (?, ?, ?)").run(name, source, createdAt);
+  db.prepare("INSERT INTO categories (name, source, created_at, uid) VALUES (?, ?, ?, ?)").run(name, source, createdAt, randomUUID());
   return { name, source, createdAt };
+}
+
+/** Whether anything refers to the category by name, as categories are matched (SQLite's NOCASE): a transaction's own
+ * override, the bank's imported category, or a local rule. Neither deleting it nor undoing the batch that created it
+ * removes it while one does. */
+export function categoryInUse(db: SqliteDatabase, name: string) {
+  return db.prepare(`SELECT EXISTS (SELECT 1 FROM transaction_overrides WHERE category_name = @name COLLATE NOCASE)
+    OR EXISTS (SELECT 1 FROM transactions WHERE category_name = @name COLLATE NOCASE) OR EXISTS (SELECT 1 FROM local_rules WHERE category = @name COLLATE NOCASE)`).pluck().get({ name }) === 1;
 }
 
 /** Make every category the ledger uses a canonical one: imported bank
@@ -37,9 +48,7 @@ export function deleteCategory(db: SqliteDatabase, value: string) {
   const category = findCategory(db, value);
   if (!category) throw new SaldoError("NOT_FOUND", `Category not found: ${normalizeCategoryName(value)}`);
   if (category.source !== "user") throw validationError(`Imported category cannot be deleted: ${category.name}`);
-  const overrideCount = Number((db.prepare("SELECT COUNT(*) AS count FROM transaction_overrides WHERE category_name = ? COLLATE NOCASE").get(category.name) as { count: number }).count);
-  const importedCount = Number((db.prepare("SELECT COUNT(*) AS count FROM transactions WHERE category_name = ? COLLATE NOCASE").get(category.name) as { count: number }).count);
-  if (overrideCount || importedCount) throw validationError(`Category is still in use: ${category.name}`);
+  if (categoryInUse(db, category.name)) throw validationError(`Category is still in use: ${category.name}`);
   db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category.name);
   return { name: category.name, deleted: true };
 }

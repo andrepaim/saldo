@@ -18,9 +18,13 @@ type Item = { transactionId: string; preview: { date?: unknown; description?: un
 // by the ledger's own rules, of the transactions it matches now and what applying does to each (see core's
 // RulePreview); once undone, `undo` says whether the rule was removed or left because it had changed meanwhile.
 type RuleUndo = "removed" | "changed" | "deleted";
-// `category` and `classification`: what the transaction shows now; `after`: what it shows once the proposal is applied.
-type RuleMatch = { id: string; date: string; description: string; amount: number; currency: string; category: string; classification: string;
-  after: { category: string; classification: string }; outcome: "change" | "same" | "own" | "proposal" };
+// `category`, `classification` and `excludedFromSpending`: what the transaction shows now; `after`: what it shows once the
+// proposal is applied. `fields`: per field, whether the rule moves it, the transaction keeps its own, or the proposal's
+// own change sets it (see core's RuleMatch).
+type Shown = { category: string; classification: string; excludedFromSpending: boolean };
+type MatchField = keyof Shown;
+type RuleMatch = Shown & { id: string; date: string; description: string; amount: number; currency: string;
+  after: Shown; outcome: "change" | "same" | "own" | "proposal"; fields?: Partial<Record<MatchField, "change" | "own" | "proposal">> };
 type Rule = {
   description: string; category: string | null; classification: string | null; accountType: string | null; direction: string | null; rail: string | null;
   undo?: RuleUndo; preview?: { count: number; changes: number; own: number; proposal: number; sample: RuleMatch[]; conflict: string | null };
@@ -84,13 +88,24 @@ const matchCount = ({ count, changes, own, proposal }: NonNullable<Rule["preview
   proposal ? `${proposal === 1 ? "1 is" : `${proposal} are`} already changed above.` : "",
 ].filter(Boolean).join(" ");
 // What applying does to a matched transaction, field by field, as the server worked it out with the ledger's own rules:
-// a rule's type can move the category too, and a category the transaction has of its own can keep its type.
+// a rule's type can move the category and whether it counts as spending too, and a category the transaction has of its
+// own can keep its type. Each field is said once: what the rule moves, what the transaction keeps, what the proposal's
+// own change (in the table above) sets.
 const typeOf = (value: string) => CLASSIFICATIONS[value] ?? value;
+const FIELD_NAMES: Record<MatchField, string> = { category: "category", classification: "type", excludedFromSpending: "counting as spending" };
+const MOVES: Record<MatchField, (match: RuleMatch) => string> = {
+  category: (match) => `${match.category} → ${match.after.category}`,
+  classification: (match) => `${typeOf(match.classification)} → ${typeOf(match.after.classification)}`,
+  excludedFromSpending: (match) => match.after.excludedFromSpending ? "no longer counted as spending" : "counted as spending",
+};
 const outcomeOf = (match: RuleMatch) => {
-  if (match.outcome !== "change") return match.outcome === "own" ? "Keeps its own" : match.outcome === "proposal" ? "Changed above" : "No change";
-  const moves = [match.category !== match.after.category ? `${match.category} → ${match.after.category}` : "",
-    match.classification !== match.after.classification ? `${typeOf(match.classification)} → ${typeOf(match.after.classification)}` : ""].filter(Boolean);
-  return moves.length ? moves.join("; ") : "No change";
+  const parts = (["category", "classification", "excludedFromSpending"] as const).flatMap((field) => {
+    const said = match.fields?.[field];
+    return said === "change" ? (match[field] !== match.after[field] ? [MOVES[field](match)] : [])
+      : said === "own" ? [`keeps its own ${FIELD_NAMES[field]}`] : said === "proposal" ? [`${FIELD_NAMES[field]} changed above`] : [];
+  });
+  const text = parts.join("; ");
+  return text ? text[0].toUpperCase() + text.slice(1) : "No change";
 };
 // What undo did to a rule it did not remove.
 const LEFT: Record<Exclude<RuleUndo, "removed">, string> = { changed: "Left as it is.", deleted: "It had already been deleted." };
