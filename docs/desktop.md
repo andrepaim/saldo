@@ -1230,7 +1230,12 @@ grouped 3-3-3 (`CPF_BASE`), and another of two digits alone
 marks the result `person` and the turn's `tool` event carries `about:
 "person"`, which the page shows as "Searched the web for the name of the
 person you paid" (or "Could not search the web for the name of the person you
-paid"). The card path is unchanged. The search is
+paid"). The card path changes in two ways only: its refund stems
+(`REFUND_WORDS`) now include `ressarc` and `restitui`, so a card row that says
+"Ressarcimento" or "Restituição" is not a purchase and is not searched; and
+the result-side CPF checks above (`MAY_HOLD_CPF` for a summary, `webSource`
+dropping a source) apply to a card purchase's lookup as to a person's.
+Otherwise it gates and searches as before. The search is
 `createWebSearch`: one Responses request through the same client and session,
 under the turn's `connectionId`, model and abort signal, with `refresh: false`
 and `maxBytes`. With `refresh: false` the session's `accessToken` returns the

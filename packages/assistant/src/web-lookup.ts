@@ -18,8 +18,8 @@
  * A person the owner paid by PIX or transfer (money going out to a CPF counterparty, personSearched) may be searched by
  * the one name the bank stored for the receiver, to find whether a business trades under it (many people paid so are
  * sole traders, professionals or service providers). Never the CPF, a description or the PIX message, and never a name
- * with a digit in it, the owner's or another person's the ledger knows, money to the owner's own CPF or between the
- * owner's own accounts, a payment whose rail does not say PIX or transfer, a bill, a withdrawal, a fee, a tax, a refund,
+ * with a digit in it or the word CPF, the owner's or another person's the ledger knows, money to the owner's own CPF (or
+ * to a masked one that may be it) or between the owner's own accounts, a payment whose rail does not say PIX or transfer, a bill, a withdrawal, a fee, a tax, a refund,
  * money coming in or a payment that is not an expense. Many people share a name, so the result tells the model to ask
  * the owner before categorizing on it.
  *
