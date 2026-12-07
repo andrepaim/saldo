@@ -64,25 +64,89 @@ export function normalizeCnpj(value: unknown): string | null {
   return cnpjCheckDigits(cnpj.slice(0, 12)) === cnpj.slice(12) ? cnpj : null;
 }
 
-// One recognizer for a CPF, in a document, in text and for stripping alike, so the three cannot disagree. Its 11 digits
-// may be apart by separators (whitespace, dot, slash, any dash) in any mix and anywhere, inside a group too
-// ("52998 224725"). A CPF is either a whole run of exactly 11 digits joined by separators, or, inside a longer run, one
-// whitespace-delimited token of exactly 11 digits joined only by punctuation (a date, an amount or an instalment written
-// beside it with a space). Anything longer stays whole: a CNPJ, 12 digits or more joined by separators, a card number
-// in any grouping, an amount with a decimal comma.
-const SEPARATOR = String.raw`[\s./\p{Pd}]`, PUNCT = String.raw`[./\p{Pd}]`;
-const CPF_SOURCE = String.raw`(?<!\d${SEPARATOR}*)\d(?:${SEPARATOR}*\d){10}(?!${SEPARATOR}*\d)|(?<!\d${PUNCT}*)\d(?:${PUNCT}*\d){10}(?!${PUNCT}*\d)`;
-const CPF_LIKE = new RegExp(CPF_SOURCE, "gu");
-/** Whether `text` holds a CPF, by the one recognizer. */
-export const containsCpf = (text: string) => new RegExp(CPF_SOURCE, "u").test(text);
+// --- CPF -----------------------------------------------------------------------------------------------------------
 
-/** Whether a payment-data `documentNumber` is a private person's (a CPF): typed CPF in any case or spacing, or, whatever
- * its type says, a value holding what containsCpf calls a CPF. The one rule for company_lookup, the web lookup's list of
- * known people and the output redaction's person names. */
+/** Whether 11 digits are a CPF by its two check digits: the first nine weighted 10 down to 2, the first ten 11 down to
+ * 2; ten times the sum modulo 11 is the digit, 10 counting as 0. */
+function validCpf(digits: string): boolean {
+  const digit = (length: number) => {
+    let sum = 0;
+    for (let index = 0; index < length; index++) sum += Number(digits[index]) * (length + 1 - index);
+    return (sum * 10) % 11 % 10;
+  };
+  return /^\d{11}$/.test(digits) && digit(9) === Number(digits[9]) && digit(10) === Number(digits[10]);
+}
+
+// The separators a CPF's digits may be apart by in text: whitespace, dot, slash, any dash, in any mix.
+const SEPARATORS = /[\s./\p{Pd}]/gu;
+/** A run of digit groups joined by separators. Groups and separators are disjoint, so it never backtracks far. */
+const NUMBER_RUN = /\d+(?:[\s./\p{Pd}]+\d+)*/gu;
+/** A CNPJ as it is written: 14 characters, letters allowed in the first 12, bare or punctuated, as a whole token. */
+const CNPJ_TOKEN = /(?<![\p{L}\p{N}])[0-9A-Za-z]{2}\.?[0-9A-Za-z]{3}\.?[0-9A-Za-z]{3}\/?[0-9A-Za-z]{4}-?\d{2}(?![\p{L}\p{N}])/gu;
+
+/** Where `text` holds a CPF, as [start, end) spans: the one recognizer for free text, for finding and stripping alike.
+ * A token that is a valid CNPJ (numeric or alphanumeric, bare or punctuated) is set aside first, whatever its digits. In
+ * what is left, every run of digit groups joined by separators is read group by group, and any groups in a row that
+ * hold exactly 11 digits are a CPF when they are (a) the conventional grouping, 3-3-3-2, whatever numbers stand beside
+ * it and whatever its check digits; (b) one group of 11 digits with nothing but whitespace, or no digit at all, between
+ * it and any other number; or (c) any other grouping whose CPF check digits are valid, as a real CPF's always are. So a
+ * CPF is found beside a date, an amount or another number, and in any grouping, while a phone number, a date followed by
+ * a reference or a boleto line is a CPF only by the rare chance of valid check digits. A longer group stays whole: 12
+ * digits or more without a separator, a card number in its usual groupings, an amount with a decimal comma. */
+function cpfSpans(text: string): Array<[number, number]> {
+  const masked = text.replace(CNPJ_TOKEN, (token) => normalizeCnpj(token) ? "#".repeat(token.length) : token);
+  const spans: Array<[number, number]> = [];
+  for (const run of masked.matchAll(NUMBER_RUN)) {
+    const groups = Array.from(run[0].matchAll(/\d+/g), (group) => ({ start: run.index + group.index, end: run.index + group.index + group[0].length, digits: group[0] }));
+    const apart = (left: number, right: number) => /\s/.test(masked.slice(groups[left]!.end, groups[right]!.start));
+    for (let first = 0; first < groups.length; first++) {
+      let digits = "";
+      for (let last = first; last < groups.length && digits.length < 11; last++) {
+        digits += groups[last]!.digits;
+        if (digits.length !== 11) continue;
+        const lengths = groups.slice(first, last + 1).map((group) => group.digits.length).join("-");
+        const alone = first === last && (first === 0 || apart(first - 1, first)) && (last === groups.length - 1 || apart(last, last + 1));
+        if (lengths === "3-3-3-2" || alone || validCpf(digits)) spans.push([groups[first]!.start, groups[last]!.end]);
+      }
+    }
+  }
+  return spans;
+}
+
+/** Whether `text` holds a CPF, by cpfSpans. */
+export const containsCpf = (text: string) => cpfSpans(text).length > 0;
+
+/** `text`, whitespace collapsed, with every CPF cpfSpans finds replaced by a space; again until none is left, since a
+ * removal can join what is left into one. */
+function withoutCpf(value: string): string {
+  const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
+  let text = collapse(value);
+  // The spans come in order of their start, and may overlap.
+  for (let spans = cpfSpans(text); spans.length; spans = cpfSpans(text)) {
+    let kept = "", from = 0;
+    for (const [start, end] of spans) {
+      if (end <= from) continue;
+      kept += `${text.slice(from, Math.max(from, start))} `;
+      from = end;
+    }
+    text = collapse(kept + text.slice(from));
+  }
+  return text;
+}
+
+/** Whether a payment-data `documentNumber` is a private person's (a CPF). The type comes first: typed CPF in any case
+ * or spacing is a person's whatever the value; a value normalizeCnpj accepts, typed CNPJ or untyped, is a company's,
+ * even when 11 of its characters look like a CPF. Otherwise a value of 11 digits once its separators are removed, or one
+ * that holds what containsCpf calls a CPF, is a person's. The one rule for company_lookup, the web lookup's list of known
+ * people and the output redaction's person names. */
 export function isPersonDocument(document: unknown): boolean {
   if (!document || typeof document !== "object") return false;
   const { type, value } = document as { type?: unknown; value?: unknown };
-  return (typeof type === "string" && type.trim().toUpperCase() === "CPF") || containsCpf(typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
+  const kind = typeof type === "string" ? type.trim().toUpperCase() : "";
+  if (kind === "CPF") return true;
+  const text = typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
+  if ((kind === "" || kind === "CNPJ") && normalizeCnpj(text)) return false;
+  return /^\d{11}$/.test(text.replace(SEPARATORS, "")) || containsCpf(text);
 }
 
 // --- The record ----------------------------------------------------------------------------------------------------
@@ -98,13 +162,11 @@ export interface CompanyRecord {
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 /** Registry text as data: normalised, without control or format characters, whitespace collapsed, without a CPF (a sole
  * trader's company, MEI, is registered under the owner's name and CPF, and Saldo never returns one; removed until
- * containsCpf finds none, since a removal can join what is left into one), at most `max` code
- * points, and checked again once cut, since a cut can leave a longer number CPF-shaped. Empty becomes null. */
+ * withoutCpf), at most `max` code points, and checked again once cut, since a cut can leave a longer number CPF-shaped.
+ * Empty becomes null. */
 function clean(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
-  const withoutCpf = (text: string) => { while (containsCpf(text)) text = collapse(text.replace(CPF_LIKE, " ")); return text; };
-  return withoutCpf(Array.from(withoutCpf(collapse(value.normalize("NFC").replace(UNSAFE, " ")))).slice(0, max).join("").trim()) || null;
+  return withoutCpf(Array.from(withoutCpf(value.normalize("NFC").replace(UNSAFE, " "))).slice(0, max).join("").trim()) || null;
 }
 /** A CNAE subclass code as seven digits; the registry sends it as a number, which drops a leading zero. */
 function cnaeCode(value: unknown): string | null {

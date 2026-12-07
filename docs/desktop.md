@@ -876,10 +876,14 @@ model must have no way to make the app send text to an outside host. For each
 ID the tool reads `transactions.payment_data_json` and takes the receiver's
 `documentNumber` for money going out (`DEBIT`, or a negative amount when the
 type is missing) and the payer's for money coming in. A document that core's
-`isPersonDocument` (`company-registry.ts`) calls a person's, typed `CPF` in any
-case or of 11 digits once the separators a CPF in text may have (spaces, dot,
-slash, any dash) are dropped, is `{ kind: "individual" }` with no request and no number
-in the result; a missing, unreadable or invalid one, or an unknown ID, is
+`isPersonDocument` (`company-registry.ts`) calls a person's is
+`{ kind: "individual" }` with no request and no number in the result: the type
+comes first, so a typed `CPF` in any case is a person's whatever its value, and
+a value `normalizeCnpj` accepts, typed `CNPJ` or untyped, is a company's even
+when 11 of its characters are digits (`ABC` and eleven digits is a valid
+alphanumeric CNPJ); otherwise a value of 11 digits once the separators a CPF in
+text may have (spaces, dot, slash, any dash) are dropped, or one `containsCpf`
+calls a CPF, is a person's; a missing, unreadable or invalid one, or an unknown ID, is
 `{ kind: "unknown" }`. Only a CNPJ that `normalizeCnpj` in
 `packages/core/src/company-registry.ts` accepts (14 characters, letters
 allowed in the first 12 for the 2026 alphanumeric form, Receita Federal's
@@ -900,12 +904,21 @@ answer is parsed with zod into Saldo's own record (partners, addresses and
 contacts are dropped) and its text is stripped of control and format
 characters and of CPF-shaped numbers (a sole trader's company, an MEI, is
 registered under the owner's name and CPF). One recognizer in
-`company-registry.ts` decides what a CPF is for `isPersonDocument`,
-`containsCpf` and the removal alike: 11 digits apart by any mix of whitespace,
-dots, slashes and dashes, inside a group too, that are either a whole
-separator-joined run or one whitespace-delimited, punctuation-joined token
-inside a longer run; a CNPJ, a run of 12 digits or more, a card number and an
-amount with a decimal comma stay whole. Removal repeats
+`company-registry.ts`, `cpfSpans`, decides what a CPF is in free text for
+`containsCpf` and the removal alike. A token that is a valid CNPJ, numeric or
+alphanumeric, bare or punctuated, is masked first. In what is left, each run of
+digit groups joined by whitespace, dots, slashes or dashes is read group by
+group, and consecutive groups holding exactly 11 digits are a CPF when they are
+(a) the conventional 3-3-3-2 grouping, whatever numbers stand beside it and
+whatever its check digits; (b) one group of 11 digits with only whitespace
+between it and any other number; or (c) any other grouping whose CPF check
+digits (mod 11, `validCpf`) are valid. A phone number, a date followed by a
+reference and a boleto line's blocks are a CPF only by the rare chance of valid
+check digits; a group of 12 digits or more, a card number in its usual
+groupings and an amount with a decimal comma stay whole. The run pattern's
+groups and separators are disjoint, so it reads a long text in linear time.
+`company-registry.test.ts` holds the must-strip and must-keep fixture table.
+Removal repeats
 until `containsCpf` finds none, and the text is checked again once cut to its
 fixed length. `lookupCompanies` cleans every cached record the same way
 before it serves it, fresh or stale, so a row an earlier build saved cannot

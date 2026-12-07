@@ -61,42 +61,122 @@ describe("CNPJ validation", () => {
   });
 });
 
+/** A CPF from an invented nine-digit base, its two check digits computed by the standard rule. */
+function cpfOf(base: string) {
+  const digit = (text: string) => { const sum = [...text].reduce((total, char, index) => total + Number(char) * (text.length + 1 - index), 0); return (sum * 10) % 11 % 10; };
+  const first = digit(base);
+  return `${base}${first}${digit(`${base}${first}`)}`;
+}
+const validCpf = (digits: string) => /^\d{11}$/.test(digits) && cpfOf(digits.slice(0, 9)) === digits;
+
 describe("a person's document", () => {
-  it("is a typed CPF, or any value that text would call a CPF, with the same separators", () => {
-    const person = "31415926535", group = (separator: string) => [person.slice(0, 3), person.slice(3, 6), person.slice(6, 9), person.slice(9)].join(separator);
-    for (const value of [person, group("."), group("/"), group(" "), group("   "), group(" / "), group("–"), `${group(".").slice(0, 11)}/${person.slice(9)}`, ` ${person} `]) {
-      assert.equal(containsCpf(`NAME ${value}`), true, value);
-      assert.equal(isPersonDocument({ value }), true, value);
-    }
-    assert.equal(isPersonDocument({ type: " cpf ", value: "anything" }), true);
-    for (const value of [NUMERIC, punctuated(NUMERIC), person.slice(0, 10), `${person}0`]) assert.equal(isPersonDocument({ value }), false, value);
+  // Invented: a CPF with valid check digits, the same digits with a wrong last one, and a valid alphanumeric CNPJ whose
+  // last eleven characters are digits.
+  const person = cpfOf("318274659"), wrong = `${person.slice(0, 10)}${(Number(person[10]) + 1) % 10}`, LETTERED = cnpj("ABC123456789");
+  const split = (value: string, cuts: number[], separators: string | string[]) => {
+    let text = "", from = 0;
+    cuts.forEach((cut, index) => { text += value.slice(from, cut) + (Array.isArray(separators) ? separators[index] : separators); from = cut; });
+    return text + value.slice(from);
+  };
+  /** The conventional grouping, 3-3-3-2. */
+  const conventional = (value: string, separators: string | string[]) => split(value, [3, 6, 9], separators);
+  const dotted = conventional(person, [".", ".", "-"]);
+
+  // Free text that holds a CPF, with the eleven digits that must not survive. The conventional grouping is a CPF whatever
+  // stands beside it and whatever its check digits; so is a bare run of eleven digits on its own; any other grouping of
+  // eleven digits is one when its check digits are valid, as a real CPF's always are.
+  const mustStrip: Array<[string, string, string]> = [
+    ["round 4: spaced beside a date", `EMPRESA CPF ${conventional(person, " ")} 10/08/2026`, person],
+    ["round 4: spaced after a number", `LOJA 2 ${conventional(person, " ")}`, person],
+    ["dotted", `LOJA ${dotted} FIM`, person],
+    ["slashes", `LOJA ${conventional(person, "/")} FIM`, person],
+    ["slash before the last group", `LOJA ${conventional(person, [".", ".", "/"])} FIM`, person],
+    ["wide separators", `LOJA ${conventional(person, " / ")} FIM`, person],
+    ["several spaces", `LOJA ${conventional(person, "   ")} FIM`, person],
+    ["en dash and tab", `LOJA ${conventional(person, ["\t", "–", "–"])} FIM`, person],
+    ["no-break spaces", `LOJA ${conventional(person, "\u00a0")} FIM`, person],
+    ["conventional grouping, wrong check digits", `LOJA ${conventional(wrong, " ")} FIM`, wrong],
+    ["conventional grouping beside a date", `10/08 ${dotted}`, person],
+    ["conventional grouping inside a longer number", `CODIGO 7 ${conventional(person, ".")} 8`, person],
+    ["bare", `LOJA ${person} FIM`, person],
+    ["bare, wrong check digits", `LOJA ${wrong} FIM`, wrong],
+    ["bare, glued to letters", `CPF${person}FIM`, person],
+    ["bare after an amount", `R$ 34,90 ${person}`, person],
+    ["bare before an instalment", `${person} 03/10`, person],
+    ["bare after a number", `12 ${person}`, person],
+    ["bare after a number and a dot", `CONTA 12.${person}`, person],
+    ["5-6 grouping", `LOJA ${split(person, [5], " ")} FIM`, person],
+    ["2-5-4 grouping, mixed separators", `LOJA ${split(person, [2, 7], [" ", "."])} FIM`, person],
+    ["four separators of three kinds", `LOJA ${split(person, [3, 4, 6, 9], [".", " ", ".", "-"])} FIM`, person],
+    ["1-9-1 grouping", `LOJA ${split(person, [1, 10], " ")} FIM`, person],
+    ["9-1-1 grouping, like an instalment", `LOJA ${split(person, [9, 10], [" ", "/"])}`, person],
+    ["5-6 grouping after a number", `12 ${split(person, [5], " ")}`, person],
+    ["5-6 grouping after a digit", `0 ${split(person, [5], " ")}`, person],
+    ["5-6 grouping before a digit", `${split(person, [5], " ")} 7`, person],
+    ["5-6 grouping after a date", `10/08/2026 ${split(person, [5], " ")}`, person],
+  ];
+  // Free text that holds no CPF. Phone numbers, a date followed by a reference and a boleto line whose eleven digits are
+  // grouped otherwise, which the test checks have no valid CPF check digits; CNPJs in either form; card numbers; amounts.
+  const card = ["4111", "1111", "1111", "1111"], boleto = ["23790.12345", "60000.123456", "78901.234567", "8", `9012${"0".repeat(4)}12345`].join(" ");
+  const mustKeep: Array<[string, string]> = [
+    ["numeric CNPJ", `FILIAL ${NUMERIC}`], ["numeric CNPJ, punctuated", `FILIAL ${punctuated(NUMERIC)}`], ["CNPJ beside a date", `10/08 ${punctuated(NUMERIC)}`],
+    ["alphanumeric CNPJ", `FILIAL ${ALPHA}`], ["alphanumeric CNPJ, punctuated", `FILIAL ${punctuated(ALPHA)}`],
+    ["alphanumeric CNPJ ending in eleven digits", `FILIAL ${LETTERED}`], ["the same, punctuated", `FILIAL ${punctuated(LETTERED)}`],
+    ["phone, area code in brackets", "TEL (11) 91234-5678"], ["phone, area code apart", "TEL 11 91234-5678"], ["phone, country code", `TEL ${["+55", "11", "91234-5678"].join(" ")}`],
+    ["landline", "TEL 11 3456-7890"], ["toll-free", "SAC 0800 123 4567"],
+    ["date and a reference", "PEDIDO 10/08/2026 123"], ["boleto line", `LINHA ${boleto}`],
+    ["card, spaced", `CARTAO ${card.join(" ")}`], ["card, dashed", `CARTAO ${card.join("-")}`], ["card, bare", `CARTAO ${card.join("")}`], ["card, 4-6-5", `CARTAO ${["3400", "123456", "78901"].join(" ")}`],
+    ["amount", "VALOR R$ 314.159.265,35"], ["small amount", "VALOR R$ 1.234,56"],
+    ["twelve digits", `CODIGO ${person}0 E 0${person}`], ["ten digits", `CODIGO ${person.slice(0, 10)}`],
+    ["conventional grouping with a longer first group", `NUMERO 4${dotted}`], ["nine digits and three", `NUMERO ${person.slice(0, 9)}.${person.slice(9)}7`],
+  ];
+
+  it("holds the fixture's own premises: the grouped numbers it keeps have no valid CPF check digits", () => {
+    assert.ok(validCpf(person) && !validCpf(wrong));
+    assert.equal(normalizeCnpj(LETTERED), LETTERED);
+    assert.match(LETTERED, /^[A-Z]{3}\d{11}$/);
+    for (const digits of ["11912345678", "08001234567", "10082026123", "60000123456", "12345678901", "78901234567"]) assert.equal(validCpf(digits), false, digits);
   });
 
-  it("is one recognizer for a document, for text and for stripping: separators in any mix and anywhere, a longer number left whole", async () => {
-    const person = "31415926535", at = (...cuts: Array<[number, string]>) => { let text = "", from = 0; for (const [cut, separator] of cuts) { text += person.slice(from, cut) + separator; from = cut; } return text + person.slice(from); };
-    // A whitespace inside a digit group ("52998 224725"), mixed separators, and a space beside a punctuation mark.
-    const documents = [at([5, " "]), at([2, " "], [7, "."]), at([3, "."], [4, " "], [6, "."], [9, "-"]), at([3, " "], [8, "\t"]), at([3, " . / "], [6, "–"]), at([1, " "], [10, " "])];
-    // Where the number sits in text beside another number, said with whitespace: a date, an amount, an instalment.
-    const inText = [`10/08 ${at([3, "."], [6, "."], [9, "-"])}`, `R$ 34,90 ${person}`, `${person} 03/10`, `12 ${person}`];
-    for (const value of documents) {
-      assert.equal(isPersonDocument({ value }), true, value);
-      assert.equal(containsCpf(`NAME ${value}`), true, value);
+  it("finds a CPF in free text by the rules, and nothing in text that holds none", () => {
+    for (const [label, text] of mustStrip) assert.equal(containsCpf(text), true, label);
+    for (const [label, text] of mustKeep) assert.equal(containsCpf(text), false, label);
+  });
+
+  it("drops each CPF from a fresh registry answer and from a cached one, and leaves text that holds none as it is", async () => {
+    const at = new Date("2026-10-15T12:00:00.000Z");
+    const cachedWith = (tradeName: string): CompanyCacheEntry => ({ cnpj: NUMERIC, status: "found", source: COMPANY_REGISTRY.host, fetchedAt: at.toISOString(),
+      record: { cnpj: NUMERIC, legalName: `X ${tradeName}`, tradeName, mainActivity: null, secondaryActivities: [], city: null, state: null, registrationStatus: null } });
+    const served = async (text: string) => {
+      const fresh = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `X ${text}`, nome_fantasia: text }))).fetch }).lookup(NUMERIC);
+      const registry = createCompanyRegistryClient({ fetch: async () => { throw new Error("nothing is fetched for a fresh cache entry"); } });
+      const cached = (await lookupCompanies({ cnpjs: [NUMERIC], cached: new Map([[NUMERIC, cachedWith(text)]]), client: registry, now: () => at })).results.get(NUMERIC);
+      assert.ok(fresh.status === "found" && cached?.status === "found");
+      return [fresh.record, cached.record].flatMap((record) => [record.legalName, record.tradeName ?? ""]);
+    };
+    for (const [label, text, digits] of mustStrip) {
+      for (const kept of await served(text)) assert.ok(!containsCpf(kept) && !kept.replace(/\D/g, "").includes(digits), `${label}: ${kept}`);
     }
-    for (const value of [...documents, ...inText]) {
-      assert.equal(containsCpf(`LOJA ${value} FIM`), true, value);
-      const result = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `LOJA ${value} FIM` }))).fetch }).lookup(NUMERIC);
-      const name = result.status === "found" ? result.record.legalName : "";
-      assert.ok(name.startsWith("LOJA") && name.endsWith("FIM") && !containsCpf(name) && !name.replace(/\D/g, "").includes(person.slice(0, 5)), `${value} -> ${name}`);
+    for (const [label, text] of mustKeep) {
+      const [freshLegal, freshTrade, cachedLegal, cachedTrade] = await served(text), whole = text.replace(/\s+/g, " ");
+      assert.deepEqual([freshLegal, freshTrade, cachedLegal, cachedTrade], [`X ${whole}`, whole, `X ${whole}`, whole], label);
     }
-    // Longer numbers are whole however they are spaced: a CNPJ, 12 digits or more joined by separators, card numbers,
-    // money with a decimal comma.
-    const card = (groups: string[]) => groups.join(" ");
-    for (const longer of [NUMERIC, punctuated(NUMERIC), `${person}0`, `0 ${at([5, " "])}`, at([5, " "]) + " 7", card(["4111", "1111", "1111", "1111"]), card(["4111", "1111", "1111", "1111"]).replace(/ /g, ""),
-      card(["3400", "123456", "78901"]), card(["4111", "1111", "1111", "1111"]).replace(/ /g, "-"), `R$ ${at([3, "."], [6, "."], [9, ","])}`]) {
-      assert.equal(isPersonDocument({ value: longer }), false, longer);
-      assert.equal(containsCpf(`LOJA ${longer} FIM`), false, longer);
-      const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `LOJA ${longer} FIM` }))).fetch }).lookup(NUMERIC);
-      assert.equal(kept.status === "found" && kept.record.legalName, `LOJA ${longer} FIM`.replace(/\s+/g, " "));
+  });
+
+  it("is a CPF field by its type first: a typed CNPJ that is valid is a company, even when its last eleven characters are digits", () => {
+    for (const document of [{ type: "CPF", value: "anything" }, { type: " cpf ", value: NUMERIC }, { value: person }, { value: Number(person) }, { value: ` ${dotted} ` },
+      { value: split(person, [5], " ") }, { value: conventional(person, "/") }, { value: conventional(wrong, ".") }, { type: "CNPJ", value: dotted }, { type: "CNPJ", value: person },
+      { type: "other", value: person }, { value: `CPF ${dotted}` }]) assert.equal(isPersonDocument(document), true, JSON.stringify(document));
+    for (const document of [{ type: "CNPJ", value: LETTERED }, { type: "cnpj", value: punctuated(LETTERED) }, { value: LETTERED }, { type: "CNPJ", value: punctuated(NUMERIC) }, { value: NUMERIC },
+      { value: ALPHA }, { value: person.slice(0, 10) }, { value: `${person}0` }, {}, null, "anything"]) assert.equal(isPersonDocument(document), false, JSON.stringify(document));
+  });
+
+  it("reads a long text in linear time, whatever it holds", () => {
+    for (const text of ["1 ".repeat(50_000), "1.".repeat(50_000), `1${" ".repeat(100_000)}x`, "12345678901 ".repeat(8_400), "4111 1111 ".repeat(10_000), "a1".repeat(50_000), `${"9".repeat(100_000)}`,
+      "11.222.333/0001-8".repeat(6_000), ` ${conventional(person, "  ")}`.repeat(5_000)]) {
+      const started = performance.now();
+      containsCpf(text);
+      assert.ok(performance.now() - started < 1_000, `${text.slice(0, 20)}: ${performance.now() - started} ms`);
     }
   });
 });
@@ -166,7 +246,7 @@ describe("company registry client", () => {
       assert.ok(!text.includes(person) && !text.includes(dotted) && !text.includes(person.slice(0, 9)) && !/\d{3}\D{1,3}\d{3}\D{1,3}\d{3}/.test(text), text);
     }
     // Longer numbers are not cut: a CNPJ or a code in a name stays whole.
-    for (const longer of [`FILIAL ${OTHER} E ${punctuated(OTHER)}`, `CODIGO ${person}0 E 0${person}`, `NUMERO ${person.slice(0, 9)}.${person.slice(9)}7 E 4${dotted}`, `CONTA 12.${person}`,
+    for (const longer of [`FILIAL ${OTHER} E ${punctuated(OTHER)}`, `CODIGO ${person}0 E 0${person}`, `NUMERO ${person.slice(0, 9)}.${person.slice(9)}7 E 4${dotted}`,
       `CARTAO 4111 1111 1111 1111`, `VALOR R$ ${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)},${person.slice(9)}`]) {
       const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: longer }))).fetch }).lookup(NUMERIC);
       assert.equal(kept.status === "found" && kept.record.legalName, longer);

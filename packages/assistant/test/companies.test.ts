@@ -15,7 +15,7 @@ import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
 import { createAssistantService } from "@saldo/assistant/service";
 import type { TurnEvent } from "@saldo/assistant/types";
-import { COMPANY_LOOKUP_TOOL, MAX_LOOKUP_TRANSACTIONS, MAX_LOOKUPS_PER_TURN } from "../src/companies.js";
+import { COMPANY_LOOKUP_TOOL, counterpartyDocument, MAX_LOOKUP_TRANSACTIONS, MAX_LOOKUPS_PER_TURN } from "../src/companies.js";
 import { buildInstructions } from "../src/instructions.js";
 import { createToolBridge } from "../src/tools.js";
 import { answer, callItem, connectedStore, recordingFetch, RESPONSES, sseResponse, toolRequest } from "./helpers.js";
@@ -158,6 +158,17 @@ describe("company_lookup", () => {
     assert.equal(registry.sent.length, 0);
     for (const number of [PERSON, OWNER]) assert.ok(!result.output.includes(number) && !result.output.includes(number.slice(0, 9)));
     assert.ok(!result.output.includes(BAKERY), "a document the bank marks as a CPF is not returned either");
+  });
+
+  it("takes a valid CNPJ typed CNPJ as a company even when its last eleven characters are digits, and a typed CPF as a person whatever its value", () => {
+    // An invented alphanumeric CNPJ: three letters, nine digits and its two check digits.
+    const lettered = cnpj("ABC123456789"), paid = (documentNumber: unknown) => counterpartyDocument({ transaction_type: "DEBIT", amount: null, payment_data_json: JSON.stringify({ receiver: { name: "LOJA INVENTADA", documentNumber } }) });
+    assert.match(lettered, /^[A-Z]{3}\d{11}$/);
+    for (const value of [lettered, punctuated(lettered), lettered.toLowerCase()]) {
+      assert.deepEqual(paid({ type: "CNPJ", value }), { kind: "company", cnpj: lettered, name: "LOJA INVENTADA" }, value);
+      assert.deepEqual(paid({ value }), { kind: "company", cnpj: lettered, name: "LOJA INVENTADA" }, value);
+    }
+    for (const document of [{ type: "CPF", value: lettered }, { type: "CNPJ", value: PERSON }, { value: `${PERSON.slice(0, 5)} ${PERSON.slice(5)}` }]) assert.deepEqual(paid(document), { kind: "individual" }, JSON.stringify(document));
   });
 
   it("says unknown, and sends nothing, when the record names no valid company document or there is no such transaction", async () => {

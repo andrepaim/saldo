@@ -31,7 +31,7 @@ import { answer, callItem, chunked, completed, connectedStore, encoder, frames, 
 
 const at = new Date(2026, 10, 28, 10);
 const capabilities = [...coreCapabilities, ...engineCapabilities];
-const BAKERY = `112223330001${cnpjCheckDigits("112223330001")}`, SHOP = `987654320001${cnpjCheckDigits("987654320001")}`;
+const BAKERY = `112223330001${cnpjCheckDigits("112223330001")}`, SHOP = `987654320001${cnpjCheckDigits("987654320001")}`, LETTERED = `ABC123456789${cnpjCheckDigits("ABC123456789")}`;
 function cpf(base: string) {
   const digit = (text: string) => { const sum = [...text].reduce((total, char, index) => total + Number(char) * (text.length + 1 - index), 0); const rest = (sum * 10) % 11; return rest === 10 ? 0 : rest; };
   const first = digit(base);
@@ -143,6 +143,14 @@ describe("company_web_lookup", () => {
     card.run("t-card-cpf-instalment", `Invented Shop ${PERSON.slice(0, 3)}.${PERSON.slice(3, 6)}.${PERSON.slice(6, 9)}/${PERSON.slice(9)}`, null, "DEBIT", null);
     card.run("t-card-cpf-marker", `Invented Shop ${PERSON.slice(0, 9)} ${PERSON.slice(9, 10)}/${PERSON.slice(10)}`, null, "DEBIT", null);
     card.run("t-card-cpf-spaced", `Invented Shop CPF ${PERSON.slice(0, 5)} ${PERSON.slice(5)}`, null, "DEBIT", null);
+    // The conventional grouping with whitespace, beside a date or after another number; and text with no CPF in it: a
+    // phone number, a date followed by a reference, and a valid alphanumeric CNPJ whose last eleven characters are digits.
+    const spacedPerson = `${PERSON.slice(0, 3)} ${PERSON.slice(3, 6)} ${PERSON.slice(6, 9)} ${PERSON.slice(9)}`;
+    card.run("t-card-cpf-date", `EMPRESA CPF ${spacedPerson} 10/08/2026`, null, "DEBIT", null);
+    card.run("t-card-cpf-number", `LOJA 2 ${spacedPerson}`, null, "DEBIT", null);
+    card.run("t-card-phone", "LOJA CANARIO TEL 11 91234-5678", null, "DEBIT", null);
+    card.run("t-card-reference", "LOJA CANARIO 10/08/2026 123", null, "DEBIT", null);
+    card.run("t-card-lettered", `LOJA CANARIO ${LETTERED}`, null, "DEBIT", null);
     // Rows that say they are no purchase in the bank's own category, even once corrected to an expense, or in their text:
     // a cash withdrawal, an invoice or monthly bill, a fee, a refund, a tax. A taxi is a purchase all the same.
     card.run("t-card-bank-transfer", "LOJA CANARIO", null, "DEBIT", "Transfers");
@@ -298,7 +306,7 @@ describe("company_web_lookup", () => {
     assert.deepEqual(await run("t-blank"), { transactionId: "t-blank", kind: "unknown" });
     // The known-person list takes a CPF as company_lookup does; the whole name is compared, before it is cut to 80.
     // The name that would be sent is checked too, once cut; and a document's CPF separators are the ones text has.
-    for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner", "t-card-cut-owner", "t-card-cut-digits", "t-pix-slashed", "t-card-slashed", "t-card-cpf-spaced", "t-card-cpf-instalment", "t-card-cpf-marker"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+    for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner", "t-card-cut-owner", "t-card-cut-digits", "t-pix-slashed", "t-card-slashed", "t-card-cpf-spaced", "t-card-cpf-instalment", "t-card-cpf-marker", "t-card-cpf-date", "t-card-cpf-number"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
     const again = createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
     assert.deepEqual(JSON.parse((await again.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-nowhere" }) })).output),
       { transactionId: "t-nowhere", kind: "unknown", error: "There is no transaction with this id." });
@@ -315,6 +323,8 @@ describe("company_web_lookup", () => {
     assert.equal((await run("t-card-enriched")).searchedFor, "LOJA CANARIO");
     assert.equal((await run("t-card-pagamento")).searchedFor, "LOJA CANARIO");
     assert.equal((await run("t-card-taxi")).searchedFor, "TAXI CANARIO");
+    // Numbers that hold no CPF are the merchant's text as the statement gives it.
+    for (const [id, name] of [["t-card-phone", "LOJA CANARIO TEL 11 91234-5678"], ["t-card-reference", "LOJA CANARIO 10/08/2026 123"], ["t-card-lettered", `LOJA CANARIO ${LETTERED}`]]) assert.equal((await run(id!)).searchedFor, name, id);
     // A payment to a company's CNPJ: the name stored beside it can be anything, so company_lookup answers it instead.
     for (const id of ["t-pix-company", "t-boleto-company", "t-pix-method-memo", "t-pix-sole-trader"]) assert.deepEqual(await run(id), { transactionId: id, kind: "company", note: USE_COMPANY_LOOKUP }, id);
     // A bank-account text (a debit-card purchase cannot be told apart reliably), a transfer known by any field, a boleto,
@@ -326,7 +336,7 @@ describe("company_web_lookup", () => {
       "t-card-bank-transfer", "t-card-atm", "t-card-atm-text", "t-card-withdrawal-text", "t-card-invoice", "t-card-mensalidade", "t-card-cash-category", "t-card-fee-category", "t-card-refund-category", "t-card-tax-category"]) {
       assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     }
-    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO"]);
+    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO", "LOJA CANARIO TEL 11 91234-5678", "LOJA CANARIO 10/08/2026 123", `LOJA CANARIO ${LETTERED}`]);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

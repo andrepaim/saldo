@@ -58,8 +58,8 @@ type Party = { name?: unknown; documentNumber?: { type?: unknown; value?: unknow
 type Counterparty = { kind: "company"; cnpj: string; name: string | null } | { kind: "individual" } | { kind: "unknown" };
 
 /** The counterparty's document, as the stored payment data gives it, and for a company the name stored beside it. A
- * document core's isPersonDocument calls a person's (typed CPF in any spelling, or 11 digits) is an individual whatever
- * else it holds. Only a valid CNPJ is a company. The web lookup (web-lookup.ts) refuses a person by the same rule. */
+ * document core's isPersonDocument calls a person's (typed CPF in any spelling, or, unless it is a valid CNPJ typed CNPJ
+ * or untyped, 11 digits or a CPF) is an individual. Only a valid CNPJ is a company. The web lookup (web-lookup.ts) refuses a person by the same rule. */
 export function counterpartyDocument(row: { transaction_type: string | null; amount: number | null; payment_data_json: string | null }): Counterparty {
   let data: { payer?: Party; receiver?: Party } | null;
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return { kind: "unknown" }; }
