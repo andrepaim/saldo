@@ -92,7 +92,7 @@ describe("rules in a change batch", () => {
     assert.deepEqual(undone.rules.map((rule) => rule.undo), ["changed", "deleted"]);
     assert.deepEqual(listLocalRules(db).map((rule) => [rule.id, rule.category, rule.classification]), [[cleaner.ruleId, "Home help", "expense"]]);
     assert.equal(findCategory(db, "Home help")?.name, "Home help");
-    assert.deepEqual(undone.keptCategories, ["Home help"]);
+    assert.deepEqual([undone.keptCategories, undone.keptByName], [["Home help"], false]);
   });
 
   it("discarding a draft leaves the rules out", () => {

@@ -885,6 +885,35 @@ test.describe("desktop chat", () => {
       await expect(card.locator(".chat-proposal-new")).toHaveCount(0);
     });
 
+    test("after Undo, says the proposal created a category it kept only when the server found it by its identity", async ({ page }) => {
+      await acceptNotice(page);
+      const kept = async (title: string, keptByName: boolean) => {
+        const id = await draft(page.request, { title, createCategories: ["Invented Kept"], changes: [{ transactionId: seeded.uncategorized.id, category: "Invented Kept" }] });
+        // As the server shows an undone batch that kept the category: by its identity, or, applied by an older version, by name.
+        await page.route(`**/api/change-batches/${id}`, async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({ response, json: { ...(await response.json()), status: "undone", keptCategories: ["Invented Kept"], keptByName } });
+        });
+        return id;
+      };
+      const ids = [await kept("Invented: kept by identity", false), await kept("Invented: kept by name", true)];
+      let reply = proposing(ids[0], "Here it is.");
+      await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      try {
+        await page.goto("/#chat");
+        await ask(page, "Categorize the corner market?");
+        const modern = page.getByRole("region", { name: "Invented: kept by identity" });
+        await expect(modern).toContainText("Kept the category Invented Kept, which this proposal created. It can be deleted if it is not needed.");
+        reply = proposing(ids[1], "Here it is again.");
+        await ask(page, "And the older one?");
+        const legacy = page.getByRole("region", { name: "Invented: kept by name" });
+        await expect(legacy).toContainText("Left the category named Invented Kept in place. It can be deleted if it is not needed.");
+        await expect(legacy).not.toContainText("which this proposal created");
+      } finally {
+        for (const id of ids) await page.request.post(`/api/change-batches/${id}/discard`, { headers: MARKER });
+      }
+    });
+
     test("shows each amount in the currency the draft stored for it", async ({ page }) => {
       await acceptNotice(page);
       const id = await draft(page.request, { title: "Invented: two currencies", changes: [seeded.uncategorized.id, "bakery"].map((transactionId) => ({ transactionId, classification: "other" })) });

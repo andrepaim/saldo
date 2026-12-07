@@ -117,6 +117,10 @@ export type ChangeBatch = {
    * one still in use (by another owner's tables too, or any while they could not be checked), or every one of a batch
    * applied before categories had a `uid`. Each can be deleted if not needed. Otherwise none. */
   keptCategories: string[];
+  /** For an undone batch applied before categories had a `uid`: its `keptCategories` are found by name alone, so each
+   * may be one deleted and created again under that name since rather than the one it created, and is to be named
+   * neutrally, as a category of that name left in place. */
+  keptByName: boolean;
   sessionId: string | null;
   assistantMessageId: number | null;
   createdAt: string;
@@ -596,7 +600,7 @@ export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | nu
       session_id AS sessionId, assistant_message_id AS assistantMessageId,
       created_at AS createdAt, applied_at AS appliedAt, undone_at AS undoneAt, discarded_at AS discardedAt
     FROM change_batches WHERE id = ?
-  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "keptCategories" | "items" | "rules"> & { createdCategoriesJson: string; rulesJson: string } | undefined;
+  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "keptCategories" | "keptByName" | "items" | "rules"> & { createdCategoriesJson: string; rulesJson: string } | undefined;
   if (!row) return null;
   const { createdCategoriesJson, rulesJson, ...batch } = row;
   const rows = db.prepare(`SELECT transaction_id AS transactionId, before_json AS beforeJson, after_json AS afterJson, preview_json AS previewJson FROM change_batch_items WHERE batch_id = ? ORDER BY position`).all(id) as Array<Record<string, unknown>>;
@@ -609,6 +613,7 @@ export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | nu
     createdCategories,
     pendingCategories: categories?.pending ?? [],
     keptCategories: batch.status === "undone" ? keptCategories(db, id, createdCategories) : [],
+    keptByName: batch.status === "undone" && createdCategoryUids(db, id) === null,
     items,
     ...previewed,
   };

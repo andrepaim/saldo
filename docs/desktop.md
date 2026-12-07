@@ -375,7 +375,9 @@ field by field: its category, its type, and whether it counts as spending.
   rules it added and the new categories nothing else uses. A new category it
   keeps (one still in use, or any created by a proposal applied with an older
   version of Saldo) is named on the card, which says it can be deleted if it
-  is not needed. If one of the
+  is not needed. For a proposal applied with an older version, Saldo cannot
+  tell its category from one created again under the same name since, so the
+  card only says it left the category of that name in place. If one of the
   transactions was changed again since, Saldo refuses and says which. A rule
   that was changed since (from the command line) is left as it is, and the
   card says so.
