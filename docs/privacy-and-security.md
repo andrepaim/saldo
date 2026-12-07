@@ -411,20 +411,21 @@ short:
 > person's CPF, a name or an amount.
 >
 > To find out what a business is, Saldo may also ask ChatGPT to search the web
-> for one name. For a credit card purchase, that is the merchant's name as
-> your card statement writes it, without an instalment number. The card
-> network or the merchant writes that name and Saldo does not check it, so it
-> is sent as written, with anything they put in it, such as a number, a date
-> or an amount. Saldo may also send the name of a person you paid by PIX or
-> transfer, as your bank wrote it, to find out whether a business trades under
-> that name: never their CPF, never a name with a digit in it, and never your
-> own name or another name Saldo knows as yours. Many people share a name, so
-> that answer may be about someone else, and the assistant should ask you
-> before categorizing on it. Apart from that one name, nothing is sent in the
-> search: not the amount, date, account, category or description Saldo keeps
-> for the payment, nor anything else from your ledger. A transfer between your
-> own accounts, a bill, a cash withdrawal, a fee, a refund or money you
-> received is never searched.
+> for one name. For a credit card purchase, that is the merchant's name as your
+> card statement writes it, without an instalment number. The card network or
+> the merchant writes that name and Saldo does not check it, so it is sent as
+> written, with anything they put in it, such as a number, a date or an amount.
+> Saldo may also send the name of a person you paid by PIX or transfer, as your
+> bank wrote it, to find out whether a business trades under that name: never
+> their CPF, never a name with a digit in it, and never your own name, which
+> Saldo tells by your CPF and by the names it knows as yours. Many people share
+> a name, so that answer may be about someone else, and the assistant should
+> ask you before categorizing on it. Money you received is never searched, and
+> Saldo skips a payment it can tell is a transfer between your own accounts, a
+> bill, a cash withdrawal, a fee or a refund. Apart from that one name, nothing
+> is sent in the search: not the amount, date, account, category or description
+> Saldo keeps for the payment, nor anything else from your ledger. Any number
+> in the answer long enough to be a CPF is left out, so no CPF comes back.
 >
 > Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
 > never given to the assistant.
@@ -477,8 +478,8 @@ so they never get web search. The lookup is sealed instead:
   `retirada`, `em especie`, `adiantamento`, `cash advance`), a bank fee,
   interest or a penalty (`fee`, `tarifa`, `taxa`, `anuidade`, `juros`,
   `interest`, `IOF`, `encargo`, `multa`), an investment, or a refund,
-  reimbursement, restitution, reversal, chargeback, cashback or
-  cancellation (`ressarcimento`, `restituição`, `estorno`, `estornado`, `estornada`, `devoluções`,
+  reimbursement, reversal, chargeback, cashback or
+  cancellation (`ressarcimento`, `estorno`, `estornado`, `estornada`, `devoluções`,
   `cancelamento`, `cancelada`, in any form), in any accents or case. Every
   one of these words, and the card issuer's fees, is also read the cautious
   way, in a description, a category or the name that would be sent: with
@@ -574,9 +575,10 @@ so they never get web search. The lookup is sealed instead:
     payment method reads as a refund, return or reversal (a word starting with
     `estorn`, `devolu`, `devolv`, `cancel`, `chargeback`, `revers`, `reembols`,
     `refund` or `return`, the card path's refund words such as `reimburs`,
-    `ressarc`, `restitui` and `cashback` anywhere in a word, or the categorization review's
-    reversal words), so `PIX_DEVOLUCAO`, `Ressarcimento`, `Restituição` or `Reimbursement`
-    stops it;
+    `ressarc` and `cashback` anywhere in a word, and for a person also
+    `restitui`, `restitution` and `dinheiro de volta`, or the categorization
+    review's reversal words), so `PIX_DEVOLUCAO`, `Ressarcimento`,
+    `Restituição` or `Reimbursement` stops it;
   - its classification now (your own correction included) is not an expense:
     a transfer between your own accounts (`internal_transfer`), an investment,
     a debt payment, income or `other` is never searched;
@@ -591,6 +593,13 @@ so they never get web search. The lookup is sealed instead:
     `imposto`, `saque`, ATM, `retirada`, `tarifa`, `taxa`, `IOF`, `multa` and
     the rest), `cash` and `troco` (so `PIX_SAQUE` and `PIX_TROCO` stop it);
   - it is on a credit-card account.
+
+  The bill, fee, withdrawal and refund checks are a best effort, for
+  relevance: they read the words above, so a bill or a refund worded some
+  other way ("conta de luz", say) can still be searched by the receiver's
+  name. What does not depend on wording holds whatever the payment says: only
+  the one name is sent and never a CPF, never the owner's name (by the
+  documents and the names above), and never for money coming in.
 
   The request for a person has its own fixed instructions (below), and its
   result tells the model that many people share a name, so the answer may be

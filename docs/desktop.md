@@ -251,20 +251,21 @@ chatting**. It says:
   registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a
   person's CPF, a name or an amount.
 - To find out what a business is, Saldo may also ask ChatGPT to search the web
-  for one name. For a credit card purchase, that is the merchant's name as
-  your card statement writes it, without an instalment number. The card
-  network or the merchant writes that name and Saldo does not check it, so it
-  is sent as written, with anything they put in it, such as a number, a date
-  or an amount. Saldo may also send the name of a person you paid by PIX or
-  transfer, as your bank wrote it, to find out whether a business trades under
-  that name: never their CPF, never a name with a digit in it, and never your
-  own name or another name Saldo knows as yours. Many people share a name, so
-  that answer may be about someone else, and the assistant should ask you
-  before categorizing on it. Apart from that one name, nothing is sent in the
-  search: not the amount, date, account, category or description Saldo keeps
-  for the payment, nor anything else from your ledger. A transfer between your
-  own accounts, a bill, a cash withdrawal, a fee, a refund or money you
-  received is never searched.
+  for one name. For a credit card purchase, that is the merchant's name as your
+  card statement writes it, without an instalment number. The card network or
+  the merchant writes that name and Saldo does not check it, so it is sent as
+  written, with anything they put in it, such as a number, a date or an amount.
+  Saldo may also send the name of a person you paid by PIX or transfer, as your
+  bank wrote it, to find out whether a business trades under that name: never
+  their CPF, never a name with a digit in it, and never your own name, which
+  Saldo tells by your CPF and by the names it knows as yours. Many people share
+  a name, so that answer may be about someone else, and the assistant should
+  ask you before categorizing on it. Money you received is never searched, and
+  Saldo skips a payment it can tell is a transfer between your own accounts, a
+  bill, a cash withdrawal, a fee or a refund. Apart from that one name, nothing
+  is sent in the search: not the amount, date, account, category or description
+  Saldo keeps for the payment, nor anything else from your ledger. Any number
+  in the answer long enough to be a CPF is left out, so no CPF comes back.
 - Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
   never given to the assistant.
 - The assistant cannot change anything by itself. It can propose category
@@ -525,9 +526,12 @@ digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is
   cash withdrawal, PIX change or fee (in the PIX message too; `PIX_SAQUE`,
   `PIX_TROCO`), or as a refund, reimbursement, restitution or return in any
   description, category, PIX message or payment type (`PIX_DEVOLUCAO`,
-  "Ressarcimento", "Restituição"), when it is not an expense now (a transfer between your own
+  "Ressarcimento", "Restituição", "dinheiro de volta"), when it is not an expense now (a transfer between your own
   accounts or an investment, say), when it is on a credit card account, and
-  for money you received. An answer that reports no web search that
+  for money you received. The bill, fee and refund checks read those words
+  and are a best effort: a bill or refund worded some other way can still be
+  searched by the receiver's name. The CPF, your own name and money you
+  received are kept out whatever the payment says. An answer that reports no web search that
   completed (none, or only one that failed) is not used and shows as a lookup
   that could not search. Many people share a name, so a
   common name can match someone else: the answer is a hint for you to
@@ -1088,7 +1092,7 @@ penalty: `fee`, `taxa`, `interest`, `multa` (each also plural) and `iof` as word
 `tarifa`, `anuidade`, `juros`, `encargo`; an investment:
 `invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund,
 reversal or cancellation, by the stem so every feminine and plural form counts:
-`refund`, `estorn`, `reembols`, `reimburs`, `ressarc`, `restitui`, `devoluc`, `cancelad`,
+`refund`, `estorn`, `reembols`, `reimburs`, `ressarc`, `devoluc`, `cancelad`,
 `cancelament`, `chargeback`, `cashback`, and `reversal`, `reversals`, `reversed`,
 `reversao`, `reversoes` as words; and the words the classification engine
 reviews as a possible reversal (`refundWords` in
@@ -1211,8 +1215,13 @@ never its cut form) in its folded and letters forms, since `personNames` (every
 name paid to or from a CPF) always holds it, checked against the name as stored,
 as a line and once cut; and no description, category, PIX `reason`,
 `operation_type` or payment method that `readsAsReturn` (the card path's
-`REFUND_WORDS`, the engine's `refundWords` or a word starting with one of
-`RETURN_STEMS`, folded, as letters alone and with two words joined).
+`REFUND_WORDS` with, for a person only, `restitui`, `restitution` and
+`dinheiro de volta`, the engine's `refundWords` or a word starting with one of
+`RETURN_STEMS`, folded, as letters alone and with two words joined). The
+bill, fee and refund words are a best effort, for relevance, not privacy: a
+bill or refund worded otherwise can still be searched, while the CPF, the
+owner's name and money coming in are kept out by the document, name and
+direction rules whatever the words.
 `createWebSearch` returns a person's completed answer with no
 `web_search_call` that completed (`completedSearch`: in the completed list
 and the items `response.output_item.done` streamed together, one whose

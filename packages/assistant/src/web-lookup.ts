@@ -82,7 +82,7 @@ const cutName = (line: string) => lookupName(line.slice(0, /[\uD800-\uDBFF]/.tes
  * bill (a boleto, an invoice, a monthly fee, a utility or tax collection, a payment, a settlement); a cash withdrawal or advance (a
  * saque, a retirada, em especie, an adiantamento, a cash advance, an avance); a bank fee, interest or a penalty (fee,
  * tarifa, taxa, anuidade, juros, interest, IOF, encargo, multa; taxa and multa as whole words, so a taxi is a purchase); an investment; a
- * refund, reimbursement ("ressarcimento"), restitution ("restituicao"), reversal, cashback or cancellation, by the stem, so every form counts (estornada, devolucoes, cancelamentos,
+ * refund, reimbursement ("ressarcimento"), reversal, cashback or cancellation, by the stem, so every form counts (estornada, devolucoes, cancelamentos,
  * chargebacks), with the classification engine's own reversal words, refundWords in its classification-provider.ts,
  * which notPurchase applies too and which match whole words only, as it does the engine's settlement words. notPurchase
  * also reads every one of them in a text's words of letters alone and with two words in a row joined, and each phrase
@@ -91,7 +91,7 @@ const BILL_WORDS = String.raw`boleto|bloqueto|fatura|settlement|invoice|convenio
 const TAX_WORDS = String.raw`\btax(?:es)?\b|imposto|tribut`;
 const CASH_WORDS = String.raw`saque|withdraw|\batm\b|caixa eletronico|caixa 24|retirada|em especie|adiantamento|cash advance|\bavance\b`;
 const FEE_WORDS = String.raw`\bfees?\b|tarifa|\btaxas?\b|anuidade|juros|\binterests?\b|\biof\b|encargo|\bmultas?\b`;
-const REFUND_WORDS = String.raw`refund|estorn|reembols|reimburs|ressarc|restitui|devoluc|cancelad|cancelament|chargeback|cashback|\brevers(?:als?|ed|ao|oes)\b`;
+const REFUND_WORDS = String.raw`refund|estorn|reembols|reimburs|ressarc|devoluc|cancelad|cancelament|chargeback|cashback|\brevers(?:als?|ed|ao|oes)\b`;
 const NOT_A_PURCHASE = new RegExp([
   String.raw`\b(?:pix|ted|doc|tef)\b|transf`,
   BILL_WORDS, String.raw`mensalidade|pagamento|pagto|pgto|payment`, TAX_WORDS, CASH_WORDS, FEE_WORDS,
@@ -435,11 +435,13 @@ function knownPersonTest(names: string[]) {
   return (folded: string) => known.some((person) => folded === person || (person.includes(" ") && ` ${folded} `.includes(` ${person} `)));
 }
 
-/** Whether text reads as a refund, a return or a reversal: the card path's refund words (REFUND_WORDS: reimburs and
- * ressarc among them), the classification engine's refundWords (whole words), or a word starting with one of
- * RETURN_STEMS, in the text folded, as its words of letters alone, and with each two words in a row joined
- * ("CHARGE BACK"), as notPurchase reads them. */
-const REFUND = new RegExp(REFUND_WORDS);
+/** Whether text reads as a refund, a return or a reversal, for the person path: the card path's refund words
+ * (REFUND_WORDS: reimburs and ressarc among them) and, for a person only, a restitution ("restitui", "restitution") or
+ * money back ("dinheiro de volta"); the classification engine's refundWords (whole words), or a word starting with one
+ * of RETURN_STEMS, in the text folded, as its words of letters alone, and with each two words in a row joined
+ * ("CHARGE BACK"), as notPurchase reads them. Best effort, for relevance: a payment that says it is a refund is not one
+ * for something a business sold. (A merchant such as "INSTITUTO RESTITUIR" stays searchable on a card.) */
+const REFUND = new RegExp(String.raw`${REFUND_WORDS}|restitui|restitution|dinheiro de volta`);
 const readsAsReturn = (text: string) => readings(text)
   .some((form) => REFUND.test(form) || refundWords.test(form) || form.split(" ").some((word) => RETURN_STEMS.some((stem) => word.startsWith(stem))));
 

@@ -407,6 +407,10 @@ describe("company_web_lookup", () => {
     insert.run("t-r2-restitui", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: "Restituição de valor pago em duplicidade" }));
     insert.run("t-r2-restituir", "Restituir valor", null, "PIX", toPerson("Thessaly Brumwick"));
     card.run("t-card-restitui", "RESTITUICAO", "LOJA CENTRAL", "DEBIT", null);
+    card.run("t-card-restituir", "INSTITUTO RESTITUIR", null, "DEBIT", null);
+    // Person round 3: restitution in English, and money back, in the PIX message.
+    insert.run("t-r3-restitution", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: "Restitution of duplicate payment" }));
+    insert.run("t-r3-money-back", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: "Dinheiro de volta pelo pagamento em duplicidade" }));
     // Person round 2: a transfer that says it goes to a third party's account is no self-transfer by its words, but the
     // owner's document and name are still checked.
     const thirdParty = (name: string, document: string, method = "TEF") => JSON.stringify({ payer: me, receiver: { name, documentNumber: { type: "CPF", value: document } }, paymentMethod: method });
@@ -941,16 +945,19 @@ describe("company_web_lookup", () => {
 
     it("round 2: refuses bill or fee wording in the PIX message, a PIX withdrawal or change said by a rail, and a restitution", async () => {
       const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
-      const refused = ["t-r2-reason-boleto", "t-r2-reason-tarifa", "t-r2-troco", "t-r2-troco-method", "t-r2-saque", "t-r2-saque-method", "t-r2-restitui", "t-r2-restituir"];
+      const refused = ["t-r2-reason-boleto", "t-r2-reason-tarifa", "t-r2-troco", "t-r2-troco-method", "t-r2-saque", "t-r2-saque-method", "t-r2-restitui", "t-r2-restituir",
+        "t-r3-restitution", "t-r3-money-back"];
       for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
-      // The card path reads restitution as no purchase too.
-      assert.deepEqual(await run("t-card-restitui"), { transactionId: "t-card-restitui", kind: "unknown" });
       assert.deepEqual(seen, [], "nothing was searched");
-      for (const group of [refused.slice(0, 4), refused.slice(4)]) {
+      for (const group of [refused.slice(0, 5), refused.slice(5)]) {
         const { sent, results } = await atTheBoundary(group);
         assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
       }
+      // Round 3: restitution is read on the person path only. On a card it is back to the base gate (round 2 refused
+      // t-card-restitui): a merchant whose name says it, such as an institute, is searched.
+      for (const [id, name] of [["t-card-restitui", "LOJA CENTRAL"], ["t-card-restituir", "INSTITUTO RESTITUIR"]] as const) assert.equal((await run(id)).searchedFor, name, id);
+      assert.deepEqual(seen, [["LOJA CENTRAL", undefined], ["INSTITUTO RESTITUIR", undefined]]);
     });
 
     it("round 2: refuses a name that says the label CPF as a word of its own, in any spelling", async () => {
