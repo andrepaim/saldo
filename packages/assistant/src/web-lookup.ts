@@ -240,7 +240,8 @@ type LookupRow = {
 /** Whether a transaction is plainly a card purchase, every field agreeing: on a credit-card account; money going out by
  * the ledger's own rule (a card account's DEBIT, which the view counts as an expense; a refund or a payment of the bill
  * is a CREDIT); classified as an expense, with no category of a transfer or bill payment, overrides included; no
- * payment method nor payer or receiver in the payment data; no operation type but a card's; and no description, the
+ * payment method nor payer or receiver in the payment data; no operation type but a card's or a plain PAGAMENTO (a
+ * card purchase's, never PAGAMENTO_FATURA, the bill's); and no description, the
  * bank's or an enrichment's, that names a transfer or a bill. Anything else, or anything unreadable, is not. A debit-card
  * purchase on a bank account is not told apart reliably, so it does not count. */
 function cardPurchase(row: LookupRow): boolean {
@@ -252,7 +253,7 @@ function cardPurchase(row: LookupRow): boolean {
   const payment = (data ?? {}) as { paymentMethod?: unknown; payer?: unknown; receiver?: unknown };
   if (payment.payer || payment.receiver || payment.paymentMethod) return false;
   const rail = (row.operation_type ?? "").trim().toUpperCase();
-  if (rail && !rail.startsWith("CARTAO")) return false;
+  if (rail && !rail.startsWith("CARTAO") && rail !== "PAGAMENTO") return false;
   return ![row.description, row.description_raw, row.effective_description].some((text) => typeof text === "string" && NOT_A_PURCHASE.test(fold(text)));
 }
 

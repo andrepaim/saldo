@@ -913,7 +913,8 @@ account (a refund or bill payment is a `CREDIT`, and a row with no type is
 not taken); effective `classification` `expense`; an `effective_category`,
 overrides included, with no transfer or bill word; payment data that is
 absent or an object with no `paymentMethod`, `payer` or `receiver`; an
-`operation_type` that is empty or a card's (`CARTAO...`); and no
+`operation_type` that is empty, a card's (`CARTAO...`) or exactly `PAGAMENTO`
+(not `PAGAMENTO_FATURA`, the bill's, nor anything else); and no
 `description`, `description_raw` or `effective_description` with a transfer or
 bill word. The words (`NOT_A_PURCHASE`) are compared folded (no accents, lower
 case): `pix`, `ted`, `doc`, `tef` as words, and `transf`, `boleto`,

@@ -126,6 +126,11 @@ describe("company_web_lookup", () => {
     card.run("t-card-override-category", "LOJA CANARIO", null, "DEBIT", null);
     card.run("t-card-raw", "Canario pets", "LOJA CANARIO 01/03", "DEBIT", null);
     card.run("t-card-enriched", "LOJA CANARIO", null, "DEBIT", null);
+    // A card debit whose operation type is a plain PAGAMENTO is a purchase; PAGAMENTO_FATURA, the bill's, never is.
+    card.run("t-card-pagamento", "LOJA CANARIO", null, "DEBIT", null);
+    card.run("t-card-pagamento-fatura", "LOJA CANARIO", null, "DEBIT", null);
+    db.prepare("UPDATE transactions SET operation_type = 'PAGAMENTO' WHERE id = 't-card-pagamento'").run();
+    db.prepare("UPDATE transactions SET operation_type = 'PAGAMENTO_FATURA' WHERE id = 't-card-pagamento-fatura'").run();
     // Names whose cut to the longest a lookup sends ends on a known person's name, or turns a longer number into a
     // CPF-shaped one; and a person the ledger knows only from a payment whose document is an untyped, slash-grouped CPF.
     card.run("t-card-cut-owner", `${"M".repeat(MAX_LOOKUP_NAME - 24)} QUILLON ZEBEDEE VANTORPZZ`, null, "DEBIT", null);
@@ -290,6 +295,7 @@ describe("company_web_lookup", () => {
     // The bank's raw text, without its instalment marker; never an enrichment's counterparty or description.
     assert.equal((await run("t-card-raw")).searchedFor, "LOJA CANARIO");
     assert.equal((await run("t-card-enriched")).searchedFor, "LOJA CANARIO");
+    assert.equal((await run("t-card-pagamento")).searchedFor, "LOJA CANARIO");
     // A payment to a company's CNPJ: the name stored beside it can be anything, so company_lookup answers it instead.
     for (const id of ["t-pix-company", "t-boleto-company", "t-pix-method-memo", "t-pix-sole-trader"]) assert.deepEqual(await run(id), { transactionId: id, kind: "company", note: USE_COMPANY_LOOKUP }, id);
     // A bank-account text (a debit-card purchase cannot be told apart reliably), a transfer known by any field, a boleto,
@@ -297,10 +303,10 @@ describe("company_web_lookup", () => {
     // a bill, in any accents or case, a payer or receiver, money coming in or of no stated direction, or a category or
     // classification of a transfer or a bill payment.
     for (const id of ["t-bank-text", "t-pix-method-person", "t-transfer-same-bank", "t-boleto", "t-card-pix", "t-card-pix-text", "t-card-ted", "t-card-boleto", "t-card-party",
-      "t-card-boleto-text", "t-card-incoming", "t-card-untyped-direction", "t-card-accents", "t-card-bill-words", "t-card-bill-category", "t-card-override-class", "t-card-override-category"]) {
+      "t-card-boleto-text", "t-card-incoming", "t-card-untyped-direction", "t-card-accents", "t-card-bill-words", "t-card-bill-category", "t-card-override-class", "t-card-override-category", "t-card-pagamento-fatura"]) {
       assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     }
-    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO"]);
+    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO"]);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

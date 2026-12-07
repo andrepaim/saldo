@@ -420,7 +420,8 @@ so they never get web search. The lookup is sealed instead:
   payment comes in as a credit); classified as an expense and not categorized
   as a transfer or a bill payment, your own corrections included; no payment
   method, payer or receiver in the payment data; no operation type but a
-  card's; and no description, the bank's or an imported enrichment's, that
+  card's or a plain `PAGAMENTO` (never `PAGAMENTO_FATURA`, a bill payment);
+  and no description, the bank's or an imported enrichment's, that
   names PIX, TED, DOC, TEF, a transfer, a boleto, an invoice, a utility or tax
   collection or a payment, in any accents or case. The name searched is the
   card description the bank stored for it (the raw description, else the
