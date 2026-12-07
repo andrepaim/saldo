@@ -91,9 +91,10 @@ const CNPJ_TOKEN = /(?<![\p{L}\p{N}])[0-9A-Za-z]{2}\.?[0-9A-Za-z]{3}\.?[0-9A-Za-
 const LABELLED_RUN = new RegExp(String.raw`(?<!\p{L})c[.\s]*p[.\s]*f[${SEPARATOR}:]*(\d+(?:[${SEPARATOR}]+\d+)*)`, "dgiu");
 
 /** Where `text` holds the label CPF followed by a CPF with valid check digits (the run's first eleven digits, however
- * grouped), as [start, end) spans from the first digit to the eleventh, so whatever follows (an instalment marker glued
- * to the check digits, the next token) is not taken with it. Such a CPF is a person's even when the letters of the label
- * and its digits also read as an alphanumeric CNPJ, as one in a hundred or so CPFs starting 3 or 6 do. In order. */
+ * grouped), as [start, end) spans from the label to the eleventh digit: the label goes with its CPF, so a removal never
+ * leaves it in front of what followed, and whatever follows (an instalment marker glued to the check digits, the next
+ * token) is not taken with it. Such a CPF is a person's even when the letters of the label and its digits also read as
+ * an alphanumeric CNPJ, as one in a hundred or so CPFs starting 3 or 6 do. In order. */
 function labelledCpfSpans(text: string): Array<[number, number]> {
   return Array.from(text.matchAll(LABELLED_RUN)).flatMap((match) => {
     const run = match[1]!, from = match.indices![1]![0];
@@ -101,7 +102,7 @@ function labelledCpfSpans(text: string): Array<[number, number]> {
     for (let index = 0; index < run.length && digits.length < 11; index++) {
       if (run[index]! >= "0" && run[index]! <= "9") { digits += run[index]; end = from + index + 1; }
     }
-    return digits.length === 11 && validCpf(digits) ? [[from, end] as [number, number]] : [];
+    return digits.length === 11 && validCpf(digits) ? [[match.index, end] as [number, number]] : [];
   });
 }
 
@@ -146,7 +147,9 @@ function cpfSpans(text: string): Array<[number, number]> {
 export const containsCpf = (text: string) => cpfSpans(text).length > 0;
 
 /** `text`, whitespace collapsed, with every CPF cpfSpans finds replaced by a space; again until none is left, since a
- * removal can join what is left into one. */
+ * removal can join what is left into one. A labelled CPF goes with its label, so no pass, nor cleaning the result again
+ * (as clean and every serving of a cached answer do), finds the label before what followed the CPF and reads a valid
+ * CNPJ there, whose first eleven digits may pass as a CPF, as labelled. */
 function withoutCpf(value: string): string {
   const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
   let text = collapse(value);

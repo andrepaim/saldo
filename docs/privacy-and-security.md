@@ -339,8 +339,10 @@ ledger already names, and draft a proposal, which changes nothing:
   checked again once cut to length. One rule says what a CPF is in text, for
   finding and for removal alike. A valid CNPJ, with or without its
   punctuation, is set aside first, unless it is the word `CPF` followed by a
-  CPF with valid check digits; such a CPF ends at its eleventh digit, so what
-  is glued to it or stands after it is not taken with it. Then 11 digits in a row, apart only by
+  CPF with valid check digits; such a CPF is removed with its label and ends
+  at its eleventh digit, so what is glued to it or stands after it, such as a
+  company's CNPJ, is not taken with it, then or when the text is cleaned
+  again. Then 11 digits in a row, apart only by
   spaces, dots, slashes or dashes (a minus sign included), are a CPF when
   they are grouped the usual way, 3-3-3-2, whatever number stands beside
   them; when they are one group of 11 digits standing on its own; or, in any

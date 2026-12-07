@@ -923,7 +923,9 @@ registered under the owner's name and CPF). One recognizer in
 alphanumeric, bare or punctuated, is masked first, unless it overlaps a CPF
 after the label `CPF` (spelled as above) with valid check digits
 (`labelledCpfSpans`: the run's first eleven digits however grouped, the span
-ending at the eleventh, so an instalment marker glued to the check digits or the
+running from the label to the eleventh digit, so the label is removed with its
+CPF and no later pass, nor cleaning the text again, reads it as labelling a
+CNPJ that followed, and an instalment marker glued to the check digits or the
 next token is not taken with it); each such CPF is one. In what is
 left, each run of digit groups joined by whitespace, dots, slashes or dashes
 (`\p{Pd}`, plus the dash-like characters outside it: the minus sign U+2212, its

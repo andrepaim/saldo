@@ -174,9 +174,14 @@ describe("a person's document", () => {
     }
     // Round 6: a labelled CPF ends at its eleventh digit, so what follows it stays: a valid alphanumeric CNPJ that starts
     // with digits, and the rest of a group an instalment marker is glued to.
-    const GLUED = cnpj("12A123456789");
-    for (const [text, kept] of [[`EMPRESA CPF ${person} ${GLUED}`, `EMPRESA CPF ${GLUED}`], [`LOJA CPF ${dotted}03/10`, "LOJA CPF 03/10"]]) {
+    // Round 7: the label goes with its CPF, so neither a later pass nor cleaning the kept text again, as serving a cached
+    // answer does, reads the label before a valid CNPJ whose first eleven digits are a valid CPF as labelling it.
+    const GLUED = cnpj("12A123456789"), STARTS_CPF = cnpj(`${cpfOf("271828459")}7`);
+    assert.ok(validCpf(STARTS_CPF.slice(0, 11)) && normalizeCnpj(STARTS_CPF) === STARTS_CPF);
+    for (const [text, kept] of [[`EMPRESA CPF ${person} ${GLUED}`, `EMPRESA ${GLUED}`], [`LOJA CPF ${dotted}03/10`, "LOJA 03/10"], [`EMPRESA CPF ${person} ${STARTS_CPF}`, `EMPRESA ${STARTS_CPF}`],
+      [`EMPRESA C.P.F.: ${dotted} ${punctuated(STARTS_CPF)}`, `EMPRESA ${punctuated(STARTS_CPF)}`]]) {
       assert.deepEqual(await served(text!), [`X ${kept}`, kept, `X ${kept}`, kept], text);
+      assert.deepEqual(await served(kept!), [`X ${kept}`, kept, `X ${kept}`, kept], `${text}, cleaned again`);
     }
   });
 
@@ -427,7 +432,7 @@ describe("company registry cache", () => {
         const { results } = await lookupCompanies({ cnpjs: [NUMERIC], cached: old(fetchedAt), client: registry, now: () => at });
         const served = results.get(NUMERIC);
         assert.equal(served?.status, "found", fetchedAt);
-        assert.equal(served?.status === "found" && served.record.legalName, "ZORBINA QUUXWELL CPF-");
+        assert.equal(served?.status === "found" && served.record.legalName, "ZORBINA QUUXWELL");
         assert.equal(served?.status === "found" && served.record.tradeName, "LOJA");
         assert.equal(served?.status === "found" && served.record.city, "CIDADE");
         assert.ok(!containsCpf(JSON.stringify(served)), JSON.stringify(served));
