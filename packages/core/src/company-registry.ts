@@ -187,10 +187,22 @@ function withoutCpf(value: string): string {
   return text;
 }
 
+/** Whether `text` (NFKC) says the label CPF (C.P.F. or C P F too, in any case) and then a CPF-shaped value, eleven
+ * digits or more however grouped, whatever their check digits. One value alone does not count: the label glued to
+ * eleven bare digits and nothing else ("CPFnnnnnnnnnnn"), which is also how an alphanumeric CNPJ that starts with those
+ * letters is written, so a CNPJ written so stays one. */
+function explicitlyLabelledCpf(text: string): boolean {
+  const folded = text.normalize("NFKC");
+  if (/^\s*cpf\d{11}\s*$/i.test(folded)) return false;
+  return Array.from(folded.matchAll(LABELLED_RUN)).some((match) => (match[1]!.match(/\d/g) ?? []).length >= 11);
+}
+
 /** Whether a payment-data `documentNumber` is a private person's (a CPF). The type comes first: typed CPF in any case
  * or spacing is a person's whatever the value. An untyped value labelled CPF (C.P.F. or C P F too, in any case) and
  * followed by a valid CPF is a person's even when normalizeCnpj, which drops the dots and spacing, would read the
- * label's letters and the digits as a CNPJ. Then a
+ * label's letters and the digits as a CNPJ. So is a value typed CNPJ or untyped that explicitly says the label and then
+ * a CPF-shaped value (explicitlyLabelledCpf: "C.P.F. nnn.nnn.nnn-nn" typed CNPJ), so its digits never go to the
+ * registry; only the label glued to eleven bare digits, which is also an alphanumeric CNPJ, is left to the rules below. Then a
  * value normalizeCnpj accepts, typed CNPJ or untyped, is a company's, even when 11 of its characters look like a CPF.
  * Otherwise a value of 11 digits once its separators are removed, one that holds what containsCpf calls a CPF, or one
  * that is, NFKC-folded with every character that is neither a letter nor a digit removed, exactly 11 digits with a
@@ -203,6 +215,7 @@ export function isPersonDocument(document: unknown): boolean {
   if (kind === "CPF") return true;
   const text = typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
   if (kind === "" && labelledCpfSpans(text).length) return true;
+  if ((kind === "" || kind === "CNPJ") && explicitlyLabelledCpf(text)) return true;
   if ((kind === "" || kind === "CNPJ") && normalizeCnpj(text)) return false;
   // Its compatibility forms folded (full-width digits are digits) and every sign removed (a middle dot, an underscore,
   // anything): eleven digits with a CPF's check digits.

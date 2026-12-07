@@ -949,7 +949,12 @@ untyped value labelled `CPF` (any case, its letters alone or apart by dots or
 whitespace, as in `C.P.F.` or `C P F`, then separators or a colon, if any)
 and followed by a CPF with valid check digits is a person's, even when
 `normalizeCnpj`, which drops the dots and spacing, would read the label's letters and
-the digits as an alphanumeric CNPJ (about one CPF in five hundred does); then
+the digits as an alphanumeric CNPJ (about one CPF in five hundred does); so is
+a value typed `CNPJ` or untyped that says that label and then a CPF-shaped
+value, eleven digits or more however grouped, whatever their check digits
+(`C.P.F. nnn.nnn.nnn-nn` typed `CNPJ`), except the label glued to eleven bare
+digits and nothing else (`CPFnnnnnnnnnnn`), which is also how an alphanumeric
+CNPJ starting with those letters is written; then
 a value `normalizeCnpj` accepts, typed `CNPJ` or untyped, is a company's even
 when 11 of its characters are digits (`ABC` and eleven digits is a valid
 alphanumeric CNPJ); otherwise a value of 11 digits once the separators a CPF in

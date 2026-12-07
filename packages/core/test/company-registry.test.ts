@@ -223,7 +223,7 @@ describe("a person's document", () => {
       { value: `CPF ${conventional(person, [".", ".", "\u2212"])}` }, { value: `C.P.F. ${conventional(labelled, [".", ".", "-"])}` }, { value: `c p f ${labelled}` },
       { value: `C.P.F.${labelled}` }]) assert.equal(isPersonDocument(document), true, JSON.stringify(document));
     for (const document of [{ type: "CNPJ", value: LETTERED }, { type: "cnpj", value: punctuated(LETTERED) }, { value: LETTERED }, { type: "CNPJ", value: punctuated(NUMERIC) }, { value: NUMERIC },
-      { type: "CNPJ", value: `CPF${labelled}` }, { type: "CNPJ", value: `C.P.F. ${conventional(labelled, [".", ".", "-"])}` },
+      { type: "CNPJ", value: `CPF${labelled}` },
       { value: ALPHA }, { value: person.slice(0, 10) }, { value: `${person}0` }, {}, null, "anything"]) assert.equal(isPersonDocument(document), false, JSON.stringify(document));
   });
 
@@ -257,6 +257,23 @@ describe("a person's document", () => {
       assert.equal(refetched.get(NUMERIC)?.status, "error", hidden);
       assert.ok(!leaks(fresh) && !leaks(cached) && !leaks([...refetched.values()]), hidden);
     }
+  });
+
+  it("person round 2: a value typed CNPJ that explicitly says the label CPF and then a CPF-shaped value is a person's, so nothing goes to the registry", () => {
+    // Without its dots and spaces each also reads as a valid alphanumeric CNPJ; the last one's eleven digits fail a CPF's
+    // check digits, and still count.
+    const collision = cnpj("CPF482613957").slice(3);
+    assert.ok(normalizeCnpj(`CPF${collision}`) && !validCpf(collision));
+    for (const value of [`C.P.F. ${conventional(labelled, [".", ".", "-"])}`, `CPF ${conventional(labelled, [".", ".", "-"])}`, `c p f ${labelled}`, `C.P.F.${labelled}`, `CPF: ${labelled}`,
+      `C.P.F. ${conventional(collision, [".", ".", "-"])}`, `CPF ${collision}`]) {
+      for (const type of ["CNPJ", " cnpj ", undefined]) {
+        const document = { ...(type === undefined ? {} : { type }), value };
+        assert.equal(isPersonDocument(document), true, JSON.stringify(document));
+      }
+    }
+    // The label glued to eleven bare digits and nothing else is also how such a CNPJ is written: typed CNPJ, it stays one.
+    assert.equal(isPersonDocument({ type: "CNPJ", value: `CPF${labelled}` }), false);
+    assert.equal(isPersonDocument({ type: "CNPJ", value: `CPF${collision}` }), false);
   });
 
   it("round 9: an untyped value of eleven digits with a CPF's check digits, once compatibility forms are folded and every sign removed, is a person's", () => {

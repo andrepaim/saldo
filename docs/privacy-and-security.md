@@ -332,7 +332,10 @@ ledger already names, and draft a proposal, which changes nothing:
   not returned; so is an unmarked one that says `CPF` (also spelled `C.P.F.`
   or `C P F`, in any case) and then gives a CPF
   with valid check digits, even when those letters and digits together would
-  pass as an alphanumeric CNPJ. Otherwise a valid CNPJ marked CNPJ or unmarked
+  pass as an alphanumeric CNPJ, and so is one marked CNPJ that says that label
+  and then eleven digits or more, set apart or grouped (`C.P.F. nnn.nnn.nnn-nn`),
+  whatever their check digits: only the label glued to eleven bare digits, which
+  is also how such a CNPJ is written, is left to the next rule. Otherwise a valid CNPJ marked CNPJ or unmarked
   is a company, even when 11 of its characters look like a CPF. The registry's
   answer is read strictly: partners, addresses and contacts are dropped, and
   what is kept (names, main and up to five secondary activities, city, state,
