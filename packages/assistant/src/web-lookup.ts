@@ -417,8 +417,10 @@ const TRANSFER_RAIL = /^(?:(?:pix|ted|doc|tef)\b|transfer)/;
 
 /** Phrases that say a transfer between the owner's own accounts: core's SAME_OWNER_TRANSFER_PHRASES (the view's `Same
  * person transfer` category, "mesma titularidade") and other ways a bank or the owner writes it. Each matches from the
- * start of a word, its words apart or joined ("MESMATITULARIDADE"), in folded text or its words of letters alone. */
-const OWN_TRANSFER = new RegExp(String.raw`\b(?:${[...SAME_OWNER_TRANSFER_PHRASES, "mesmo titular", "entre contas", "conta propria", "contas proprias", "own account"]
+ * start of a word, its words apart or joined ("MESMATITULARIDADE"), in folded text or its words of letters alone. Only
+ * "entre contas" followed by "de terceiros" or "para terceiros" ("Transferencia entre contas de terceiros") says a
+ * third party's account instead, so it is not one; the owner's document and name are still checked. */
+const OWN_TRANSFER = new RegExp(String.raw`\b(?:${[...SAME_OWNER_TRANSFER_PHRASES, "mesmo titular", "entre contas(?! (?:de|para) terceiros)", "conta propria", "contas proprias", "own account"]
   .map((phrase) => phrase.replace(/ /g, String.raw`\s*`)).join("|")})`);
 const readsAsOwnTransfer = (text: string) => [fold(text), letters(text)].some((form) => OWN_TRANSFER.test(form));
 /** A payment-data document's value as text: "" when there is none. */

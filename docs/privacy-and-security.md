@@ -557,8 +557,8 @@ so they never get web search. The lookup is sealed instead:
     description, category (the bank's or the effective one), the PIX message,
     operation type or payment method says a
     transfer between the owner's own accounts (`Same person transfer`,
-    `mesma titularidade`, `mesmo titular`, `entre contas`, `conta propria`,
-    `own account`), so a self-transfer the name check misses, such as one to an
+    `mesma titularidade`, `mesmo titular`, `entre contas` unless followed by
+    `de terceiros` or `para terceiros`, `conta propria`, `own account`), so a self-transfer the name check misses, such as one to an
     abbreviated name, is not searched;
   - any description (the bank's, its raw one, an enrichment's), category (the
     bank's or the effective one), the PIX message, the operation type or the

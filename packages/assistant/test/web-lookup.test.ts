@@ -407,6 +407,15 @@ describe("company_web_lookup", () => {
     insert.run("t-r2-restitui", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: "Restituição de valor pago em duplicidade" }));
     insert.run("t-r2-restituir", "Restituir valor", null, "PIX", toPerson("Thessaly Brumwick"));
     card.run("t-card-restitui", "RESTITUICAO", "LOJA CENTRAL", "DEBIT", null);
+    // Person round 2: a transfer that says it goes to a third party's account is no self-transfer by its words, but the
+    // owner's document and name are still checked.
+    const thirdParty = (name: string, document: string, method = "TEF") => JSON.stringify({ payer: me, receiver: { name, documentNumber: { type: "CPF", value: document } }, paymentMethod: method });
+    insert.run("t-third-entre", "Transferência entre contas de terceiros", null, "TEF", thirdParty("Thessaly Brumwick", TRADER));
+    insert.run("t-third-para", "Transferência para terceiros", null, "PIX", thirdParty("Thessaly Brumwick", TRADER, "PIX"));
+    insert.run("t-third-entre-joined", "TRANSF ENTRE CONTAS PARA TERCEIROS", null, "TEF", thirdParty("Thessaly Brumwick", TRADER));
+    insert.run("t-third-owner-document", "Transferência entre contas de terceiros", null, "TEF", thirdParty("QUILLON Z VANTORP", cpf("111444777")));
+    insert.run("t-third-owner-name", "Transferência entre contas de terceiros", null, "TEF", thirdParty("Quillon Zebedee Vantorp", cpf("753951852")));
+    insert.run("t-third-also-own", "Transferência entre contas de terceiros, mesma titularidade", null, "TEF", thirdParty("Thessaly Brumwick", TRADER));
     // A name exactly as long as a lookup sends under one CPF, and the same name and " Junior" under another: the second's
     // cut name is the first person's whole name.
     const fullLength = `Ilvane ${"Q".repeat(MAX_LOOKUP_NAME - 16)} Doristow`;
@@ -904,6 +913,13 @@ describe("company_web_lookup", () => {
         assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
       }
+    });
+
+    it("round 2: does not read a transfer to a third party's account as a self-transfer, and still checks the owner's document and name", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      for (const id of ["t-third-entre", "t-third-para", "t-third-entre-joined"]) assert.equal((await run(id)).searchedFor, "Thessaly Brumwick", id);
+      for (const id of ["t-third-owner-document", "t-third-owner-name", "t-third-also-own", "t-self-text"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(seen, [["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"]]);
     });
 
     it("exempts only the receiver's whole name from the people it knows: a cut name that is another person's is refused", async () => {

@@ -516,7 +516,8 @@ name can belong to more than one business.
   incomplete (`***.982.247-**`) and its visible digits could be yours, or
   Saldo holds no whole CPF of yours to compare it with, or the payment (its
   PIX message included) says it is between your own accounts
-  ("Same person transfer", "mesma titularidade", "entre contas"), when your
+  ("Same person transfer", "mesma titularidade", "entre contas", though not
+  "entre contas de terceiros"), when your
   bank does not mark it as a PIX, TED, DOC, TEF or transfer (an `OUTROS` or a
   missing payment type is not searched), when it reads as a bill, boleto, tax,
   cash withdrawal, PIX change or fee (in the PIX message too; `PIX_SAQUE`,
@@ -1180,7 +1181,8 @@ more) position by position (`compatible`; a pattern of another length: each
 run of visible digits found in it), and Saldo holds at least one whole; no
 description, category, PIX `reason`, `operation_type` or payment method
 matches `OWN_TRANSFER` (core's `SAME_OWNER_TRANSFER_PHRASES` and a few more,
-words apart or joined) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
+words apart or joined; `entre contas` not when `de terceiros` or `para
+terceiros` follows, a third party's account) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
 `TAX_WORDS`, `CASH_WORDS`, `FEE_WORDS`, `cash` and `troco` as a word start, so
 `PIX_TROCO` and `PIX_SAQUE` are refused, read as `notPurchase` reads text);
 the view's
