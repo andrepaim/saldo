@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type Database from "better-sqlite3";
-import { cleanMerchant, getActivity, getCardDetail, getCards, getCardSpending, getOverview, getPayments, getPortfolio, getSpendingAudit } from "../src/analytics.js";
+import { cleanMerchant, getActivity, getCardDetail, getCards, getCardSpending, getFlows, getOverview, getPayments, getPortfolio, getSpendingAudit } from "../src/analytics.js";
 import { openDatabase } from "../src/database.js";
 import { addLocalRule, addOwnerAlias } from "../src/local-rules.js";
 
@@ -82,10 +82,40 @@ describe("classification-aware financial analytics", () => {
 });
 
 describe("a card merchant's name without its instalment marker", () => {
-  it("drops a trailing instalment marker only when it stands on its own, never digits from inside a longer number", () => {
+  it("drops a trailing instalment marker after a space or a letter, never digits from inside a longer number", () => {
     for (const [text, merchant] of [["LOJA CANARIO 03/10", "LOJA CANARIO"], ["LOJA CANARIO 3/9", "LOJA CANARIO"], ["LOJA CANARIO\t01/12  ", "LOJA CANARIO"], ["LOJA CANARIO", "LOJA CANARIO"],
-      ["Invented Shop 529.982.247/25", "Invented Shop 529.982.247/25"], ["Invented Shop 12345/67", "Invented Shop 12345/67"], ["Invented Shop A01/03", "Invented Shop A01/03"],
+      ["Invented Shop 529.982.247/25", "Invented Shop 529.982.247/25"], ["Invented Shop 12345/67", "Invented Shop 12345/67"], ["Invented Shop A01/03", "Invented Shop A"],
+      ["SOFA4/6", "SOFA"], ["SOFA 5/6", "SOFA"], ["Loja Ção12/12", "Loja Ção"], ["Invented Shop 529-982-247/25", "Invented Shop 529-982-247/25"], ["Invented Shop 12 34/56", "Invented Shop 12"],
       ["Invented Shop 2026/01/03", "Invented Shop 2026/01/03"], ["03/10", "03/10"]]) assert.equal(cleanMerchant(text), merchant, text);
+  });
+
+  it("round 5: groups instalments whose marker is glued to the name as one merchant on Spending and Cards, and one plan on Card Detail", () => {
+    const db = openDatabase(":memory:");
+    try {
+      db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-05T00:00:00Z')").run();
+      db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('visa', 'item', 'CREDIT', 'CREDIT_CARD', 'Visa', 0, 'BRL', ?, '2026-08-05T00:00:00Z')`)
+        .run(JSON.stringify({ creditData: { creditLimit: 1000 } }));
+      const insert = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, status, raw_json, synced_at)
+        VALUES (?, 'visa', ?, ?, 200, 'BRL', 'Furniture', 'DEBIT', ?, ?, '2026-08-05T00:00:00Z')`);
+      const part = (n: number, date: string, status: string) =>
+        insert.run(`sofa-${n}`, date, `SOFA${n}/6`, status, JSON.stringify({ creditCardMetadata: { purchaseDate: "2026-05-02T00:00:00Z", totalInstallments: 6, installmentNumber: n } }));
+      part(2, "2026-06-10", "POSTED");
+      part(3, "2026-07-10", "POSTED");
+      part(4, "2999-01-10", "PENDING");
+      part(5, "2999-02-10", "PENDING");
+      const period = { from: "2026-06-01", to: "2026-07-31" };
+      const flows = getFlows(db, { ...period, direction: "spending", category: "Furniture" });
+      assert.deepEqual(flows.breakdown?.rows.map((row) => [row.label, row.count]), [["SOFA", 2]]);
+      assert.deepEqual(getCardSpending(db, period).merchants.map((row) => [row.merchant, row.count]), [["SOFA", 2]]);
+      const detail = getCardDetail(db, "visa", period);
+      assert.ok(detail);
+      assert.deepEqual(detail.merchants.map((row) => [row.merchant, row.count]), [["SOFA", 2]]);
+      assert.equal(detail.installments.committedTotal, 400);
+      assert.deepEqual(detail.installments.plans.map(({ description, totalInstallments, paid, remaining, remainingAmount }) => ({ description, totalInstallments, paid, remaining, remainingAmount })),
+        [{ description: "SOFA", totalInstallments: 6, paid: 4, remaining: 2, remainingAmount: 400 }]);
+    } finally {
+      db.close();
+    }
   });
 });
 
