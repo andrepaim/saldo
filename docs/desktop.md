@@ -461,7 +461,7 @@ name can belong to more than one business.
   to length, is not searched, nor is a purchase whose description writes an
   instalment out ("PARCELA 03 DE 10", "3 OF 10", "3ª DE 10", "3.º DE 10",
   "INSTALLMENT 03"), so an instalment number
-  never goes. Only a plain card purchase is
+  never goes. For a card description, only a plain card purchase is
   searched: money going out on a credit card account, and not a transfer, a
   bill, a cash withdrawal, a fee, an investment or a refund by its category
   (the bank's own or the one you corrected it to), its payment data or its
@@ -471,14 +471,16 @@ name can belong to more than one business.
   written joined anywhere in it ("CASHADVANCE"). Returns and cancellations are read cautiously: any word that
   starts like one (such as `devolv`, `cancel`, `estorn`, `revers` or
   `return`, so "VALOR DEVOLVIDO" or "CANCELLED PURCHASE") stops the search,
-  even in a merchant's name that happens to start that way. A PIX, transfer,
-  boleto or other bill, a payment to a company's CNPJ (the registry answers
-  that one instead) and a purchase on a bank account (a debit-card purchase
-  cannot be told apart reliably) are not searched, so a description someone
-  else wrote, such as a PIX message, never is. The name is cut to 80
-  characters. Nothing else from your ledger goes with it: none of the fields
-  Saldo keeps for the purchase, such as its amount, date, account or
-  category, and no PIX message, payee name, imported enrichment or other
+  even in a merchant's name that happens to start that way. No description
+  is ever searched but a card purchase's: the description of a PIX, transfer,
+  boleto or other bill, of a payment to a company's CNPJ (the registry answers
+  that one instead) or of a purchase on a bank account (a debit-card purchase
+  cannot be told apart reliably) is not, so a description someone else wrote,
+  such as a PIX message, never is. A PIX or transfer to a person is searched
+  only by the receiver's name, by its own rules ([below](#a-person-you-paid)).
+  The name is cut to 80 characters. Nothing else from your ledger goes with
+  it: none of the fields Saldo keeps for the purchase, such as its amount,
+  date, account or category, and no PIX message, imported enrichment or other
   transaction, and not the conversation. The assistant cannot choose what is
   searched: it names one transaction, and Saldo reads the name. When Saldo
   will not search that transaction, the answer shows **Did not search the web:
@@ -508,17 +510,25 @@ name can belong to more than one business.
   for the name of the person you paid**). Saldo does not search, and sends
   nothing, when the name is missing or has no letter, holds any digit (so a CPF
   never goes), is yours or holds yours or the name of another person your
-  ledger has paid or been paid by through a CPF, when the payment reads as a
-  refund or return in any description, category or PIX message, when it is not
-  an expense now (a transfer between your own accounts or an investment, say),
-  when it is a boleto or on a credit card account, and for money you received.
-  Many people share a name, so a common name can match someone else: the
-  answer is a hint for you to confirm, and the assistant is told to ask you
-  before categorizing on it.
+  ledger has paid or been paid by through a CPF (also once cut to 80
+  characters), when the receiver's CPF is yours (the payer's, or one Saldo
+  stores for you) or the payment says it is between your own accounts
+  ("Same person transfer", "mesma titularidade", "entre contas"), when your
+  bank does not mark it as a PIX, TED, DOC, TEF or transfer (an `OUTROS` or a
+  missing payment type is not searched), when it reads as a bill, boleto, tax,
+  cash withdrawal or fee, or as a refund, reimbursement or return in any
+  description, category, PIX message or payment type (`PIX_DEVOLUCAO`,
+  "Ressarcimento"), when it is not an expense now (a transfer between your own
+  accounts or an investment, say), when it is on a credit card account, and
+  for money you received. An answer that reports no web search is not used
+  and shows as a lookup that could not search. Many people share a name, so a
+  common name can match someone else: the answer is a hint for you to
+  confirm, and the assistant is told to ask you before categorizing on it.
 - **Limits.** One question makes at most five web lookups. Saldo cannot limit
   how many searches ChatGPT runs for one; it rejects an answer that reports
   more than three, one larger than Saldo reads, one longer than about 1,500
-  characters, or one that takes over 45 seconds, and Stop cancels it. A lookup
+  characters, one that may hold a CPF (a source that may hold one is dropped
+  instead), or one that takes over 45 seconds, and Stop cancels it. A lookup
   that fails is just that: the answer shows **Could not look on the web for
   what a company is** (for a person, **Could not search the web for the name of
   the person you paid**), and the assistant is told why and answers anyway.
@@ -1145,8 +1155,17 @@ still reads the result.
 A person's document (`personSearched`) gives `{ kind: "person", name }` only
 when every rule holds, else `{ kind: "individual" }` with no request: money
 going out by `moneyGoesOut` (the direction rule `counterpartyDocument` reads
-the receiver by, exported from `companies.ts`); not a `CREDIT` account and no
-`boleto`/`bloqueto` in `operation_type` or the payment method; the view's
+the receiver by, exported from `companies.ts`); not a `CREDIT` account;
+`operation_type` and the payment method, each one present and at least one,
+match `TRANSFER_RAIL` folded (`pix`, `ted`, `doc`, `tef` as a first word, or a
+first word starting `transfer`), so `OUTROS` or no rail at all is refused; the
+receiver's document digits (NFKC) are neither the payer's nor any of core's
+`ownerDocumentDigits` (`identities.tax_number`, `identities.document`,
+`accounts.tax_number`); no description, category, `operation_type` or payment
+method matches `OWN_TRANSFER` (core's `SAME_OWNER_TRANSFER_PHRASES` and a few
+more, words apart or joined) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
+`TAX_WORDS`, `CASH_WORDS`, `FEE_WORDS` and `cash`, read as `notPurchase` reads
+text); the view's
 effective `classification` (overrides included) is `expense`, the only one of
 core's `CLASSIFICATIONS` (`expense`, `income`, `internal_transfer`,
 `investment`, `debt_payment`, `other`) that can pay a business; the receiver's
@@ -1156,14 +1175,22 @@ letter and, as stored, as a line and once cut, no `\p{N}` digit and nothing
 `containsCpf` or `mayHoldCpf` flags; not the owner's or another person's name
 by `knownPersonTest` (the card path's matcher, folded and as letters alone,
 a name of two words or more also inside a longer one) over `ownerNames` and
-`personNames` minus the receiver's own name in its folded and letters forms,
-since `personNames` (every name paid to or from a CPF) always holds it; and no
-description, category or PIX `reason` that `readsAsReturn` (the engine's
-`refundWords` or a word starting with one of `RETURN_STEMS`, folded, as
-letters alone and with two words joined). `lookupCompanyOnWeb` then calls the
+`personNames` minus the receiver's own whole name (as stored and as one line,
+never its cut form) in its folded and letters forms, since `personNames` (every
+name paid to or from a CPF) always holds it, checked against the name as stored,
+as a line and once cut; and no description, category, PIX `reason`,
+`operation_type` or payment method that `readsAsReturn` (the card path's
+`REFUND_WORDS`, the engine's `refundWords` or a word starting with one of
+`RETURN_STEMS`, folded, as letters alone and with two words joined).
+`createWebSearch` returns a person's completed answer that reports no
+`web_search_call` as an error ("The web lookup answered without searching the
+web, so its answer was left out."). `lookupCompanyOnWeb` then calls the
 search with subject `"person"` and returns `{ kind: "individual",
 searchedFor, summary, sources, note: PERSON_NOTE }` (many people share a name;
-ask the owner before categorizing on it), or the lookup's error; the bridge
+ask the owner before categorizing on it), or the lookup's error. For a person
+and a card purchase alike, a summary that `containsCpf` (NFKC) or `mayHoldCpf`
+flags is the error `MAY_HOLD_CPF`, and `webSource` drops a citation whose
+title or URL, as given, serialized or percent-decoded, either flags; the bridge
 marks the result `person` and the turn's `tool` event carries `about:
 "person"`, which the page shows as "Searched the web for the name of the
 person you paid" (or "Could not search the web for the name of the person you

@@ -537,26 +537,49 @@ so they never get web search. The lookup is sealed instead:
     owner aliases) or holds it, or holds the name of another person the ledger
     has seen paid to or from a CPF, compared folded and as its letters alone,
     as for a card purchase below (a name of two words or more also inside a
-    longer one). The receiver's own name is always among the names paid to a
-    CPF, so that one name is left out of the comparison: otherwise no person
-    could be searched;
+    longer one), the whole name and the name cut to 80 characters alike. The
+    receiver's own whole name is always among the names paid to a CPF, so that
+    one name is left out of the comparison: otherwise no person could be
+    searched. Its cut form is not left out, so a cut that ends on another
+    person's whole name stops the search;
+  - the receiver's document, as its digits alone, is the payer's or any identity
+    document Saldo stores for the owner (the identity record's tax number and
+    document, an account's holder tax number), or any description, category
+    (the bank's or the effective one), operation type or payment method says a
+    transfer between the owner's own accounts (`Same person transfer`,
+    `mesma titularidade`, `mesmo titular`, `entre contas`, `conta propria`,
+    `own account`), so a self-transfer the name check misses, such as one to an
+    abbreviated name, is not searched;
   - any description (the bank's, its raw one, an enrichment's), category (the
-    bank's or the effective one) or the PIX message reads as a refund, return or
-    reversal (a word starting with `estorn`, `devolu`, `devolv`, `cancel`,
-    `chargeback`, `revers`, `reembols`, `refund` or `return`, or the
-    categorization review's reversal words);
+    bank's or the effective one), the PIX message, the operation type or the
+    payment method reads as a refund, return or reversal (a word starting with
+    `estorn`, `devolu`, `devolv`, `cancel`, `chargeback`, `revers`, `reembols`,
+    `refund` or `return`, the card path's refund words such as `reimburs`,
+    `ressarc` and `cashback` anywhere in a word, or the categorization review's
+    reversal words), so `PIX_DEVOLUCAO`, `Ressarcimento` or `Reimbursement`
+    stops it;
   - its classification now (your own correction included) is not an expense:
     a transfer between your own accounts (`internal_transfer`), an investment,
     a debt payment, income or `other` is never searched;
-  - it is a boleto (by operation type or payment method) or on a credit-card
-    account.
+  - its rail does not say a PIX or a transfer: the operation type and the
+    payment method, each one the row has and at least one of them, must say
+    `PIX`, `TED`, `DOC`, `TEF` or a transfer (`TRANSFERENCIA…`, `TRANSFER…`,
+    such as `TRANSFERENCIA_MESMA_INSTITUICAO`); any other value, `OUTROS`
+    included, or none at all stops it;
+  - any description, category or rail reads as a bill, a boleto, a tax, a cash
+    withdrawal or a fee, in the card path's own words for them (`boleto`,
+    `fatura`, `invoice`, `bills`, `imposto`, `saque`, ATM, `retirada`, `tarifa`,
+    `taxa`, `IOF`, `multa` and the rest) and `cash`;
+  - it is on a credit-card account.
 
   The request for a person has its own fixed instructions (below), and its
   result tells the model that many people share a name, so the answer may be
   about someone else, and to ask the owner before categorizing on it. A
   common name gives wrong matches: the answer is a hint to confirm, never a
-  fact. The limits, errors, Stop and the plan's refusal of web search work as
-  for a card purchase.
+  fact. An answer for a person that reports no web search at all is not used:
+  it is a lookup error, so the person is never told the web was searched. The
+  limits, errors, Stop and the plan's refusal of web search work as for a card
+  purchase.
 - **A card purchase that names a person is refused before any request.** A
   card descriptor that holds a CPF, and a name equal to the owner's or to
   one the ledger has seen paid to or from a CPF, or holding such a name of two
@@ -627,7 +650,12 @@ so they never get web search. The lookup is sealed instead:
   a lookup. A source whose address looks like it holds a file path is
   dropped, and such a title is replaced by the site's name, so the masking of
   file paths in tool results never changes it: the model and the person get
-  the same list. Near the end of a question's limit on tool results, a lookup
+  the same list. No CPF comes back either, for a person or a card purchase: an
+  answer that may hold one (read as text, with full-width digits folded, and
+  as any eleven digits in a row with a CPF's check digits once every sign is
+  removed) is a lookup error ("The web lookup's answer held a number that may
+  be a person's CPF, so it was left out."), and a source whose title or
+  address, as given or percent-decoded, may hold one is dropped. Near the end of a question's limit on tool results, a lookup
   result that does not fit loses sources until it does, and the person is
   shown only those the model was given. A source opens in the
   system browser, never in the app window. The chat still renders no link or
