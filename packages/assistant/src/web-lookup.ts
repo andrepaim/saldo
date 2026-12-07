@@ -256,14 +256,24 @@ const longNumberOrCpf = (form: string) => HOLDS_LONG_NUMBER.test(form) || saysCp
 /** Text with every value of a CPF's shape that hides a digit (MASKED_CPF, a mask character in it) taken out. One of
  * digits alone is left to the checks for a long number and a CPF, as before. */
 const withoutMaskedCpfs = (text: string) => text.replace(MASKED_CPFS, (value) => /[*xX•#_]/.test(value) ? NUMBER_LEFT_OUT : value);
-/** Text with every masked CPF taken out (withoutMaskedCpfs), and then every long number (LONG_NUMBER). */
-const withoutNumbers = (text: string) => withoutMaskedCpfs(text).replace(LONG_NUMBERS, NUMBER_LEFT_OUT);
+/** Text with every masked CPF taken out (withoutMaskedCpfs), and then every long number (LONG_NUMBER); or null when a
+ * long number has a letter or a digit right before or after it, so taking it out would split a word ("2024–2025 3D"
+ * would leave "[number left out]D"). */
+const withoutNumbers = (text: string) => {
+  let glued = false;
+  const out = withoutMaskedCpfs(text).replace(LONG_NUMBERS, (run: string, offset: number, whole: string) => {
+    if (/[\p{L}\p{N}]$/u.test(whole.slice(0, offset)) || /^[\p{L}\p{N}]/u.test(whole.slice(offset + run.length))) glued = true;
+    return NUMBER_LEFT_OUT;
+  });
+  return glued ? null : out;
+};
 /** Whether text the lookup returns may still hold a CPF: any of its decodings (as given, and percent-decoded, "%2E" for
  * a dot, up to MAX_DECODINGS times) holds a run of nine digits or more (LONG_NUMBER), the label CPF (saysCpf), a masked
  * CPF or anything mayBeCpf flags, or it still changes after the last decoding read (escaped more times than Saldo
  * reads). The one check for an answer, once its long numbers are taken out, and for a source's title and URL. */
 const mayHoldNumber = (text: string) => anyDecoding(text, (form) => longNumberOrCpf(form) || HOLDS_MASKED_CPF.test(form) || mayBeCpf(form));
 export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
+const GLUED_NUMBER = "The web lookup's answer held a long number Saldo could not take out cleanly, so it was left out.";
 
 /** A source that may be shown and opened: https, no credentials, its URL as serialized (the one opened) at most MAX_URL
  * characters, its title cleaned or else its host, at most MAX_TITLE characters, never cut inside a character. Applied
@@ -756,10 +766,11 @@ export async function lookupCompanyOnWeb(db: SqliteDatabase, args: z.infer<typeo
   const failed = (error: string) => ({ value: { transactionId, kind, searchedFor: searched.name, error }, sources: [], failed: true, ...marked });
   if (!outcome.ok) return failed(outcome.error);
   // An answer that says CPF, as given or percent-decoded, is not used. Every masked CPF and then every long number in
-  // the rest is taken out (a CPF's first nine digits are one); an answer that still may hold a CPF is not used. The
-  // model and the person both get only this result.
+  // the rest is taken out (a CPF's first nine digits are one), unless that would split a word; an answer that still
+  // may hold a CPF is not used. The model and the person both get only this result.
   if (typeof outcome.summary !== "string" || anyDecoding(outcome.summary, saysCpf)) return failed(MAY_HOLD_CPF);
   const summary = withoutNumbers(outcome.summary);
+  if (summary === null) return failed(GLUED_NUMBER);
   if (mayHoldNumber(summary)) return failed(MAY_HOLD_CPF);
   // Checked here whatever the search returned, so the model and the person get the same list, none of it holding a CPF.
   const sources = checkedSources(Array.isArray(outcome.sources) ? outcome.sources : []);

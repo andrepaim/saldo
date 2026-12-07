@@ -1277,8 +1277,9 @@ describe("company_web_lookup", () => {
       assert.equal((await reply("Rated *** of 5, open 24/7 at 10/08/2026.", [])("t-trader")).output.summary, "Rated *** of 5, open 24/7 at 10/08/2026.");
     });
 
-    it("round 5: never uses an answer or a source that says CPF, in any spelling or decoded form", async () => {
+    it("round 5: never uses an answer or a source that says CPF, or an answer whose long number is glued to a word", async () => {
       const MAY_HOLD = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
+      const GLUED = "The web lookup's answer held a long number Saldo could not take out cleanly, so it was left out.";
       const reply = (summary: string, sources: Array<{ title: string; url: string }> = []) => async (transactionId: string) => {
         const call = await createToolBridge(capabilities, read, { webLookup: async () => ({ ok: true, summary, sources }) })
           .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) });
@@ -1311,6 +1312,10 @@ describe("company_web_lookup", () => {
         const { output } = await reply("CPFL Energia is a power utility.", sources)(id);
         assert.equal(output.summary, "CPFL Energia is a power utility.", id);
         assert.deepEqual(output.sources, [{ title: "CPFL Energia", url: "https://energia.example/empresa/cpfl-energia" }], id);
+      }
+      // A long number glued to a letter or a digit: taking it out would split a word, so the answer is not used.
+      for (const summary of ["In 2024\u20132025 3D printing was its main business.", "Since 01/01/2025 3D printing has been its main business.", "Reference AB123456789 on file."]) {
+        for (const [id, kind, searchedFor] of both) assert.deepEqual((await reply(summary)(id)).output, { transactionId: id, kind, searchedFor, error: GLUED }, `${id}: ${summary}`);
       }
     });
 
