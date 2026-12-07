@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
-  COMPANY_REGISTRY, type CompanyCacheEntry, CompanyRegistryError, cnpjCheckDigits, containsCpf, createCompanyRegistryClient, FOUND_TTL_MS, isPersonDocument, lookupCompanies, mayHoldCpf,
+  COMPANY_REGISTRY, type CompanyCacheEntry, type CompanyRecord, CompanyRegistryError, cnpjCheckDigits, containsCpf, createCompanyRegistryClient, FOUND_TTL_MS, isPersonDocument, lookupCompanies, mayHoldCpf,
   normalizeCnpj, NOT_FOUND_TTL_MS, readCompanyCache, type RegistryFetch, writeCompanyCache,
 } from "../src/company-registry.js";
 import { connectDatabase, openDatabase } from "../src/database.js";
@@ -128,6 +128,11 @@ describe("a person's document", () => {
   // Free text that holds no CPF. Phone numbers, a date followed by a reference and a boleto line whose eleven digits are
   // grouped otherwise, which the test checks have no valid CPF check digits; CNPJs in either form; card numbers; amounts.
   const card = ["4111", "1111", "1111", "1111"], boleto = ["23790.12345", "60000.123456", "78901.234567", "8", `9012${"0".repeat(4)}12345`].join(" ");
+  // Of those, the ones whose digits, every sign removed, still hold eleven in a row with valid CPF check digits (a card
+  // number of ones, the boleto line here, a longer number around the CPF's own digits): no removal touches them, but
+  // registry text that holds them is dropped whole (round 10).
+  const heldWhole = new Set(["boleto line", "card, spaced", "card, dashed", "card, bare", "card, 4-6-5", "twelve digits", "conventional grouping with a longer first group",
+    "nine digits and three"]);
   const mustKeep: Array<[string, string]> = [
     ["numeric CNPJ", `FILIAL ${NUMERIC}`], ["numeric CNPJ, punctuated", `FILIAL ${punctuated(NUMERIC)}`], ["CNPJ beside a date", `10/08 ${punctuated(NUMERIC)}`],
     ["alphanumeric CNPJ", `FILIAL ${ALPHA}`], ["alphanumeric CNPJ, punctuated", `FILIAL ${punctuated(ALPHA)}`],
@@ -174,8 +179,8 @@ describe("a person's document", () => {
 
   it("drops each CPF from a fresh registry answer and from a cached one, and leaves text that holds none as it is", async () => {
     const at = new Date("2026-10-15T12:00:00.000Z");
-    const cachedWith = (tradeName: string): CompanyCacheEntry => ({ cnpj: NUMERIC, status: "found", source: COMPANY_REGISTRY.host, fetchedAt: at.toISOString(),
-      record: { cnpj: NUMERIC, legalName: `X ${tradeName}`, tradeName, mainActivity: null, secondaryActivities: [], city: null, state: null, registrationStatus: null } });
+    const cachedWith = (tradeName: string, legalName = `X ${tradeName}`): CompanyCacheEntry => ({ cnpj: NUMERIC, status: "found", source: COMPANY_REGISTRY.host, fetchedAt: at.toISOString(),
+      record: { cnpj: NUMERIC, legalName, tradeName, mainActivity: null, secondaryActivities: [], city: null, state: null, registrationStatus: null } });
     const served = async (text: string) => {
       const fresh = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `X ${text}`, nome_fantasia: text }))).fetch }).lookup(NUMERIC);
       const registry = createCompanyRegistryClient({ fetch: async () => { throw new Error("nothing is fetched for a fresh cache entry"); } });
@@ -186,9 +191,17 @@ describe("a person's document", () => {
     for (const [label, text, digits] of mustStrip) {
       for (const kept of await served(text)) assert.ok(!containsCpf(kept) && !kept.replace(/\D/g, "").includes(digits), `${label}: ${kept}`);
     }
-    for (const [label, text] of mustKeep) {
+    for (const [label, text] of mustKeep.filter(([label]) => !heldWhole.has(label))) {
       const [freshLegal, freshTrade, cachedLegal, cachedTrade] = await served(text), whole = text.replace(/\s+/g, " ");
       assert.deepEqual([freshLegal, freshTrade, cachedLegal, cachedTrade], [`X ${whole}`, whole, `X ${whole}`, whole], label);
+    }
+    // Round 10: text no removal changes, whose digits with every sign removed still hold eleven in a row with a CPF's
+    // check digits, is never returned in part: the field is dropped whole, fresh and cached alike.
+    for (const [label, text] of mustKeep.filter(([label]) => heldWhole.has(label))) {
+      const fresh = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: "X", nome_fantasia: text }))).fetch }).lookup(NUMERIC);
+      const registry = createCompanyRegistryClient({ fetch: async () => { throw new Error("nothing is fetched for a fresh cache entry"); } });
+      const cached = (await lookupCompanies({ cnpjs: [NUMERIC], cached: new Map([[NUMERIC, cachedWith(text, "X")]]), client: registry, now: () => at })).results.get(NUMERIC);
+      assert.deepEqual([fresh.status === "found" && fresh.record.tradeName, cached?.status === "found" && cached.record.tradeName], [null, null], label);
     }
     // Round 6: a labelled CPF ends at its eleventh digit, so what follows it stays: a valid alphanumeric CNPJ that starts
     // with digits, and the rest of a group an instalment marker is glued to.
@@ -212,6 +225,38 @@ describe("a person's document", () => {
     for (const document of [{ type: "CNPJ", value: LETTERED }, { type: "cnpj", value: punctuated(LETTERED) }, { value: LETTERED }, { type: "CNPJ", value: punctuated(NUMERIC) }, { value: NUMERIC },
       { type: "CNPJ", value: `CPF${labelled}` }, { type: "CNPJ", value: `C.P.F. ${conventional(labelled, [".", ".", "-"])}` },
       { value: ALPHA }, { value: person.slice(0, 10) }, { value: `${person}0` }, {}, null, "anything"]) assert.equal(isPersonDocument(document), false, JSON.stringify(document));
+  });
+
+  it("round 10: drops a whole field that may still hold a CPF once cleaned, CNPJs set aside, from a fresh answer and from a cached one", async () => {
+    const at = new Date("2026-10-15T12:00:00.000Z"), wide = [...person].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
+    const leaks = (value: unknown) => JSON.stringify(value).normalize("NFKC").replace(/\D/g, "").includes(person);
+    const never = createCompanyRegistryClient({ fetch: async () => { throw new Error("nothing is fetched for a fresh cache entry"); } });
+    const cachedWith = (record: Omit<CompanyRecord, "cnpj">): CompanyCacheEntry => ({ cnpj: NUMERIC, status: "found", source: COMPANY_REGISTRY.host, fetchedAt: at.toISOString(), record: { cnpj: NUMERIC, ...record } });
+    for (const hidden of [conventional(person, "·"), wide, conventional(wide, "·"), split(person, [4], "·")]) {
+      // In the trade name, the city, the status and an activity: that field goes, the rest of the record stays; a CNPJ
+      // in a field is no CPF.
+      const fresh = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, {
+        nome_fantasia: `LOJA ${hidden}`, municipio: `CIDADE ${hidden}`, cnae_fiscal_descricao: `Comercio ${hidden}`, descricao_situacao_cadastral: `ATIVA ${hidden}`,
+        cnaes_secundarios: [{ codigo: 4721102, descricao: `Revenda ${hidden}` }, { codigo: 4721103, descricao: `Filial ${punctuated(NUMERIC)}` }],
+      }))).fetch }).lookup(NUMERIC);
+      assert.deepEqual(fresh, { status: "found", record: { cnpj: NUMERIC, legalName: "PADARIA INVENTADA DO EXEMPLO LTDA", tradeName: null, mainActivity: null,
+        secondaryActivities: [{ code: "4721103", description: `Filial ${punctuated(NUMERIC)}` }], city: null, state: "SP", registrationStatus: null } }, hidden);
+      const cached = (await lookupCompanies({ cnpjs: [NUMERIC], client: never, now: () => at, cached: new Map([[NUMERIC, cachedWith({ legalName: `EMPRESA ${NUMERIC}`, tradeName: `LOJA ${hidden}`,
+        mainActivity: { code: "1091102", description: `Comercio ${hidden}` }, secondaryActivities: [{ code: "4721102", description: `Revenda ${hidden}` }], city: `CIDADE ${hidden}`, state: "SP",
+        registrationStatus: `ATIVA ${hidden}` })]]) })).results.get(NUMERIC);
+      assert.deepEqual(cached?.status === "found" && cached.record, { cnpj: NUMERIC, legalName: `EMPRESA ${NUMERIC}`, tradeName: null, mainActivity: null, secondaryActivities: [], city: null,
+        state: "SP", registrationStatus: null }, hidden);
+      // In the legal name: no record. A fresh answer is one Saldo cannot read; a cached one is not served, so the registry
+      // is asked again, and when it cannot answer there is no stale record to fall back on.
+      assert.equal(await failure(createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `ZORBINA QUUXWELL ${hidden}` }))).fetch }).lookup(NUMERIC)),
+        "invalid_response", hidden);
+      const network = fakeFetch(() => new Response(null, { status: 503 }));
+      const refetched = (await lookupCompanies({ cnpjs: [NUMERIC], client: createCompanyRegistryClient({ fetch: network.fetch }), now: () => at,
+        cached: new Map([[NUMERIC, cachedWith({ legalName: `ZORBINA QUUXWELL ${hidden}`, tradeName: null, mainActivity: null, secondaryActivities: [], city: null, state: null, registrationStatus: null })]]) })).results;
+      assert.equal(network.sent.length, 1, hidden);
+      assert.equal(refetched.get(NUMERIC)?.status, "error", hidden);
+      assert.ok(!leaks(fresh) && !leaks(cached) && !leaks([...refetched.values()]), hidden);
+    }
   });
 
   it("round 9: an untyped value of eleven digits with a CPF's check digits, once compatibility forms are folded and every sign removed, is a person's", () => {
@@ -300,11 +345,13 @@ describe("company registry client", () => {
       const text = JSON.stringify(result);
       assert.ok(!text.includes(person) && !text.includes(dotted) && !text.includes(person.slice(0, 9)) && !/\d{3}\D{1,3}\d{3}\D{1,3}\d{3}/.test(text), text);
     }
-    // Longer numbers are not cut: a CNPJ or a code in a name stays whole.
-    for (const longer of [`FILIAL ${OTHER} E ${punctuated(OTHER)}`, `CODIGO ${person}0 E 0${person}`, `NUMERO ${person.slice(0, 9)}.${person.slice(9)}7 E 4${dotted}`,
-      `CARTAO 4111 1111 1111 1111`, `VALOR R$ ${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)},${person.slice(9)}`]) {
-      const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: longer }))).fetch }).lookup(NUMERIC);
-      assert.equal(kept.status === "found" && kept.record.legalName, longer);
+    // Longer numbers are not cut: a CNPJ in a name stays whole. One whose digits, every sign removed, hold eleven in a
+    // row with a CPF's check digits is not cut either, but the name is dropped whole, so there is no record (round 10).
+    const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `FILIAL ${OTHER} E ${punctuated(OTHER)}` }))).fetch }).lookup(NUMERIC);
+    assert.equal(kept.status === "found" && kept.record.legalName, `FILIAL ${OTHER} E ${punctuated(OTHER)}`);
+    for (const longer of [`CODIGO ${person}0 E 0${person}`, `NUMERO ${person.slice(0, 9)}.${person.slice(9)}7 E 4${dotted}`, `CARTAO 4111 1111 1111 1111`,
+      `VALOR R$ ${person.slice(0, 3)}.${person.slice(3, 6)}.${person.slice(6, 9)},${person.slice(9)}`]) {
+      assert.equal(await failure(createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: longer }))).fetch }).lookup(NUMERIC)), "invalid_response", longer);
     }
   });
 

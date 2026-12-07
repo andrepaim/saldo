@@ -352,7 +352,15 @@ ledger already names, and draft a proposal, which changes nothing:
   always are. So a phone number, a date followed by a reference or a boleto
   line is kept unless its digits happen to pass that check, and a longer
   number, such as a card number or 12 digits or more without a separator, is
-  kept whole. A cached answer is cleaned the same way each time it is served, so
+  never cut. Then, once each valid CNPJ is set aside, a field whose digits may
+  still hold a CPF read the most cautious way, as the web lookup reads a name
+  (full-width digits read as digits, every sign such as a middle dot removed,
+  and any eleven digits in a row with a CPF's valid check digits), is dropped
+  whole and returned as absent, so no part of it goes back to the model; a
+  legal name dropped this way leaves no record, and the lookup says the
+  registry's answer could not be read. About one run of eleven digits in a
+  hundred passes that check by chance, so a field with a long number in it,
+  such as a boleto line or a card number, may be dropped too. A cached answer is cleaned the same way each time it is served, so
   one saved by an earlier version of Saldo cannot return a CPF either.
   Requests use HTTPS, follow no redirect, time out after 8 seconds and accept
   at most 1 MiB, and each is sent at least 150 ms after the one before it,

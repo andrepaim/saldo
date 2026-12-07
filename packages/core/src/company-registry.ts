@@ -223,10 +223,14 @@ const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 /** Registry text as data: normalised, without control or format characters, whitespace collapsed, without a CPF (a sole
  * trader's company, MEI, is registered under the owner's name and CPF, and Saldo never returns one; removed until
  * withoutCpf), at most `max` code points, and checked again once cut, since a cut can leave a longer number CPF-shaped.
- * Empty becomes null. */
+ * Then, every valid CNPJ set aside, text that may still hold a CPF read the most cautious way (mayHoldCpf: a CPF apart
+ * by middle dots, in full-width digits, any eleven digits in a row with valid check digits once every sign is removed)
+ * is dropped whole, the field returned as absent: removal cannot find such a CPF, so nothing of it is kept. Empty
+ * becomes null. */
 function clean(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  return withoutCpf(Array.from(withoutCpf(value.normalize("NFC").replace(UNSAFE, " "))).slice(0, max).join("").trim()) || null;
+  const text = withoutCpf(Array.from(withoutCpf(value.normalize("NFC").replace(UNSAFE, " "))).slice(0, max).join("").trim());
+  return text && !mayHoldCpf(text.replace(CNPJ_TOKEN, (token) => normalizeCnpj(token) ? " " : token)) ? text : null;
 }
 /** A CNAE subclass code as seven digits; the registry sends it as a number, which drops a leading zero. */
 function cnaeCode(value: unknown): string | null {

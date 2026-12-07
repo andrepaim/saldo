@@ -415,7 +415,9 @@ you actually bought there, so check the proposal before you apply it.
   each one.
 - **People are never looked up.** When the other side of a payment is a person
   (a CPF), nothing is looked up or sent, and the assistant is told only that it
-  was a person, so it asks you.
+  was a person, so it asks you. A sole trader's company is registered under
+  the owner's name and CPF: Saldo removes a CPF from what the registry says,
+  and leaves out any part of the answer that may still hold one.
 - **Kept on this computer.** Each answer is saved in your ledger, so a company
   is looked up once and again after about six months; a CNPJ the registry does
   not know is asked about again after a day. These saved answers are kept apart
@@ -956,7 +958,15 @@ between it and any other number; or (c) any other grouping whose CPF check
 digits (mod 11, `validCpf`) are valid. A phone number, a date followed by a
 reference and a boleto line's blocks are a CPF only by the rare chance of valid
 check digits; a group of 12 digits or more, a card number in its usual
-groupings and an amount with a decimal comma stay whole. The run pattern's
+groupings and an amount with a decimal comma stay whole. After that removal
+and the cut, `clean` sets every valid CNPJ token aside and drops the field
+whole (`null`) when `mayHoldCpf` still finds what may be a CPF in what is left
+(a CPF apart by middle dots or in full-width digits, which no removal reads,
+or any eleven digits in a row with valid check digits once every sign is
+removed, a boleto line or a card number included by chance); a legal name
+dropped so makes the record unreadable (`invalid_response`), and a cached
+record whose legal name `servable` drops is not served, so it is fetched
+again. The run pattern's
 groups and separators are disjoint, and one cursor walks the labelled spans
 beside the CNPJ tokens, so it reads a long text in linear time.
 `company-registry.test.ts` holds the must-strip and must-keep fixture table.
