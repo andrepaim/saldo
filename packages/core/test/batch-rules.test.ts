@@ -150,13 +150,16 @@ describe("rules in a change batch", () => {
     assert.deepEqual(shownAll(db, "pix"), before);
     assert.deepEqual(type.sample[0].after, before);
 
-    // Two rules that each bring the bank's category back: the one that sets it is credited with it.
+    // The type alone brings the bank's category back, so the rule that also sets that category changes nothing: removing
+    // it from the draft leaves every field as it is.
     insert(db, "pix-2", "Invented other payee", { category: "Transfers" });
     createCategory(db, "Transfers");
     const both = createChangeBatch(db, { title: "Both again", source: "advisor", changes: [],
       rules: [{ description: "Invented other payee", classification: "internal_transfer" }, { description: "Invented other payee", category: "Transfers" }] });
-    assert.deepEqual(both.rules.map((rule) => [rule.preview!.changes, rule.preview!.sample[0].fields]),
-      [[1, { classification: "change", excludedFromSpending: "change" }], [1, { category: "change" }]]);
+    assert.deepEqual(both.rules.map((rule) => [rule.preview!.changes, rule.preview!.sample[0].fields, rule.preview!.sample[0].outcome]),
+      [[1, { classification: "change", excludedFromSpending: "change" }, "change"], [0, {}, "same"]]);
+    const alone = createChangeBatch(db, { title: "Type only", source: "advisor", changes: [], rules: [{ description: "Invented other payee", classification: "internal_transfer" }] });
+    assert.deepEqual(alone.rules[0].preview!.sample[0].after, both.rules[1].preview!.sample[0].after);
   });
 
   it("says, field by field, whether a transaction keeps its own value or the proposal's change to it", () => {

@@ -71,7 +71,7 @@ const SHOWN_FIELDS = ["category", "classification", "excludedFromSpending"] as c
 /** One transaction a draft's rule matches now: `category`, `classification` and `excludedFromSpending`, what it shows
  * now; `after`, what it shows once the whole draft is applied. `fields`, field by field, what there is to say: change,
  * the rule moves it (it shows otherwise than with the draft's own changes alone, and otherwise than with the rest of
- * the draft without this rule, unless it is the value this rule sets; a classification can move the category and
+ * the draft without this rule, even where it is the value this rule sets; a classification can move the category and
  * whether it counts as spending); own, the rule sets it but the transaction's own value wins; proposal,
  * the draft's own change to the transaction sets or moves it. `outcome`, the rule's effect on the whole: change, it
  * moves a field; otherwise, of the fields the rule sets, proposal or own if one is so, else same. */
@@ -383,9 +383,9 @@ function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, 
       const fields: RuleMatch["fields"] = {};
       for (const field of SHOWN_FIELDS) {
         const sets = field !== "excludedFromSpending" && rule[field] !== null;
-        // It moves the field, and this rule is why: without it the rest of the draft shows otherwise, or it is the value
-        // this rule sets (another of the draft's rules may give the same, as a type can bring the bank's category back).
-        const moves = after[field] !== base[field] && (after[field] !== without[field] || (sets && after[field] === rule[field as "category"]));
+        // It moves the field, and this rule is why: without it the rest of the draft shows otherwise. Where the rest of
+        // the draft gives the same (as a type can bring the bank's category back), it moves nothing, though it sets it.
+        const moves = after[field] !== base[field] && after[field] !== without[field];
         const said = moves ? "change" : sets && item && item.after[field] != null && item.after[field] !== item.before[field] ? "proposal"
           : sets && own[field as "category"] != null ? "own" : base[field] !== now[field] ? "proposal" : null;
         if (said) fields[field] = said;
@@ -398,7 +398,7 @@ function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, 
   });
   // Over every match, not only the sample: a transaction synced since the preview was read changes it. And over the
   // categories Apply creates and the spelling of each rule's, which a category created or deleted since changes.
-  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 3, rules, previews, pending }), rules: rules.map((rule, index) => {
+  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 4, rules, previews, pending }), rules: rules.map((rule, index) => {
     const { matches, conflict } = previews[index], count = (outcome: RuleMatch["outcome"]) => matches.filter((match) => match.outcome === outcome).length;
     return { ...rule, preview: { count: matches.length, changes: count("change"), own: count("own"), proposal: count("proposal"), sample: matches.slice(0, RULE_SAMPLE), conflict } };
   }) };
