@@ -176,10 +176,20 @@ describe("company_web_lookup", () => {
     db.prepare("UPDATE transactions SET operation_type = 'CARTAO_SAQUE' WHERE id = 't-card-rail-saque'").run();
     db.prepare("UPDATE transactions SET operation_type = 'CARTAO_ENCARGOS' WHERE id = 't-card-rail-fee'").run();
     db.prepare("UPDATE transactions SET operation_type = 'CARTAO' WHERE id = 't-card-rail-cartao'").run();
+    // Round 5: a cash advance or withdrawal said in English, as a "retirada" or an "adiantamento", in the description, in
+    // either category, or in the operation type, beside a neutral name.
+    for (const [id, text] of [["t-card-cash-advance", "CASH ADVANCE"], ["t-card-retirada", "RETIRADA EM ESPÉCIE"], ["t-card-adiantamento", "ADIANTAMENTO 24H"], ["t-card-avance", "AVANCE EFECTIVO"]]) {
+      card.run(id, text, null, "DEBIT", null);
+    }
+    card.run("t-card-cash-advance-category", "BANCO EXEMPLO", null, "DEBIT", "Cash advance");
+    card.run("t-card-cash-advance-override", "BANCO EXEMPLO", null, "DEBIT", null);
+    card.run("t-card-rail-cash-advance", "BANCO EXEMPLO", null, "DEBIT", null);
+    db.prepare("UPDATE transactions SET operation_type = 'CARTAO_CASH_ADVANCE' WHERE id = 't-card-rail-cash-advance'").run();
     const overrides = db.prepare("INSERT INTO transaction_overrides (transaction_id, classification, category_name, updated_at) VALUES (?, ?, ?, '2026-08-20')");
     overrides.run("t-card-override-class", "internal_transfer", null);
     overrides.run("t-card-override-category", null, "Transfers");
     overrides.run("t-card-bank-transfer", "expense", "Rent");
+    overrides.run("t-card-cash-advance-override", null, "Retirada em espécie");
     const day = "2026-08-11";
     db.prepare("INSERT INTO enrichment_imports (id, source, file_name, file_hash, row_count, matched_count, review_count, unmatched_count, imported_at) VALUES ('import-1', 'magie', 'invented.xlsx', 'hash', 1, 1, 0, 0, '2026-08-20')").run();
     db.prepare(`INSERT INTO enrichment_rows (id, import_id, sheet_name, row_number, occurred_at, amount, direction, enriched_description, counterparty, status, transaction_id, confidence, match_reason, sanitized_row_json, created_at, updated_at)
@@ -351,7 +361,8 @@ describe("company_web_lookup", () => {
     for (const id of ["t-bank-text", "t-pix-method-person", "t-transfer-same-bank", "t-boleto", "t-card-pix", "t-card-pix-text", "t-card-ted", "t-card-boleto", "t-card-party",
       "t-card-boleto-text", "t-card-incoming", "t-card-untyped-direction", "t-card-accents", "t-card-bill-words", "t-card-bill-category", "t-card-override-class", "t-card-override-category", "t-card-pagamento-fatura",
       "t-card-bank-transfer", "t-card-atm", "t-card-atm-text", "t-card-withdrawal-text", "t-card-invoice", "t-card-mensalidade", "t-card-cash-category", "t-card-fee-category", "t-card-refund-category", "t-card-tax-category",
-      "t-card-enc-financ", "t-card-mora", "t-card-rotativo", "t-card-atraso", "t-card-rail-saque", "t-card-rail-fee"]) {
+      "t-card-enc-financ", "t-card-mora", "t-card-rotativo", "t-card-atraso", "t-card-rail-saque", "t-card-rail-fee",
+      "t-card-cash-advance", "t-card-retirada", "t-card-adiantamento", "t-card-avance", "t-card-cash-advance-category", "t-card-cash-advance-override", "t-card-rail-cash-advance"]) {
       assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     }
     assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO", "LOJA CANARIO", "LOJA CANARIO TEL 11 91234-5678", "LOJA CANARIO 10/08/2026 123", `LOJA CANARIO ${LETTERED}`]);

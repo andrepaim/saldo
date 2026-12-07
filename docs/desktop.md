@@ -979,8 +979,9 @@ descriptions. The words (`NOT_A_PURCHASE`) are compared folded (no accents, lowe
 case), for a transfer: `pix`, `ted`, `doc`, `tef` as words, `transf`; a bill:
 `boleto`, `bloqueto`, `fatura`, `invoice`, `mensalidade`, `convenio`,
 `arrecada`, `cobranca`, `pagamento`, `pagto`, `pgto`, `payment`, `bill` and
-`tax` as words, `imposto`, `tribut`; a cash withdrawal: `saque`, `withdraw`,
-`atm` as a word, `caixa eletronico`, `caixa 24`; a fee: `fee` and `interest`
+`tax` as words, `imposto`, `tribut`; a cash withdrawal or advance: `saque`,
+`withdraw`, `atm` as a word, `caixa eletronico`, `caixa 24`, `retirada`,
+`em especie`, `adiantamento`, `cash advance`, `avance` as a word; a fee: `fee` and `interest`
 and `iof` as words, `tarifa`, `anuidade`, `juros`, `encargo`; an investment:
 `invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund:
 `refund`, `estorno`, `reembols`, `reimburs`, `devolucao`. Anything else is
