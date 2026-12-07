@@ -909,7 +909,8 @@ makes (`withRegistryClient` in `companies.ts`), shared by every call and
 question: each is sent at least 150 ms after the one before it was sent, the
 start recorded at dispatch on a monotonic clock (`performance.now`), so a
 change of the system's time neither removes the spacing nor asks for a long
-wait (the clock and the wait can be injected, for
+wait, and read again after every wait, so a timer that wakes early is followed
+by a wait for the rest (the clock and the wait can be injected, for
 tests); the first 429 ends the batch with a per-item error, a request waiting
 at the gate sending nothing more, as do 404 (no such
 company), 5xx, network failures and timeouts, each as a plain sentence. The

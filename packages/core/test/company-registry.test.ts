@@ -473,15 +473,17 @@ describe("company registry cache", () => {
     let offset = 0;
     Date.now = () => wall() + offset;
     try {
-      const { client: registry } = client(() => json(answer(NUMERIC)), { spacingMs: 150, sleep: async (ms) => { waits.push(ms); } });
+      // The wait is a real timer, as the gate reads the clock again after it.
+      const { client: registry } = client(() => json(answer(NUMERIC)), { spacingMs: 50, sleep: async (ms) => { waits.push(ms); await new Promise((resolve) => setTimeout(resolve, ms)); } });
       await registry.lookup(NUMERIC);
       offset = -3_600_000;
       await registry.lookup(NUMERIC);
       offset = 3_600_000;
       await registry.lookup(NUMERIC);
     } finally { Date.now = wall; }
-    assert.equal(waits.length, 2, `waits ${waits.join(", ")}`);
-    for (const wait of waits) assert.ok(wait > 0 && wait <= 150, `waits ${waits.join(", ")}`);
+    // One wait of about the spacing before each request after the first, and, when a timer woke early, one for the rest.
+    assert.equal(waits.filter((wait) => wait > 25).length, 2, `waits ${waits.join(", ")}`);
+    for (const wait of waits) assert.ok(wait > 0 && wait <= 50, `waits ${waits.join(", ")}`);
   });
 
   it("starts each request at least the spacing after the one before it actually started, however late a wait ends", async () => {
@@ -510,5 +512,18 @@ describe("company registry cache", () => {
     await run(many.slice(4));
     assert.equal(starts.length, many.length);
     for (let index = 1; index < starts.length; index++) assert.ok(starts[index]! - starts[index - 1]! >= 40, `starts ${starts.join(", ")}`);
+  });
+
+  it("round 6: with the default timer, starts no request less than the spacing after the one before it, though a timer can wake early", async () => {
+    // The default wait and the monotonic clock; the clock is only wrapped to read each start as the gate records it,
+    // the last reading before the request is sent. A small spacing keeps the test fast.
+    let reading = 0;
+    const starts: number[] = [];
+    const { client: registry } = client((url) => { starts.push(reading); return json(answer(url.slice(-14))); }, { spacingMs: 5, clock: () => (reading = performance.now()) });
+    const many = Array.from({ length: 36 }, (_, index) => cnpj(`55555555${1_000 + index}`));
+    assert.equal((await lookupCompanies({ cnpjs: many, cached: new Map(), client: registry, now: () => at })).results.size, many.length);
+    assert.equal(starts.length, many.length);
+    const gaps = starts.slice(1).map((start, index) => start - starts[index]!);
+    assert.ok(gaps.every((gap) => gap >= 5), `gaps ${gaps.map((gap) => gap.toFixed(3)).join(", ")}`);
   });
 });

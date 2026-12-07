@@ -306,8 +306,8 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 });
 
 /** A client and its one start gate: every request it sends, whichever call or batch it is for, waits for the one before
- * it to have been sent, then until `spacingMs` after the moment that one was sent, so a wait that ends late never
- * brings the next start closer. The assistant service makes one client per app run. */
+ * it to have been sent, then until `spacingMs` after the moment that one was sent, by the clock read again after every
+ * wait, so a wait that ends late never brings the next start closer, nor one that ends early the next start sooner. The assistant service makes one client per app run. */
 export function createCompanyRegistryClient(options: {
   fetch: RegistryFetch; version?: string; timeoutMs?: number; maxBytes?: number; spacingMs?: number;
   /** The clock the spacing is measured on (milliseconds), monotonic by default (performance.now) so a change of the
@@ -329,8 +329,9 @@ export function createCompanyRegistryClient(options: {
       gate = new Promise<void>((resolve) => { release = resolve; });
       try {
         await before;
-        const wait = lastStart + spacing - clock();
-        if (wait > 0) await pause(wait, signal);
+        // A timer can wake a little before the clock says the time is up: after each wait the clock is read again and
+        // whatever is left is waited out, so no start comes sooner than the spacing.
+        for (let wait = lastStart + spacing - clock(); wait > 0; wait = lastStart + spacing - clock()) await pause(wait, signal);
         signal?.throwIfAborted();
         if (turn.proceed && !turn.proceed()) throw new CompanyRegistryError("rate_limited");
       } catch (error) { release(); throw error; }
