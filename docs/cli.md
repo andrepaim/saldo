@@ -267,7 +267,9 @@ the preview, and undo returns `CONFLICT` if the transaction changed after the
 batch was applied; re-read, draft again and ask again. Plan changes do not
 make a preview stale. A draft made before fingerprints carried
 `fingerprintVersion: 2` cannot be verified; apply refuses it and asks for a
-fresh draft. A batch applied by a classification review can be undone only
+fresh draft. Apply likewise refuses, with `CONFLICT`, a draft that would give
+a transaction a category that no longer exists and that the draft does not
+create (a re-attachment drafted by an older version, say). A batch applied by a classification review can be undone only
 through that review.
 
 A batch the desktop chat drafts may also carry rules to add

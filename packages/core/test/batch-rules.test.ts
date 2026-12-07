@@ -419,6 +419,39 @@ describe("rules in a change batch", () => {
     assert.equal(integrity(), "pass");
   });
 
+  it("refuses at Apply a re-attachment drafted by an older version without the category it restores, and a fresh draft works", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    // The reviewer's sequence: a pending purchase's own category is archived when the bank posts it under a new ID, and
+    // the category, unused since, is deleted before the re-attachment is drafted.
+    createCategory(db, "Invented Desk");
+    insert(db, "pending", "Invented desk shop", { rail: null });
+    applySingleChange(db, "pending", { category: "Invented Desk" }, "dashboard");
+    insert(db, "posted", "Invented desk shop", { rail: null });
+    const removed = db.prepare("SELECT id, transaction_date AS date, description, amount, transaction_type AS type, status FROM transactions WHERE id = 'pending'").get() as RemovedTransaction;
+    detachOverlays(db, "id = ?", ["pending"], "2026-08-02T00:00:00Z");
+    db.prepare("DELETE FROM transactions WHERE id = 'pending'").run();
+    assert.equal(recordReattachmentCandidates(db, { accountId: "bank", removed: [removed], added: ["posted"], detectedAt: "2026-08-02T00:00:00Z" }), 1);
+    deleteCategory(db, "Invented Desk");
+    assert.equal(integrity(), "pass");
+
+    // Written as the older version wrote it: no declared category.
+    const [candidate] = listReattachmentCandidates(db);
+    const old = createReattachmentBatch(db, { candidateIds: [candidate.id] });
+    db.prepare("UPDATE change_batches SET created_categories_json = '[]' WHERE id = ?").run(old.id);
+    assert.deepEqual(getChangeBatch(db, old.id)!.pendingCategories, []);
+    assert.throws(() => applyChangeBatch(db, old.id), conflict(/The category Invented Desk no longer exists, and this draft does not create it\. Nothing was changed\. Discard this draft and make it again\./));
+    assert.deepEqual([getChangeBatch(db, old.id)!.status, shown(db, "posted").category, findCategory(db, "Invented Desk")], ["draft", "Food", undefined]);
+    assert.equal(listReattachmentCandidates(db)[0].state, "ready");
+    assert.equal(integrity(), "pass");
+
+    discardChangeBatch(db, old.id);
+    const fresh = createReattachmentBatch(db, { candidateIds: [candidate.id] });
+    assert.deepEqual(fresh.pendingCategories, ["Invented Desk"]);
+    applyChangeBatch(db, fresh.id);
+    assert.equal(shown(db, "posted").category, "Invented Desk");
+    assert.equal(integrity(), "pass");
+  });
+
   it("refuses to apply a change to a category deleted after it was drafted", () => {
     const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
     createCategory(db, "Invented short-lived");

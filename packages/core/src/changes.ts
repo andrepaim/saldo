@@ -694,6 +694,13 @@ export function applyChangeBatch(db: SqliteDatabase, id: string, options: ApplyC
     for (const category of created) createCategory(db, category);
     // The identity of each, so undo deletes only these and never one created again under the same name since.
     const uids = Object.fromEntries(created.map((name) => [name, db.prepare("SELECT uid FROM categories WHERE name = ?").pluck().get(name)]));
+    // Every category the batch writes exists once those are created. A re-attachment drafted by an older version declared
+    // none for an archived category deleted since; writing it would leave a used category missing from the list.
+    for (const { after: { category } } of batch.items) {
+      if (category !== null && category.trim() !== "" && !findCategory(db, category)) {
+        throw new SaldoError("CONFLICT", `The category ${category} no longer exists, and this draft does not create it. Nothing was changed. Discard this draft and make it again.`, 4, 409, { batchId: id, category });
+      }
+    }
     const appliedAt = new Date().toISOString();
     for (const item of batch.items) {
       const reattach = reattachmentOf(item.preview);
