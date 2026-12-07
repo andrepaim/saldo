@@ -23,7 +23,7 @@
  */
 import { z } from "zod";
 import { cleanMerchant, detachInstalment, type Instalment, isCardIssuerCharge } from "@saldo/core/analytics";
-import { containsCpf } from "@saldo/core/company-registry";
+import { containsCpf, mayHoldCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
 import { jsonCountSql } from "@saldo/core/provider-json";
@@ -314,7 +314,9 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
   const names = readRedactionNames(db), known = [...names.ownerNames, ...(names.personNames ?? [])].map(fold).filter(Boolean);
   const personal = (text: string) => {
     // A sole trader's company (MEI) is registered under the owner's name and CPF: a name holding a CPF is a person's.
-    if (containsCpf(text)) return true;
+    // Read twice: as free text (containsCpf, which also takes the conventional grouping whatever its check digits), and
+    // with every separator removed (mayHoldCpf: any eleven digits in a row with valid check digits, however written).
+    if (containsCpf(text) || mayHoldCpf(text)) return true;
     // A name of two words or more also counts inside a longer one ("PIX ENVIADO <name>"); a single word only alone.
     const folded = fold(text);
     return known.some((person) => folded === person || (person.includes(" ") && ` ${folded} `.includes(` ${person} `)));

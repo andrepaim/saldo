@@ -224,6 +224,20 @@ describe("company_web_lookup", () => {
       VALUES ('row-1', 'import-1', 'Sheet', 1, ?, 0, 'debit', ?, 'Plimth Sorrel', 'matched', 't-card-enriched', 1, 'invented', '{}', '2026-08-20', '2026-08-20')`).run(day, INJECTION);
     db.prepare(`INSERT INTO transaction_enrichments (transaction_id, enrichment_row_id, source, enriched_description, counterparty, confidence, updated_at)
       VALUES ('t-card-enriched', 'row-1', 'magie', ?, 'Plimth Sorrel', 1, '2026-08-20')`).run(INJECTION);
+    // Round 8: a CPF glued to an instalment marker with no instalment metadata, or with a statement token after the marker;
+    // and digits the earlier recognizer did not join: apart by an underscore or a middle dot, or written full width, in
+    // the description that is sent or in the one that is not. Then purchases with short numbers that must still be searched.
+    const eighth = cpf("418273645"), wide = [...eighth].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
+    card.run("t-card-r8-cpf-no-metadata", `LOJA ${dottedWith(eighth, "-")}03/10`, null, "DEBIT", null);
+    card.run("t-card-r8-cpf-country", `LOJA ${dottedWith(eighth, "-")}03/10 BR`, null, "DEBIT", null);
+    db.prepare("UPDATE transactions SET raw_json = ? WHERE id = 't-card-r8-cpf-country'").run(JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }));
+    card.run("t-card-r8-cpf-underscore", `LOJA ${eighth.slice(0, 3)}_${eighth.slice(3, 6)}_${eighth.slice(6, 9)}_${eighth.slice(9)}`, null, "DEBIT", null);
+    card.run("t-card-r8-cpf-middle-dot", `LOJA ${eighth.slice(0, 4)}·${eighth.slice(4)}`, "LOJA CENTRAL", "DEBIT", null);
+    card.run("t-card-r8-cpf-wide", `LOJA ${wide}`, null, "DEBIT", null);
+    card.run("t-card-r8-cpf-letters", `LOJA${eighth}BR`, null, "DEBIT", null);
+    card.run("t-card-r8-store", "PADARIA INVENTADA 0042", null, "DEBIT", null);
+    card.run("t-card-r8-store-marker", "PADARIA INVENTADA 0042 03/10", null, "DEBIT", null);
+    card.run("t-card-r8-phone", "LOJA CANARIO 1134567890", null, "DEBIT", null);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -397,6 +411,22 @@ describe("company_web_lookup", () => {
       assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     }
     assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO", "LOJA CANARIO", "LOJA CANARIO TEL 11 91234-5678", "LOJA CANARIO 10/08/2026 123", `LOJA CANARIO ${LETTERED}`]);
+  });
+
+  /** One call through a fresh bridge whose search records the names it is given. */
+  const recorded = (names: string[]) => async (transactionId: string) => JSON.parse((await createToolBridge(capabilities, read, { webLookup: async (name) => { names.push(name); return { ok: false, error: "offline" }; } })
+    .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+
+  it("round 8: never searches a description whose digits, every separator removed, hold any eleven in a row with a CPF's check digits", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r8-cpf-no-metadata", "t-card-r8-cpf-country", "t-card-r8-cpf-underscore", "t-card-r8-cpf-middle-dot", "t-card-r8-cpf-wide", "t-card-r8-cpf-letters"]) {
+      assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+    }
+    assert.deepEqual(names, [], "nothing was searched");
+    // A short store number, one beside an instalment marker, and a phone-like number of ten digits are still searched.
+    for (const [id, name] of [["t-card-r8-store", "PADARIA INVENTADA 0042"], ["t-card-r8-store-marker", "PADARIA INVENTADA 0042"], ["t-card-r8-phone", "LOJA CANARIO 1134567890"]]) {
+      assert.equal((await run(id!)).searchedFor, name, id);
+    }
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

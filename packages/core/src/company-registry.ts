@@ -146,6 +146,27 @@ function cpfSpans(text: string): Array<[number, number]> {
 /** Whether `text` holds a CPF, by cpfSpans. */
 export const containsCpf = (text: string) => cpfSpans(text).length > 0;
 
+/** The most digits mayHoldCpf reads in one text; a text with more may hold a CPF. */
+const MAX_CPF_SCAN_DIGITS = 256;
+/** Whether `text` may hold a CPF, read the most cautious way, for what must never leave the computer (Chat's web
+ * lookup): its compatibility forms folded (NFKC: full-width digits are digits), every character that is neither a letter
+ * nor a digit removed (whitespace, dots, dashes of any kind, slashes, underscores, marks, anything), and then any eleven
+ * digits in a row of what is left that have a CPF's valid check digits. Only letters keep digits apart, so a CPF glued to
+ * an instalment marker, grouped any way, or with any sign inside counts, and so does one whose digits merely happen to
+ * pass the check (about one in a hundred runs of eleven), which costs a lookup, never a disclosure. A digit other than
+ * 0-9 that NFKC leaves, or more than MAX_CPF_SCAN_DIGITS digits in all, counts too, so the work stays small. */
+export function mayHoldCpf(text: string): boolean {
+  const compact = text.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
+  if (/[^\P{N}0-9]/u.test(compact)) return true;
+  let digits = 0;
+  for (const run of compact.match(/[0-9]+/g) ?? []) {
+    digits += run.length;
+    if (digits > MAX_CPF_SCAN_DIGITS) return true;
+    for (let start = 0; start + 11 <= run.length; start++) if (validCpf(run.slice(start, start + 11))) return true;
+  }
+  return false;
+}
+
 /** `text`, whitespace collapsed, with every CPF cpfSpans finds replaced by a space; again until none is left, since a
  * removal can join what is left into one. A labelled CPF goes with its label, so no pass, nor cleaning the result again
  * (as clean and every serving of a cached answer do), finds the label before what followed the CPF and reads a valid

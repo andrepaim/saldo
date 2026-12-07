@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
-  COMPANY_REGISTRY, type CompanyCacheEntry, CompanyRegistryError, cnpjCheckDigits, containsCpf, createCompanyRegistryClient, FOUND_TTL_MS, isPersonDocument, lookupCompanies,
+  COMPANY_REGISTRY, type CompanyCacheEntry, CompanyRegistryError, cnpjCheckDigits, containsCpf, createCompanyRegistryClient, FOUND_TTL_MS, isPersonDocument, lookupCompanies, mayHoldCpf,
   normalizeCnpj, NOT_FOUND_TTL_MS, readCompanyCache, type RegistryFetch, writeCompanyCache,
 } from "../src/company-registry.js";
 import { connectDatabase, openDatabase } from "../src/database.js";
@@ -152,6 +152,24 @@ describe("a person's document", () => {
   it("finds a CPF in free text by the rules, and nothing in text that holds none", () => {
     for (const [label, text] of mustStrip) assert.equal(containsCpf(text), true, label);
     for (const [label, text] of mustKeep) assert.equal(containsCpf(text), false, label);
+  });
+
+  it("round 8: says text may hold a CPF when any eleven digits in a row, every separator removed, have valid check digits", () => {
+    const wide = [...person].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
+    for (const [label, text] of [...mustStrip.filter(([label]) => !label.includes("wrong check digits")).map(([label, text]) => [label, text] as const),
+      ["glued to a marker, nothing after", `LOJA ${dotted}03/10`], ["glued to a marker, a token after", `LOJA ${dotted}03/10 BR`], ["underscores", `LOJA ${conventional(person, "_")}`],
+      ["middle dot", `LOJA ${split(person, [4], "·")}`], ["full width", `LOJA ${wide}`], ["glued to letters", `LOJA${person}BR`], ["twelve digits", `CODIGO ${person}0`],
+      ["after another digit", `NUMERO 4${dotted}`], ["a combining mark inside", `LOJA ${person.slice(0, 5)}́${person.slice(5)}`], ["a digit only NFKC leaves", "LOJA ٥"],
+      ["more digits than are read", `LOJA ${"1 ".repeat(300)}`]] as const) assert.equal(mayHoldCpf(text), true, label);
+    // Numbers whose every eleven digits in a row fail the check (asserted in the fixture's premises), and short ones.
+    for (const text of ["TEL 11 91234-5678", "PEDIDO 10/08/2026 123", "LOJA 1134567890", "PADARIA 0042 03/10", "LOJA CANARIO", `FILIAL ${LETTERED}`, "VALOR R$ 1.234,56"]) {
+      assert.equal(mayHoldCpf(text), false, text);
+    }
+    for (const text of [`${"9".repeat(100_000)}`, "1 ".repeat(100_000), `PADARIA${" ".repeat(100_000)}03/10`, "a1".repeat(100_000)]) {
+      const started = performance.now();
+      mayHoldCpf(text);
+      assert.ok(performance.now() - started < 1_000, `${text.slice(0, 20)}: ${performance.now() - started} ms`);
+    }
   });
 
   it("drops each CPF from a fresh registry answer and from a cached one, and leaves text that holds none as it is", async () => {
