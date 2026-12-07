@@ -486,7 +486,13 @@ so they never get web search. The lookup is sealed instead:
   a number, a date or an amount included, goes too. A name that, without
   its marker, still holds two numbers apart by a slash (`PADARIA03/10 BR`,
   whose marker does not end it, `03 / 10`, a date such as `10/08/2026`) is
-  not searched, so an instalment number is never sent. Never a counterparty
+  not searched, read both before and after it is cut to 80 characters, so a
+  cut between the two numbers does not hide them. Nor is a purchase whose
+  description, the one sent or another, writes an instalment out: a word
+  starting with `parc` or `prest` (`PARCELA`, `PARC`, `PRESTACAO`), or
+  numbers apart by `de` or `of` (`03 DE 10`, `3 OF 10`). So an instalment
+  number is never sent; a merchant whose name starts that way is not
+  searched either. Never a counterparty
   name, an enrichment, the PIX message, or any of Saldo's own fields for the
   purchase: its amount, date, account or category.
 

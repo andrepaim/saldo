@@ -6,7 +6,8 @@
  * nothing else, and only for a card purchase (cardPurchase): the description the card statement gives, as the bank
  * stored it, without its instalment marker. A card network or merchant writes that text; Saldo does not verify it,
  * and it goes as written, with whatever number, date or amount it holds, unless it still holds two numbers apart by a
- * slash (a marker that does not end it, or a date), when nothing is sent. Never a counterparty, an enrichment, the PIX
+ * slash (a marker that does not end it, or a date), before or after it is cut, or a description writes an instalment
+ * out (PARCELA 03 DE 10), when nothing is sent. Never a counterparty, an enrichment, the PIX
  * message, nor the transaction's own amount, date, account or category fields, and never the text of a transfer, a
  * bill, a cash withdrawal, a fee, an investment or a refund, which whoever sends the money can write. A payment to a company's CNPJ is not searched
  * either: the name stored beside a CNPJ can be anything, so the result points the model at company_lookup. A payment
@@ -333,6 +334,12 @@ const notPurchase = (text: string) => {
     || [words.join(""), fold(text).replace(/ /g, "")].some((joined) => JOINED_PHRASES.test(joined));
 };
 
+/** Whether text writes an instalment out: a word that starts "parc" or "prest" (parcela, parc, prestacao), folded and read
+ * as its words of letters alone ("PARC03" counts), or digits followed by "de" or "of" and digits ("03 DE 10", "03DE10",
+ * "3 OF 10"). A merchant whose name starts so is not searched either, on purpose. */
+const writtenInstalment = (text: string) => letters(text).split(" ").some((word) => word.startsWith("parc") || word.startsWith("prest"))
+  || /\p{N}\s*(?:de|of)\s*\p{N}/u.test(fold(text));
+
 type LookupRow = {
   transaction_type: string | null; amount: number | null; payment_data_json: string | null; operation_type: string | null; account_type: string | null;
   description: string | null; description_raw: string | null; effective_description: string | null; classification: string | null; inferred_classification: string | null;
@@ -374,7 +381,9 @@ function cardPurchase(row: LookupRow): boolean {
  * whichever is sent), each as stored, as one line and with its instalment marker set apart (core's detachInstalment), nor
  * the descriptor as stored (one clean line, its instalment marker kept), nor the name without the marker, nor that cut
  * to the longest a lookup sends may be or hold a person's: a marker glued to a name or a CPF hides it, a removal can
- * hide a CPF's last digits, and a cut can end on a known name or turn a longer number into a CPF. */
+ * hide a CPF's last digits, and a cut can end on a known name or turn a longer number into a CPF. Then neither the line
+ * before it is cut nor the name may hold two numbers apart by a slash, and no description may write an instalment out
+ * (writtenInstalment): either is `unknown`. */
 export function searchedName(db: SqliteDatabase, transactionId: string): Searched | null {
   const row = db.prepare(`SELECT transaction_type, amount, payment_data_json, operation_type, account_type, description, description_raw, effective_description, classification, inferred_classification,
     category_name, effective_category, ${jsonCountSql("raw_json", "$.creditCardMetadata.installmentNumber")} AS instalment_number,
@@ -410,9 +419,12 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
   const stored = [row.description, row.description_raw, row.effective_description]
     .flatMap((text) => text?.trim() ? [text, lookupName(text)].flatMap((form) => [form, detachInstalment(form, instalment)]) : []);
   if ([...stored, original, line, name].some(personal)) return { kind: "individual" };
-  // A pair of numbers apart by a slash left in the name may be its instalment number ("PADARIA03/10 BR", whose marker
-  // does not end the text): not sent, whatever it is (a date too), full-width forms and a spaced slash included.
-  if (/\p{N}\s*[/\u2044\u2215]\s*\p{N}/u.test(name.normalize("NFKC"))) return { kind: "unknown" };
+  // A pair of numbers apart by a slash left in the line, before it is cut (a cut can end between the two), or in the
+  // name may be its instalment number ("PADARIA03/10 BR", whose marker does not end the text): not sent, whatever it is
+  // (a date too), full-width forms and a spaced slash included. Nor is anything when a description writes an instalment
+  // out ("PARCELA 03 DE 10", "PREST 3", "3 OF 10"), the one sent or not.
+  if ([line, name].some((text) => /\p{N}\s*[/\u2044\u2215]\s*\p{N}/u.test(text.normalize("NFKC")))) return { kind: "unknown" };
+  if ([row.description, row.description_raw, row.effective_description].some((text) => typeof text === "string" && writtenInstalment(text))) return { kind: "unknown" };
   return /\p{L}/u.test(name) ? { kind: "company", name } : { kind: "unknown" };
 }
 

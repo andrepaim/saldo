@@ -448,8 +448,10 @@ name can belong to more than one business.
   Saldo does not check it: it is sent as written, so a number, a date or an
   amount the merchant put in it goes too, but a name still holding two
   numbers apart by a slash after the marker is removed (such as
-  "PADARIA03/10 BR", or a date like "10/08/2026") is not searched, so an
-  instalment number never goes. Only a plain card purchase is
+  "PADARIA03/10 BR", or a date like "10/08/2026"), before or after it is cut
+  to length, is not searched, nor is a purchase whose description writes an
+  instalment out ("PARCELA 03 DE 10", "3 OF 10"), so an instalment number
+  never goes. Only a plain card purchase is
   searched: money going out on a credit card account, and not a transfer, a
   bill, a cash withdrawal, a fee, an investment or a refund by its category
   (the bank's own or the one you corrected it to), its payment data or its
@@ -1093,9 +1095,14 @@ again as the text's words of letters alone, so `ORVELLA03/10` reads as
 `orvella`; person names come from
 `isPersonDocument`, the rule `company_lookup` uses), or holding a known name
 of two words or more as whole words, is `individual`; a cut name with no
-letters, or one that still holds two numbers apart by a slash (NFKC-folded, any
+letters, or a line that still holds two numbers apart by a slash (NFKC-folded, any
 whitespace around the slash, a fraction or division slash too: a marker that
-does not end the text, as in `PADARIA03/10 BR`, or a date), is `unknown`.
+does not end the text, as in `PADARIA03/10 BR`, or a date), checked both
+before it is cut and once cut, so a cut between the two numbers does not hide
+them, is `unknown`; so is a row any of whose descriptions writes an instalment
+out (`writtenInstalment`: a word of letters starting `parc` or `prest`, or
+digits followed by `de` or `of` and digits, folded, as in `PARCELA 03 DE 10`,
+`03DE10` or `3 OF 10`), the one sent or not.
 The Spending page's grouping (`cleanMerchant`) is unchanged. Nothing else of the transaction is read. Every such
 result is marked declined: the turn reports the call as `declined`, which the
 page shows as "Did not search the web: Saldo only searches a card purchase's

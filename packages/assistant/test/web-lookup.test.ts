@@ -291,6 +291,15 @@ describe("company_web_lookup", () => {
       ["t-card-r10-income", "FIXED.INCOME", "EMISSOR CENTRAL"], ["t-card-r10-enc", "ENCFINANC", "EMISSOR CENTRAL"]] as const) card.run(id, text, raw, "DEBIT", null);
     for (const [id, text] of [["t-card-r10-renda-shop", "RENDA BOUTIQUE"], ["t-card-r10-caixa-shop", "CAIXA ALTA LANCHES"], ["t-card-r10-card-shop", "CARD SHOP"],
       ["t-card-r10-especiarias", "EMPORIO ESPECIARIAS"], ["t-card-r10-casa", "CASA ADVANCED"]] as const) card.run(id, text, null, "DEBIT", null);
+    // Round 10: an instalment number written out in any description, the one sent or not, with the metadata stating it or
+    // not; a marker that does not end a long descriptor, past where the name is cut; and merchants that only look alike.
+    for (const [id, text, raw] of [["t-card-r10-parcela", "PADARIA PARCELA 03 DE 10 BR", null], ["t-card-r10-of", "PADARIA 03 OF 10 BR", null],
+      ["t-card-r10-de-glued", "PADARIA 03DE10", null], ["t-card-r10-prest", "LOJA PRESTACAO 3", null], ["t-card-r10-parc-unsent", "PARC03 LOJA CENTRAL", "LOJA CENTRAL"],
+      ["t-card-r10-long", `PADARIA ${"X".repeat(69)} 03/10 BR`, null], ["t-card-r10-long-glued", `PADARIA ${"X".repeat(70)}03/10 BR`, null],
+      ["t-card-r10-presidente", "CAFE PRESIDENTE", null], ["t-card-r10-setembro", "LOJA 7 DE SETEMBRO", null], ["t-card-r10-parque", "PARQUE CAFE", null]] as const) {
+      card.run(id, text, raw, "DEBIT", null);
+    }
+    db.prepare("UPDATE transactions SET raw_json = ? WHERE id IN ('t-card-r10-parcela', 't-card-r10-long', 't-card-r10-long-glued')").run(JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }));
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -533,6 +542,17 @@ describe("company_web_lookup", () => {
     assert.deepEqual(names, [], "nothing was searched");
     for (const [id, name] of [["t-card-r10-renda-shop", "RENDA BOUTIQUE"], ["t-card-r10-caixa-shop", "CAIXA ALTA LANCHES"], ["t-card-r10-card-shop", "CARD SHOP"],
       ["t-card-r10-especiarias", "EMPORIO ESPECIARIAS"], ["t-card-r10-casa", "CASA ADVANCED"], ["t-card-r9-charger", "CHARGER STORE"]]) assert.equal((await run(id!)).searchedFor, name, id);
+  });
+
+  it("round 10: never searches a row with an instalment number written out in any description, nor one whose slash pair the cut would hide", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r10-parcela", "t-card-r10-of", "t-card-r10-de-glued", "t-card-r10-prest", "t-card-r10-parc-unsent", "t-card-r10-long", "t-card-r10-long-glued"]) {
+      assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
+    }
+    assert.deepEqual(names, [], "nothing was searched");
+    for (const [id, name] of [["t-card-r10-presidente", "CAFE PRESIDENTE"], ["t-card-r10-setembro", "LOJA 7 DE SETEMBRO"], ["t-card-r10-parque", "PARQUE CAFE"], ["t-card-r9-marker-cut", "PADARIA"]]) {
+      assert.equal((await run(id!)).searchedFor, name, id);
+    }
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {
