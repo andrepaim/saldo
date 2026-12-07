@@ -997,6 +997,43 @@ describe("company_web_lookup", () => {
         assert.deepEqual(sources, output.sources, "the person sees the list the model got");
         assert.ok(!JSON.stringify(output).includes(listed.slice(0, 9)) && !JSON.stringify(output).includes(encoded));
       }
+      // Person round 2: percent-escaped once or more, in the summary, a citation's title or its URL; a URL with a part
+      // labelled CPF, whatever its value; a CPF's nine first digits and its two check digits in two parts of a URL.
+      const twice = encoded.replace(/%/g, "%25"), thrice = twice.replace(/%/g, "%25");
+      const base = listed.slice(0, 9), check = listed.slice(9);
+      for (const summary of [`Listed at https://listing.example/p/${encoded}.`, `Listed as ${encoded}.`, `Listed as ${twice}.`, `Listed as ${thrice}.`,
+        `See https://listing.example/q?doc=${base}&dv=${check} for the listing.`, `See https://listing.example/q?cpf=x for the listing.`, `Bad escape %E0%A4%A then ${encoded}.`]) {
+        for (const [id, kind, searchedFor] of [["t-trader", "individual", "Thessaly Brumwick"], ["t-card", "company", "LOJA CANARIO"]] as const) {
+          const { output, sources, ok } = await reply(summary)(id);
+          assert.deepEqual(output, { transactionId: id, kind, searchedFor, error: "The web lookup's answer held a number that may be a person's CPF, so it was left out." }, summary);
+          assert.equal(sources, undefined);
+          assert.equal(ok, false);
+        }
+      }
+      const decoded = [
+        { title: `Ficha ${encoded}`, url: "https://listing.example/b" },
+        { title: `Ficha ${twice}`, url: "https://listing.example/c" },
+        { title: "Listing", url: `https://listing.example/s?doc=${twice}` },
+        { title: "Listing", url: `https://listing.example/t/${thrice}` },
+        { title: "Listing", url: `https://listing.example/u?cpf=${base}&dv=${check}` },
+        { title: "Listing", url: `https://listing.example/v?doc=${base}&dv=${check}` },
+        { title: "Listing", url: `https://listing.example/w/${dottedCpf(listed).slice(0, 11)}/${check}` },
+        { title: "Listing", url: "https://listing.example/x?CPF=hidden" },
+        { title: "Listing", url: "https://listing.example/y?c.p.f=hidden" },
+        { title: "Listing", url: "https://listing.example/z?nr_cpf=hidden" },
+        { title: "Listing", url: "https://listing.example/cpf/hidden" },
+        { title: "Listing", url: "https://listing.example/C%2EP%2EF/hidden" },
+        { title: "Listing", url: "https://listing.example/aa#cpf=hidden" },
+        { title: "Bicycle repairs", url: "https://bikes.example/tb" },
+      ];
+      for (const id of ["t-trader", "t-card"]) {
+        const { output, sources } = await reply("A sole trader who repairs bicycles, fairly sure.", decoded)(id);
+        assert.deepEqual(output.sources, [{ title: "Bicycle repairs", url: "https://bikes.example/tb" }], id);
+        assert.deepEqual(sources, output.sources);
+      }
+      for (const { url, title } of decoded.slice(0, -1)) assert.equal(webSource(url, title), null, url);
+      // A date and a short number in a URL, with no CPF's nine digits, stay.
+      assert.deepEqual(webSource("https://news.example/2026/08/10/padaria", "News"), { title: "News", url: "https://news.example/2026/08/10/padaria" });
       // The same rule holds for a list checked on its own, as the search on the stream checks it.
       assert.equal(webSource(`https://listing.example/r?doc=${encoded}`, null), null);
       assert.equal(webSource("https://listing.example/a", `CPF ${formatted}`), null);

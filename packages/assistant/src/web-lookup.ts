@@ -187,24 +187,56 @@ export type WebSearch = (name: string, signal?: AbortSignal, subject?: LookupSub
 /** Whether text may hold a CPF, read both ways core reads one (containsCpf on its compatibility forms folded, NFKC, and
  * mayHoldCpf), for what the web lookup returns: a sole trader's listing can print the owner's or anyone's CPF. */
 const mayBeCpf = (text: string) => containsCpf(text.normalize("NFKC")) || mayHoldCpf(text);
-/** A URL with its percent escapes decoded: as UTF-8 when it decodes so, and byte by byte otherwise, so an escaped digit
- * or separator reads as itself. */
-const percentDecoded = (url: string) => {
-  try { return decodeURIComponent(url); } catch { return url.replace(/%([0-9a-f]{2})/gi, (_escape, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))); }
+/** Text with its percent escapes decoded once: as UTF-8 when it decodes so, and byte by byte otherwise, so an escaped
+ * digit or separator reads as itself. It never throws. */
+const percentDecoded = (text: string) => {
+  try { return decodeURIComponent(text); } catch { return text.replace(/%([0-9a-f]{2})/gi, (_escape, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))); }
 };
+/** Rounds of percent-decoding read: a CPF escaped three times over still reads as one. */
+const MAX_DECODINGS = 3;
+/** Text as given and percent-decoded again and again (percentDecoded), at most MAX_DECODINGS times, stopping once a
+ * round changes nothing; and each of those with "+" read as a space, as a query writes one. */
+function decodings(text: string): string[] {
+  const forms = [text];
+  for (let round = 0; round < MAX_DECODINGS; round++) {
+    const next = percentDecoded(forms.at(-1)!);
+    if (next === forms.at(-1)) break;
+    forms.push(next);
+  }
+  return [...forms, ...forms.filter((form) => form.includes("+")).map((form) => form.replace(/\+/g, " "))];
+}
+/** A CPF's first nine digits as a part of a URL on their own, bare or grouped 3-3-3; and two digits on their own, as its
+ * check digits ("dv") are given apart. */
+const CPF_BASE = /^\d{3}[.\s-]?\d{3}[.\s-]?\d{3}$/, CHECK_DIGITS = /^\d{2}$/;
+/** Whether a URL, as given or decoded (decodings), may hold a CPF: mayBeCpf reads one in it; or, past its scheme and
+ * host, a path segment, a parameter's name or value or a part of its fragment is labelled CPF (its letters and digits
+ * alone, lower case, hold "cpf": "cpf", "CPF", "c.p.f", "nr_cpf"), whatever its value; or one part is a CPF's nine first
+ * digits (CPF_BASE) and another two digits alone (CHECK_DIGITS), as a CPF given in two parameters ("doc" and "dv"). */
+function urlMayHoldCpf(url: string): boolean {
+  return decodings(url).some((form) => {
+    if (mayBeCpf(form)) return true;
+    const parts = withAsciiDigits(form).replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split(/[/?&#;=]+/).map((part) => part.trim()).filter(Boolean);
+    return parts.some((part) => part.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase().includes("cpf"))
+      || (parts.some((part) => CPF_BASE.test(part)) && parts.some((part) => CHECK_DIGITS.test(part)));
+  });
+}
+/** Whether text the lookup returns may hold a CPF: any of its decodings (a CPF escaped once or more, "%2E" for its
+ * dots) that mayBeCpf flags, or a URL written in any of them that urlMayHoldCpf flags. */
+const textMayHoldCpf = (text: string) => decodings(text).some((form) => mayBeCpf(form) || (form.match(/https?:\/\/[^\s<>"'()\[\]]+/gi) ?? []).some(urlMayHoldCpf));
 export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
 
 /** A source that may be shown and opened: https, no credentials, its URL as serialized (the one opened) at most MAX_URL
  * characters, its title cleaned or else its host, at most MAX_TITLE characters, never cut inside a character. Applied
  * to its own result it changes nothing, so a second check keeps the same list. Nothing in it is text the tool bridge's
  * path masking would change, so the model reads the very list the person is shown: a URL that looks like it holds a
- * file path is dropped, and such a title gives way to the host. A source whose title or URL, as given, serialized or
- * percent-decoded, may hold a CPF (mayBeCpf) is dropped too: a CPF never reaches the model or the person. */
+ * file path is dropped, and such a title gives way to the host. A source whose title (textMayHoldCpf) or URL, as given
+ * or serialized (urlMayHoldCpf: percent-decoded up to three times, a part labelled CPF, a CPF given in two parts), may
+ * hold a CPF is dropped too: a CPF never reaches the model or the person. */
 export function webSource(url: string, title: string | null): WebSource | null {
   if (url.length > MAX_URL) return null;
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
-  if ([url, parsed.href].some((text) => mayBeCpf(text) || mayBeCpf(percentDecoded(text))) || (title !== null && mayBeCpf(title))) return null;
+  if ([url, parsed.href].some(urlMayHoldCpf) || (title !== null && textMayHoldCpf(title))) return null;
   const unmasked = (text: string) => sanitizeToolValue(text) === text;
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname || parsed.href.length > MAX_URL || !unmasked(parsed.href)) return null;
   const bound = (text: string) => { let cut = text.slice(0, MAX_TITLE); if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); return cut.trim(); };
@@ -633,8 +665,9 @@ export async function lookupCompanyOnWeb(db: SqliteDatabase, args: z.infer<typeo
   // A lookup error is the call's result for the model, and a failed lookup for the person.
   const failed = (error: string) => ({ value: { transactionId, kind, searchedFor: searched.name, error }, sources: [], failed: true, ...marked });
   if (!outcome.ok) return failed(outcome.error);
-  // An answer that may hold a CPF is not used: the model and the person both get only this result.
-  if (typeof outcome.summary !== "string" || mayBeCpf(outcome.summary)) return failed(MAY_HOLD_CPF);
+  // An answer that may hold a CPF, as given or percent-decoded, or a URL in it that may, is not used: the model and the
+  // person both get only this result.
+  if (typeof outcome.summary !== "string" || textMayHoldCpf(outcome.summary)) return failed(MAY_HOLD_CPF);
   // Checked here whatever the search returned, so the model and the person get the same list, none of it holding a CPF.
   const sources = checkedSources(Array.isArray(outcome.sources) ? outcome.sources : []);
   return { value: { transactionId, kind, searchedFor: searched.name, summary: outcome.summary, sources, note: person ? PERSON_NOTE : NOTE }, sources, ...marked };

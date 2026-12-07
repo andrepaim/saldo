@@ -1215,9 +1215,18 @@ status, still counts toward `MAX_SEARCHES`. `lookupCompanyOnWeb` then calls the
 search with subject `"person"` and returns `{ kind: "individual",
 searchedFor, summary, sources, note: PERSON_NOTE }` (many people share a name;
 ask the owner before categorizing on it), or the lookup's error. For a person
-and a card purchase alike, a summary that `containsCpf` (NFKC) or `mayHoldCpf`
-flags is the error `MAY_HOLD_CPF`, and `webSource` drops a citation whose
-title or URL, as given, serialized or percent-decoded, either flags; the bridge
+and a card purchase alike, a summary is the error `MAY_HOLD_CPF` when
+`textMayHoldCpf` flags it: any of its `decodings` (as given and
+percent-decoded up to three times, stopping once stable and never throwing,
+each also with `+` read as a space) that `containsCpf` (NFKC) or `mayHoldCpf`
+flags, or a URL written in one that `urlMayHoldCpf` flags. `webSource` drops a
+citation whose title `textMayHoldCpf` flags or whose URL, as given or
+serialized, `urlMayHoldCpf` flags: any of its decodings that those two flag;
+past the scheme and host, a path segment, parameter name or value or fragment
+part whose letters and digits alone hold `cpf` (`cpf`, `CPF`, `c.p.f`,
+`nr_cpf`), whatever its value; or one part that is nine digits, bare or
+grouped 3-3-3 (`CPF_BASE`), and another of two digits alone
+(`CHECK_DIGITS`), as a CPF given in `doc` and `dv`; the bridge
 marks the result `person` and the turn's `tool` event carries `about:
 "person"`, which the page shows as "Searched the web for the name of the
 person you paid" (or "Could not search the web for the name of the person you
