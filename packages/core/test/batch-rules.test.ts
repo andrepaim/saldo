@@ -390,6 +390,38 @@ describe("rules in a change batch", () => {
     assert.equal(integrity(), "pass");
   });
 
+  it("refuses to undo a batch while a later change to one of its transactions is still applied, even one back to the same value", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    // The reviewer's sequence: a proposal sets the taxi to Desk; the dashboard sets Food, then Desk again.
+    const first = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [{ transactionId: "taxi", category: "Invented Desk" }] });
+    const applied = applyChangeBatch(db, first.id);
+    const food = applySingleChange(db, "taxi", { category: "Food" }, "dashboard");
+    const desk = applySingleChange(db, "taxi", { category: "Invented Desk" }, "dashboard");
+    // Apply times say the order, even within one millisecond.
+    assert.ok(applied.appliedAt! < food.appliedAt! && food.appliedAt! < desk.appliedAt!);
+    const later = (batch: { id: string }) => (error: unknown) => conflict(/^A later change to this transaction is still applied: “Edit transaction taxi” \(batch [0-9a-f-]+\)\. Undo that one first\. Nothing was changed\.$/)(error)
+      && (error as SaldoError).details !== undefined && (error as { details: { batchId: string } }).details.batchId === batch.id;
+    assert.throws(() => undoChangeBatch(db, first.id), later(desk));
+    assert.deepEqual([getChangeBatch(db, first.id)!.status, shown(db, "taxi").category, findCategory(db, "Invented Desk")?.name], ["applied", "Invented Desk", "Invented Desk"]);
+    assert.throws(() => undoChangeBatch(db, food.id), later(desk));
+    assert.equal(integrity(), "pass");
+    // Undone latest first, each one goes.
+    undoChangeBatch(db, desk.id);
+    assert.equal(shown(db, "taxi").category, "Food");
+    undoChangeBatch(db, food.id);
+    undoChangeBatch(db, first.id);
+    assert.deepEqual([shown(db, "taxi").category, findCategory(db, "Invented Desk")], ["Transport", undefined]);
+    assert.equal(integrity(), "pass");
+  });
+
+  it("lets a later change that was itself undone no longer block undo", () => {
+    const first = applySingleChange(db, "taxi", { category: "Health" }, "dashboard");
+    const food = applySingleChange(db, "taxi", { category: "Food" }, "dashboard");
+    undoChangeBatch(db, food.id);
+    assert.equal(undoChangeBatch(db, first.id).status, "undone");
+    assert.equal(shown(db, "taxi").category, "Transport");
+  });
+
   it("creates, when re-attaching a re-issued transaction's own category, the category undo deleted meanwhile, and undo removes it again", () => {
     const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
     const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });

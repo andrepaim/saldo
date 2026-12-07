@@ -378,7 +378,9 @@ field by field: its category, its type, and whether it counts as spending.
   is not needed. For a proposal applied with an older version, Saldo cannot
   tell its category from one created again under the same name since, so the
   card only says it left the category of that name in place. If one of the
-  transactions was changed again since, Saldo refuses and says which. A rule
+  transactions was changed again since by a change that is still applied, even
+  one that set it back to what the proposal set, Saldo refuses and names that
+  change: undo it first. A rule
   that was changed since (from the command line) is left as it is, and the
   card says so.
 

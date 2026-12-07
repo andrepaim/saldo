@@ -664,6 +664,14 @@ function verifyPreviewFingerprint(db: SqliteDatabase, batchId: string, item: Cha
   if (ledgerFingerprint(db, item.transactionId) !== expected) throw new SaldoError("CONFLICT", `Transaction evidence changed after preview: ${item.transactionId}`);
 }
 
+/** Now, or just after the latest time a batch was applied if that is not earlier (several applied within one
+ * millisecond, or the clock set back): so the order batches were applied in is the order of their apply times, which
+ * undo relies on to find a later change to the same transaction. */
+function applyTime(db: SqliteDatabase) {
+  const now = Date.now(), last = Date.parse(String(db.prepare("SELECT MAX(applied_at) FROM change_batches").pluck().get()));
+  return new Date(Number.isFinite(last) && last >= now ? last + 1 : now).toISOString();
+}
+
 export type ApplyChangeBatchOptions = {
   /** The `revision` of the draft as it was checked. A draft with rules is applied only with it, and only while its
    * rules' preview is still that one. */
@@ -701,7 +709,7 @@ export function applyChangeBatch(db: SqliteDatabase, id: string, options: ApplyC
         throw new SaldoError("CONFLICT", `The category ${category} no longer exists, and this draft does not create it. Nothing was changed. Discard this draft and make it again.`, 4, 409, { batchId: id, category });
       }
     }
-    const appliedAt = new Date().toISOString();
+    const appliedAt = applyTime(db);
     for (const item of batch.items) {
       const reattach = reattachmentOf(item.preview);
       if (!reattach) { writeSnapshot(db, item.transactionId, item.after); continue; }
@@ -765,6 +773,19 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
     const blocking = listChangeBatchGuards(db, id).find((guard) => guard.owner !== options.owner);
     if (blocking) throw new SaldoError("CONFLICT", blocking.message);
     if (options.owner !== undefined) removeChangeBatchGuard(db, id, options.owner);
+    // A batch applied after this one that is still applied and changed one of its transactions: restoring this one's
+    // snapshot would erase that change, even one that set the value this batch set. One undone since does not count.
+    // Apply times are strictly increasing (see `applyTime`); a batch applied in the same millisecond by an older version
+    // is not told apart, and the snapshot check below still holds for it.
+    const later = db.prepare(`SELECT b.id, b.title FROM change_batch_items i JOIN change_batches b ON b.id = i.batch_id
+      WHERE i.transaction_id = ? AND b.status = 'applied' AND b.id <> ? AND b.applied_at > ? ORDER BY b.applied_at DESC LIMIT 1`);
+    for (const item of batch.items) {
+      const newer = later.get(item.transactionId, id, batch.appliedAt) as { id: string; title: string } | undefined;
+      if (newer) {
+        throw new SaldoError("CONFLICT", `A later change to this transaction is still applied: “${newer.title}” (batch ${newer.id}). Undo that one first. Nothing was changed.`,
+          4, 409, { transactionId: item.transactionId, batchId: newer.id });
+      }
+    }
     for (const item of batch.items) {
       if (!snapshotEqual(currentSnapshot(db, item.transactionId), item.after)) throw new SaldoError("CONFLICT", `Transaction changed after this batch was applied: ${item.transactionId}`, 4, 409, { transactionId: item.transactionId });
     }
