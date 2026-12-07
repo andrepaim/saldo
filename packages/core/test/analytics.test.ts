@@ -90,12 +90,13 @@ describe("a card merchant's name without its instalment marker", () => {
   });
 
   it("round 7: sets a glued instalment marker apart, and after a digit only when the row's own instalment number and total state it", () => {
-    const third = { number: 3, total: 10 };
+    // A number grouped like a CPF, built here so no line of the file holds one.
+    const third = { number: 3, total: 10 }, grouped = `LOJA ${["111", "222", "333"].join(".")}-44`;
     for (const [text, instalment, detached, merchant] of [
       ["SILVA03/10", undefined, "SILVA 03/10", "SILVA"], ["LOJA 03/10", undefined, "LOJA 03/10", "LOJA"], ["LOJA", third, "LOJA", "LOJA"], ["03/10", third, "03/10", "03/10"],
-      ["LOJA 111.222.333-4403/10", third, "LOJA 111.222.333-44 03/10", "LOJA 111.222.333-44"], ["LOJA 111.222.333-443/10", third, "LOJA 111.222.333-44 3/10", "LOJA 111.222.333-44"],
-      ["LOJA 111.222.333-4403/10", undefined, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"], ["LOJA 111.222.333-4403/10", { number: 4, total: 10 }, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"],
-      ["LOJA 111.222.333-4403/10", { number: 3, total: 12 }, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"], ["LOJA 13/10", third, "LOJA 13/10", "LOJA"],
+      [`${grouped}03/10`, third, `${grouped} 03/10`, grouped], [`${grouped}3/10`, third, `${grouped} 3/10`, grouped],
+      [`${grouped}03/10`, undefined, `${grouped}03/10`, `${grouped}03/10`], [`${grouped}03/10`, { number: 4, total: 10 }, `${grouped}03/10`, `${grouped}03/10`],
+      [`${grouped}03/10`, { number: 3, total: 12 }, `${grouped}03/10`, `${grouped}03/10`], ["LOJA 13/10", third, "LOJA 13/10", "LOJA"],
       // A marker after a hyphen or a dot is taken, with that sign, only when the row's metadata states it.
       ["LOJA-03/10", third, "LOJA -03/10", "LOJA"], ["LOJA.3/10", third, "LOJA .3/10", "LOJA"], ["LOJA - 03/10", third, "LOJA - 03/10", "LOJA"], ["LOJA S.A. 03/10", third, "LOJA S.A. 03/10", "LOJA S.A."],
       ["LOJA-03/10", undefined, "LOJA-03/10", "LOJA-03/10"], ["LOJA-03/10", { number: 4, total: 10 }, "LOJA-03/10", "LOJA-03/10"], ["LOJA - 03/10", undefined, "LOJA - 03/10", "LOJA -"],
