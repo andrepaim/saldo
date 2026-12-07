@@ -389,7 +389,9 @@ export function createCoreProgram(): SaldoCli {
       print(result, json(command));
       const kept = result.keptCategories;
       if (kept.length && !json(command)) {
-        printLine(`Kept the categor${kept.length === 1 ? "y" : "ies"} ${kept.join(", ")}, which this batch created. ${kept.length === 1 ? "It" : "Each"} can be deleted with saldo category delete if not needed.`);
+        // A batch applied before categories had a uid finds them by name, so it cannot say it created them.
+        const named = `categor${kept.length === 1 ? "y" : "ies"} ${result.keptByName ? "named " : ""}${kept.join(", ")}`;
+        printLine(`${result.keptByName ? `Left the ${named} in place.` : `Kept the ${named}, which this batch created.`} ${kept.length === 1 ? "It" : "Each"} can be deleted with saldo category delete if not needed.`);
       }
     });
   }

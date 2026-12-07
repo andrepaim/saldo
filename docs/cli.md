@@ -297,15 +297,20 @@ when created, so never one deleted and created again under the same name. A
 batch applied before categories had one keeps every category it created, since
 nothing tells them from ones created again since. The undone batch lists the
 categories undo left in `keptCategories`, and `batch undo` says so; each can
-be deleted with `category delete` if not needed. When undo gives a transaction
+be deleted with `category delete` if not needed. For a batch applied before
+categories had a `uid`, `keptByName` is true: those were found by name alone,
+so `batch undo` only says it left the category of that name in place. When undo gives a transaction
 back a category of its own that no longer exists (another batch's undo
 deleted it since), it creates that category again, as sync would.
 
 Categories: `category create <name>` adds one; `category delete <name> --yes`
 refuses imported categories and categories still in use: by a transaction's
 own category, the bank's, a rule, or, in the full `saldo` with the engine, a
-plan line or recurring item naming it as its budget or in a match rule. It
-checks and deletes in one write transaction, and `rule add` finds its category
+plan line or recurring item naming it as its budget or in a match rule,
+compared as the plan matches categories (so a budget for `água` keeps
+`Água`). The core-only program cannot check the plan, so on a ledger the
+engine has migrated it refuses to delete any category and points to the full
+`saldo`. It checks and deletes in one write transaction, and `rule add` finds its category
 in the write transaction that adds the rule, so neither can slip in between the
 other's check and write. Undo keeps a category the plan names in the same way;
 `saldo batch undo` from the core-only program, and MCP's `batch_undo`, cannot

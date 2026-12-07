@@ -185,12 +185,38 @@ describe("core migrations", () => {
       createCategory(migrated, "Groceries");
       const replacement = migrated.prepare("SELECT uid FROM categories WHERE name = 'Groceries'").pluck().get();
       applySingleChange(migrated, "one", { category: "Groceries" }, "cli");
-      const undone = undoChangeBatch(migrated, draft.id);
-      assert.equal(migrated.prepare("SELECT uid FROM categories WHERE name = 'Groceries'").pluck().get(), replacement);
-      assert.deepEqual([undone.status, undone.keptCategories], ["undone", ["Groceries"]]);
-      assert.equal((migrated.prepare("SELECT effective_category AS category FROM classified_transactions WHERE id='one'").get() as { category: string }).category, "Food");
-      assert.deepEqual(migrateDatabase(migrated), { applied: [], views: "unchanged" });
-    } finally { migrated.close(); }
+      migrated.close();
+      // The command line names it neutrally: it cannot tell whether the batch created it.
+      const undo = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, "batch", "undo", draft.id, "--yes"], { cwd: path.resolve("."), encoding: "utf8" });
+      assert.equal(undo.status, 0, undo.stderr);
+      assert.match(undo.stdout, /Left the category named Groceries in place\. It can be deleted with saldo category delete if not needed\./);
+      assert.doesNotMatch(undo.stdout, /which this batch created/);
+      const reopened = openDatabase(databasePath);
+      try {
+        const undone = getChangeBatch(reopened, draft.id)!;
+        assert.equal(reopened.prepare("SELECT uid FROM categories WHERE name = 'Groceries'").pluck().get(), replacement);
+        assert.deepEqual([undone.status, undone.keptCategories, undone.keptByName], ["undone", ["Groceries"], true]);
+        assert.equal((reopened.prepare("SELECT effective_category AS category FROM classified_transactions WHERE id='one'").get() as { category: string }).category, "Food");
+        assert.deepEqual(migrateDatabase(reopened), { applied: [], views: "unchanged" });
+      } finally { reopened.close(); }
+    } finally { if (migrated.open) migrated.close(); }
+  });
+
+  it("says on the command line that undo kept a category the batch created, by its identity, while something uses it", () => {
+    const databasePath = path.join(scratch(), "finance.db");
+    const db = openDatabase(databasePath);
+    let id = "";
+    try {
+      seed(db);
+      id = createChangeBatch(db, { title: "With identities", source: "cli", createCategories: ["Groceries"], changes: [{ transactionId: "one", category: "Groceries" }] }).id;
+      applyChangeBatch(db, id);
+      applySingleChange(db, "two", { category: "Groceries" }, "cli");
+    } finally { db.close(); }
+    const undo = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, "batch", "undo", id, "--yes"], { cwd: path.resolve("."), encoding: "utf8" });
+    assert.equal(undo.status, 0, undo.stderr);
+    assert.match(undo.stdout, /Kept the category Groceries, which this batch created\. It can be deleted with saldo category delete if not needed\./);
+    const reopened = openDatabase(databasePath);
+    try { assert.equal(getChangeBatch(reopened, id)!.keptByName, false); } finally { reopened.close(); }
   });
 
   it("creates, applies and undoes a change batch on a core-only database with foreign keys on", () => {

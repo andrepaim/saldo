@@ -32,8 +32,9 @@ type Rule = {
 // `pendingCategories`: the categories applying this draft would create now, as the server finds them with the lookup
 // Apply itself uses. `createdCategories`: once applied, the ones it created. `revision`: for a draft with rules, which
 // preview of them this is; Apply sends it back, and the server refuses it if what the rules do changed since.
-// `keptCategories`: once undone, the categories it created that undo left in place (see core's ChangeBatch).
-type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; pendingCategories: string[]; keptCategories?: string[]; items: Item[]; rules?: Rule[]; revision?: string | null };
+// `keptCategories`: once undone, the categories it created that undo left in place (see core's ChangeBatch);
+// `keptByName`, when they were found by name alone, so the card names them without saying the proposal created them.
+type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; pendingCategories: string[]; keptCategories?: string[]; keptByName?: boolean; items: Item[]; rules?: Rule[]; revision?: string | null };
 type Action = "apply" | "undo" | "discard";
 
 // More rows than this fold away behind "Show all"; the list scrolls inside the card either way.
@@ -231,11 +232,15 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
       {batch.status === "draft" ? "New categories, created only if you apply: " : "Created the categories "}
       {created.map((name, index) => <span key={name}>{index > 0 && ", "}<strong>{name}</strong></span>)}
     </p>}
-    {kept.length > 0 && <p className="chat-proposal-new">
+    {kept.length > 0 && (batch.keptByName ? <p className="chat-proposal-new">
+      {kept.length === 1 ? "Left the category named " : "Left the categories named "}
+      {kept.map((name, index) => <span key={name}>{index > 0 && ", "}<strong>{name}</strong></span>)}
+      {kept.length === 1 ? " in place. It can be deleted if it is not needed." : " in place. They can be deleted if they are not needed."}
+    </p> : <p className="chat-proposal-new">
       {kept.length === 1 ? "Kept the category " : "Kept the categories "}
       {kept.map((name, index) => <span key={name}>{index > 0 && ", "}<strong>{name}</strong></span>)}
       {kept.length === 1 ? ", which this proposal created. It can be deleted if it is not needed." : ", which this proposal created. They can be deleted if they are not needed."}
-    </p>}
+    </p>)}
     {count > 0 && <div className="chat-proposal-items">
       <table>
         <thead><tr><th scope="col">Date</th><th scope="col">Transaction</th><th scope="col" className="amount">Amount</th><th scope="col">Change</th></tr></thead>

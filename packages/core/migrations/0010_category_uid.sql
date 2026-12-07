@@ -5,7 +5,8 @@
 -- category it created (a JSON object from name to uid), and undo deletes a
 -- category only while it still has that uid (see src/changes.ts). Categories
 -- stored before this migration get one now; batches applied before it have no
--- record, and undo deletes their categories by name as before. The guards keep
+-- record, and undo keeps every category they created, since nothing tells one
+-- from a category created again under the same name since. The guards keep
 -- the migration safe to re-run, like 0007.
 -- migrate:if-column-missing categories uid
 ALTER TABLE categories ADD COLUMN uid TEXT;
