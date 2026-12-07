@@ -504,7 +504,9 @@ so they never get web search. The lookup is sealed instead:
   a lookup. A source whose address looks like it holds a file path is
   dropped, and such a title is replaced by the site's name, so the masking of
   file paths in tool results never changes it: the model and the person get
-  the same list, and one opens in the
+  the same list. Near the end of a question's limit on tool results, a lookup
+  result that does not fit loses sources until it does, and the person is
+  shown only those the model was given. A source opens in the
   system browser, never in the app window. The chat still renders no link or
   image the model writes. At most five lookups a question.
 - **When the plan refuses web search**, the lookup says so once and the app

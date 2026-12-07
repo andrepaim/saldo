@@ -7,8 +7,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { z } from "zod";
 import { cnpjCheckDigits } from "@saldo/core/company-registry";
-import { type CapabilityContext, coreCapabilities } from "@saldo/core/mcp/registry";
+import { type CapabilityContext, coreCapabilities, defineCapability } from "@saldo/core/mcp/registry";
 import { openForReadTool } from "@saldo/core/mcp/server";
 import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { engineCapabilities } from "@saldo/engine/mcp";
@@ -23,6 +24,7 @@ import {
 import { AssistantError } from "../src/errors.js";
 import { buildInstructions } from "../src/instructions.js";
 import { createToolBridge } from "../src/tools.js";
+import { MAX_TURN_TOOL_CHARS, runTurn } from "../src/turn.js";
 import {
   COMPANY_WEB_LOOKUP_TOOL, createWebSearch, MAX_ITEMS, MAX_RESPONSE_BYTES, MAX_SEARCHES, MAX_SOURCES, MAX_SUMMARY_CHARS, MAX_WEB_LOOKUPS_PER_TURN, NOT_AVAILABLE, USE_COMPANY_LOOKUP,
   type WebLookupReport, type WebSearch,
@@ -656,6 +658,35 @@ describe("company_web_lookup", () => {
     assert.deepEqual(JSON.parse(result.output).sources, result.sources);
     assert.ok(!JSON.stringify(result.sources).includes("[PATH]") && !JSON.stringify(result.sources).includes("/home/"), JSON.stringify(result.sources));
     assert.ok(result.sources?.some((source) => source.url === "https://ok.example/page"));
+  });
+
+  it("shows the person exactly the sources the model's copy holds when a lookup comes near the end of the question's tool budget", async () => {
+    const SOURCES = [{ title: "Canario pets", url: "https://pets.example/canario" }, { title: "Second page", url: "https://second.example/page" }];
+    const search: WebSearch = async () => ({ ok: true, summary: `LOJA CANARIO is a pet shop. ${"It sells pet food. ".repeat(70)}`.trim(), sources: SOURCES });
+    // Large reads, sized by their arguments, that leave `room` of the budget for the lookup.
+    const sized = defineCapability({ name: "sized", title: "Sized", description: "Sized.", access: "read", input: z.object({ size: z.number().int() }), handler: ({ size }) => ({ text: "x".repeat(size) }) });
+    const tools = () => createToolBridge([sized, ...capabilities], read, { webLookup: search });
+    const full = JSON.parse((await tools().run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-card" }) })).output) as Record<string, unknown>;
+    const length = (kept: number) => JSON.stringify({ ...full, sources: SOURCES.slice(0, kept) }).length;
+    assert.ok(length(0) > 1_100, "the answer alone is larger than the least room a call is run with");
+    for (const [room, shown] of [[length(2) - 1, 1], [length(1) - 1, 0], [length(0) + 3, 0], [length(0) - 60, 0], [length(2), 2]] as const) {
+      const total = MAX_TURN_TOOL_CHARS - room, each = Math.floor(total / 4), sizes = [each, each, each, total - 3 * each].map((size) => size - '{"text":""}'.length);
+      const scripted = [toolRequest(...sizes.map((size, index) => callItem("sized", { size }, `call_read_${index}`))), toolRequest(lookup("t-card", "call_web")), answer("Done.")];
+      const bodies: Array<{ input: Array<{ type?: string; call_id?: string; output?: string }> }> = [];
+      let index = 0;
+      const provider = { stream: (body: unknown, _signal: AbortSignal) => { bodies.push(body as never); return readResponseStream(chunked(frames(scripted[index++]!))); } };
+      const events = await collect(runTurn({ provider, tools: tools(), model: "m", instructions: "i", history: [], question: "What is LOJA CANARIO?", signal: new AbortController().signal }));
+      assert.deepEqual(events.at(-1), { type: "done" }, String(room));
+      const reads = bodies[1]!.input.filter((item) => item.type === "function_call_output").map((item) => item.output!);
+      assert.equal(reads.join("").length, MAX_TURN_TOOL_CHARS - room, "the reads leave exactly that room");
+      const model = bodies[2]!.input.find((item) => item.type === "function_call_output" && item.call_id === "call_web")!.output!;
+      assert.ok(model.length <= room, `${room}: ${model.length}`);
+      // The pages the person is shown are exactly the ones whose links the model was given.
+      const page = events.flatMap((event) => event.type === "sources" ? event.sources : []);
+      assert.deepEqual(page, SOURCES.slice(0, shown), String(room));
+      assert.deepEqual(SOURCES.filter((source) => model.includes(source.url)), page, String(room));
+      if (shown) assert.deepEqual(JSON.parse(model).sources, page);
+    }
   });
 
   it("is a WebSearch the bridge can be given directly", async () => {

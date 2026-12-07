@@ -1050,7 +1050,11 @@ unchanged, and gives that one list to the model and the bridge. The result is `{
 and turn budget like any other; a call that ends in an error is reported to
 the page as `failed`, its error still the model's result. A bridge runs at most five
 (`MAX_WEB_LOOKUPS_PER_TURN`, then `TOO_MANY_WEB_LOOKUPS`). The bridge checks the
-sources again and the turn emits `{ type: "sources", sources }` with them; the
+sources again. The turn fits the result to what is left of the question's
+budget before it gives either copy (`fitResult` in `turn.ts`): a result that
+does not fit loses its sources from the last until it does, and is cut with
+none when even that does not fit; it then emits `{ type: "sources", sources }`
+with exactly the sources the model's copy lists, and nothing when it lists none. The
 page checks them a third time, lists at most 25 an answer and opens one as a
 `target="_blank"` link, which the window's `setWindowOpenHandler` answers with
 `openOutside` (`guards.ts`): it hands the URL to `shell.openExternal` when it is

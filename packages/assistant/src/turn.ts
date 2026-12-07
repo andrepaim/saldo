@@ -12,8 +12,9 @@ import {
   type OutputItem, REPLAY_MODE, type ReplayMode, replayItems, responsesRequest, type ToolPlacement, userMessage,
 } from "./chatgpt/protocol.js";
 import { AssistantError, type ErrorDetail, errorEvent } from "./errors.js";
-import { type ToolBridge, truncate } from "./tools.js";
+import { type ToolBridge, type ToolResult, truncate } from "./tools.js";
 import type { ChatMessage, TurnEvent } from "./types.js";
+import type { WebSource } from "./web-lookup.js";
 
 export const MAX_TOOL_ROUNDS = 8;
 /** Calls beyond this in one response get an error result instead of running. */
@@ -84,6 +85,27 @@ export function capHistory(history: ChatMessage[]): InputItem[] {
 
 const cancelled = () => new AssistantError("cancelled");
 
+/** A result fitted to the `room` left in the question's budget, and the pages the person may be shown with it: exactly
+ * those the model's copy lists. A result that fits is kept whole. A web lookup's that does not loses its sources from
+ * the last until it fits, and if even none fits it is cut, as any other result is, with none. */
+function fitResult(result: ToolResult, room: number): { output: string; sources: WebSource[] } {
+  const sources = result.sources ?? [];
+  let value: object | null = null;
+  // A copy that does not read as an object (one the bridge cut, say) lists no source.
+  try { const parsed: unknown = sources.length ? JSON.parse(result.output) : null; if (parsed && typeof parsed === "object") value = parsed; } catch { value = null; }
+  const listed: unknown[] = value && Array.isArray((value as { sources?: unknown }).sources) ? (value as { sources: unknown[] }).sources : [];
+  const shown = (kept: number) => sources.filter((source) => listed.slice(0, kept).some((item) => {
+    const given = item as { title?: unknown; url?: unknown } | null;
+    return given?.title === source.title && given?.url === source.url;
+  }));
+  if (result.output.length <= room) return { output: result.output, sources: shown(listed.length) };
+  for (let kept = listed.length - 1; kept >= 0; kept--) {
+    const output = JSON.stringify({ ...value, sources: listed.slice(0, kept) });
+    if (output.length <= room) return { output, sources: shown(kept) };
+  }
+  return { output: truncate(listed.length ? JSON.stringify({ ...value, sources: [] }) : result.output, room, OUTPUT_LIMIT), sources: [] };
+}
+
 export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> {
   // Never more rounds than MAX_REQUEST_TOOL_CHARS allows for.
   const { signal, provider, tools } = options, replay = options.replay ?? REPLAY_MODE, maxRounds = Math.min(options.maxToolRounds ?? MAX_TOOL_ROUNDS, MAX_TOOL_ROUNDS);
@@ -153,9 +175,10 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
         // Only the ID: the page reads the draft from the ledger itself, so no ledger text and nothing the model wrote
         // reaches it this way.
         if (result.proposal) yield { type: "proposal", batchId: result.proposal };
-        // The pages a web lookup cites, as the bridge checked them: never anything the chat's model wrote.
-        if (result.sources?.length) yield { type: "sources", sources: result.sources.map(({ title, url }) => ({ title, url })) };
-        const output = truncate(result.output, budget, OUTPUT_LIMIT);
+        // The result fitted to the budget first, so the person is shown exactly the pages the model is given: those a web
+        // lookup cites, as the bridge checked them, never anything the chat's model wrote.
+        const { output, sources } = fitResult(result, budget);
+        if (sources.length) yield { type: "sources", sources: sources.map(({ title, url }) => ({ title, url })) };
         budget -= output.length;
         send(call.callId, output);
       }
