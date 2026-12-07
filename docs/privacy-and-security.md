@@ -326,7 +326,8 @@ ledger already names, and draft a proposal, which changes nothing:
   sent. A document the bank marks as a CPF (in any case), or an unmarked one
   (or one marked CNPJ) that is not a valid CNPJ and holds 11 digits or a CPF
   by the rule below, is answered `individual` with no request and the number is
-  not returned; so is an unmarked one that says `CPF` and then gives a CPF
+  not returned; so is an unmarked one that says `CPF` (also spelled `C.P.F.`
+  or `C P F`, in any case) and then gives a CPF
   with valid check digits, even when those letters and digits together would
   pass as an alphanumeric CNPJ. Otherwise a valid CNPJ marked CNPJ or unmarked
   is a company, even when 11 of its characters look like a CPF. The registry's
@@ -338,7 +339,8 @@ ledger already names, and draft a proposal, which changes nothing:
   checked again once cut to length. One rule says what a CPF is in text, for
   finding and for removal alike. A valid CNPJ, with or without its
   punctuation, is set aside first, unless it is the word `CPF` followed by a
-  CPF with valid check digits. Then 11 digits in a row, apart only by
+  CPF with valid check digits; such a CPF ends at its eleventh digit, so what
+  is glued to it or stands after it is not taken with it. Then 11 digits in a row, apart only by
   spaces, dots, slashes or dashes (a minus sign included), are a CPF when
   they are grouped the usual way, 3-3-3-2, whatever number stands beside
   them; when they are one group of 11 digits standing on its own; or, in any

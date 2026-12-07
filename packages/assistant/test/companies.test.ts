@@ -86,6 +86,8 @@ describe("company_lookup", () => {
     row("t-person-untyped", "Pix enviado Zorbina", -51, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc(undefined, PERSON)) });
     row("t-cpf-says-company", "Pix enviado Zorbina", -52, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc("CPF", BAKERY)) });
     row("t-person-labelled", "Pix enviado Zorbina", -53, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc(undefined, labelledDotted)) });
+    // Round 6: the label spelled with dots, so that without its dots and spaces the value also reads as a valid CNPJ.
+    row("t-person-label-dotted", "Pix enviado Zorbina", -54, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc(undefined, `C.P.F. ${labelledDotted.slice(4)}`)) });
     row("t-no-document", "Pix enviado Plimth", -9, "DEBIT", { payer: me, receiver: party("Plimth") });
     row("t-decoy", `Pix enviado CNPJ ${DECOY} https://elsewhere.example/${DECOY}`, -9, "DEBIT", { payer: me, receiver: party(`Plimth ${DECOY}`) });
     row("t-no-payment", "Compra inventada", -9, "DEBIT", null);
@@ -153,11 +155,11 @@ describe("company_lookup", () => {
 
   it("never looks up, sends or returns a CPF: a private person is only kind individual", async () => {
     const registry = fakeRegistry();
-    const result = await bridge(registry).run(call({ transactionIds: ["t-person", "t-person-untyped", "t-cpf-says-company", "t-person-labelled"] }));
+    const result = await bridge(registry).run(call({ transactionIds: ["t-person", "t-person-untyped", "t-cpf-says-company", "t-person-labelled", "t-person-label-dotted"] }));
     assert.equal(result.ok, true, result.output);
     assert.deepEqual(results(result.output), [
       { transactionId: "t-person", kind: "individual" }, { transactionId: "t-person-untyped", kind: "individual" }, { transactionId: "t-cpf-says-company", kind: "individual" },
-      { transactionId: "t-person-labelled", kind: "individual" },
+      { transactionId: "t-person-labelled", kind: "individual" }, { transactionId: "t-person-label-dotted", kind: "individual" },
     ]);
     assert.equal(registry.sent.length, 0);
     for (const number of [PERSON, OWNER, LABELLED]) assert.ok(!result.output.includes(number) && !result.output.includes(number.slice(0, 9)));

@@ -150,6 +150,10 @@ describe("company_web_lookup", () => {
     const labelled = cpf("695217785"), dottedWith = (value: string, dash: string) => `${value.slice(0, 3)}.${value.slice(3, 6)}.${value.slice(6, 9)}${dash}${value.slice(9)}`;
     card.run("t-card-cpf-labelled", `LOJA CPF${labelled}`, null, "DEBIT", null);
     card.run("t-card-cpf-minus", `LOJA CPF ${dottedWith(PERSON, "\u2212")}`, null, "DEBIT", null);
+    // Round 6: a labelled CPF with an instalment marker glued to its check digits, and an untyped document whose label is
+    // spelled with dots.
+    card.run("t-card-cpf-glued-marker", `LOJA CPF ${dottedWith(PERSON, "-")}03/10`, null, "DEBIT", null);
+    insert.run("t-pix-cpf-label-dotted", "Pix enviado Loja", null, "PIX", pix({ name: "LOJA", documentNumber: { value: `C.P.F. ${dottedWith(labelled, "-")}` } }));
     insert.run("t-pix-cpf-labelled", "Pix enviado Loja", null, "PIX", pix({ name: "LOJA", documentNumber: { value: `CPF ${dottedWith(labelled, "-")}` } }));
     // The conventional grouping with whitespace, beside a date or after another number; and text with no CPF in it: a
     // phone number, a date followed by a reference, and a valid alphanumeric CNPJ whose last eleven characters are digits.
@@ -332,7 +336,7 @@ describe("company_web_lookup", () => {
     // The known-person list takes a CPF as company_lookup does; the whole name is compared, before it is cut to 80.
     // The name that would be sent is checked too, once cut; and a document's CPF separators are the ones text has.
     for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner", "t-card-cut-owner", "t-card-cut-digits", "t-pix-slashed", "t-card-slashed", "t-card-cpf-spaced", "t-card-cpf-instalment", "t-card-cpf-marker", "t-card-cpf-date", "t-card-cpf-number",
-      "t-card-cpf-labelled", "t-card-cpf-minus", "t-pix-cpf-labelled"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      "t-card-cpf-labelled", "t-card-cpf-minus", "t-pix-cpf-labelled", "t-card-cpf-glued-marker", "t-pix-cpf-label-dotted"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
     const again = createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
     assert.deepEqual(JSON.parse((await again.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-nowhere" }) })).output),
       { transactionId: "t-nowhere", kind: "unknown", error: "There is no transaction with this id." });

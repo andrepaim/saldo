@@ -86,24 +86,29 @@ const SEPARATORS = new RegExp(`[${SEPARATOR}]`, "gu");
 const NUMBER_RUN = new RegExp(String.raw`\d+(?:[${SEPARATOR}]+\d+)*`, "gu");
 /** A CNPJ as it is written: 14 characters, letters allowed in the first 12, bare or punctuated, as a whole token. */
 const CNPJ_TOKEN = /(?<![\p{L}\p{N}])[0-9A-Za-z]{2}\.?[0-9A-Za-z]{3}\.?[0-9A-Za-z]{3}\/?[0-9A-Za-z]{4}-?\d{2}(?![\p{L}\p{N}])/gu;
-/** The label CPF, not inside a word, then separators or a colon, if any, and a run of digit groups. */
-const LABELLED_RUN = new RegExp(String.raw`(?<!\p{L})cpf[${SEPARATOR}:]*(\d+(?:[${SEPARATOR}]+\d+)*)`, "giu");
+/** The label CPF, not inside a word, in any case, its letters alone or apart by dots or whitespace (C.P.F., C P F), then
+ * separators or a colon, if any, and a run of digit groups. */
+const LABELLED_RUN = new RegExp(String.raw`(?<!\p{L})c[.\s]*p[.\s]*f[${SEPARATOR}:]*(\d+(?:[${SEPARATOR}]+\d+)*)`, "dgiu");
 
-/** Where `text` holds the label CPF followed by a CPF with valid check digits (its first digit groups that make exactly
- * eleven digits), as [start, end) spans from the label to the run's end. Such a CPF is a person's even when the letters
- * of the label and its digits also read as an alphanumeric CNPJ, as one in a hundred or so CPFs starting 3 or 6 do. */
+/** Where `text` holds the label CPF followed by a CPF with valid check digits (the run's first eleven digits, however
+ * grouped), as [start, end) spans from the first digit to the eleventh, so whatever follows (an instalment marker glued
+ * to the check digits, the next token) is not taken with it. Such a CPF is a person's even when the letters of the label
+ * and its digits also read as an alphanumeric CNPJ, as one in a hundred or so CPFs starting 3 or 6 do. In order. */
 function labelledCpfSpans(text: string): Array<[number, number]> {
   return Array.from(text.matchAll(LABELLED_RUN)).flatMap((match) => {
-    let digits = "";
-    for (const group of match[1]!.match(/\d+/g)!) { digits += group; if (digits.length >= 11) break; }
-    return digits.length === 11 && validCpf(digits) ? [[match.index, match.index + match[0].length] as [number, number]] : [];
+    const run = match[1]!, from = match.indices![1]![0];
+    let digits = "", end = from;
+    for (let index = 0; index < run.length && digits.length < 11; index++) {
+      if (run[index]! >= "0" && run[index]! <= "9") { digits += run[index]; end = from + index + 1; }
+    }
+    return digits.length === 11 && validCpf(digits) ? [[from, end] as [number, number]] : [];
   });
 }
 
-/** Where `text` holds a CPF, as [start, end) spans: the one recognizer for free text, for finding and stripping alike.
- * A token that is a valid CNPJ (numeric or alphanumeric, bare or punctuated) is set aside first, whatever its digits,
- * unless it is part of the label CPF followed by a valid CPF (labelledCpfSpans), whose digits are then read below. In
- * what is left, every run of digit groups joined by separators is read group by group, and any groups in a row that
+/** Where `text` holds a CPF, as [start, end) spans in order of their start: the one recognizer for free text, for
+ * finding and stripping alike. Every labelled CPF (labelledCpfSpans) is one. A token that is a valid CNPJ (numeric or
+ * alphanumeric, bare or punctuated) is set aside first, whatever its digits, unless it shares characters with a
+ * labelled CPF. In what is left, every run of digit groups joined by separators is read group by group, and any groups in a row that
  * hold exactly 11 digits are a CPF when they are (a) the conventional grouping, 3-3-3-2, whatever numbers stand beside
  * it and whatever its check digits; (b) one group of 11 digits with nothing but whitespace, or no digit at all, between
  * it and any other number; or (c) any other grouping whose CPF check digits are valid, as a real CPF's always are. So a
@@ -112,9 +117,14 @@ function labelledCpfSpans(text: string): Array<[number, number]> {
  * digits or more without a separator, a card number in its usual groupings, an amount with a decimal comma. */
 function cpfSpans(text: string): Array<[number, number]> {
   const labelled = labelledCpfSpans(text);
-  const masked = text.replace(CNPJ_TOKEN, (token, at: number) =>
-    normalizeCnpj(token) && !labelled.some(([start, end]) => start < at + token.length && at < end) ? "#".repeat(token.length) : token);
-  const spans: Array<[number, number]> = [];
+  // Tokens and labelled spans both come in order and neither overlaps its own kind, so one cursor walks the spans.
+  let next = 0;
+  const masked = text.replace(CNPJ_TOKEN, (token, at: number) => {
+    while (next < labelled.length && labelled[next]![1] <= at) next++;
+    const labelledCpf = next < labelled.length && labelled[next]![0] < at + token.length;
+    return normalizeCnpj(token) && !labelledCpf ? "#".repeat(token.length) : token;
+  });
+  const spans: Array<[number, number]> = [...labelled];
   for (const run of masked.matchAll(NUMBER_RUN)) {
     const groups = Array.from(run[0].matchAll(/\d+/g), (group) => ({ start: run.index + group.index, end: run.index + group.index + group[0].length, digits: group[0] }));
     const apart = (left: number, right: number) => /\s/.test(masked.slice(groups[left]!.end, groups[right]!.start));
@@ -129,7 +139,7 @@ function cpfSpans(text: string): Array<[number, number]> {
       }
     }
   }
-  return spans;
+  return spans.sort((left, right) => left[0] - right[0]);
 }
 
 /** Whether `text` holds a CPF, by cpfSpans. */
@@ -154,8 +164,9 @@ function withoutCpf(value: string): string {
 }
 
 /** Whether a payment-data `documentNumber` is a private person's (a CPF). The type comes first: typed CPF in any case
- * or spacing is a person's whatever the value. An untyped value labelled CPF and followed by a valid CPF is a person's
- * even when normalizeCnpj, which drops the spacing, would read the label's letters and the digits as a CNPJ. Then a
+ * or spacing is a person's whatever the value. An untyped value labelled CPF (C.P.F. or C P F too, in any case) and
+ * followed by a valid CPF is a person's even when normalizeCnpj, which drops the dots and spacing, would read the
+ * label's letters and the digits as a CNPJ. Then a
  * value normalizeCnpj accepts, typed CNPJ or untyped, is a company's, even when 11 of its characters look like a CPF.
  * Otherwise a value of 11 digits once its separators are removed, or one that holds what containsCpf calls a CPF, is a
  * person's. The one rule for company_lookup, the web lookup's list of known people and the output redaction's person

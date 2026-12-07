@@ -887,9 +887,10 @@ type is missing) and the payer's for money coming in. A document that core's
 `isPersonDocument` (`company-registry.ts`) calls a person's is
 `{ kind: "individual" }` with no request and no number in the result: the type
 comes first, so a typed `CPF` in any case is a person's whatever its value; an
-untyped value labelled `CPF` (any case, then separators or a colon, if any)
+untyped value labelled `CPF` (any case, its letters alone or apart by dots or
+whitespace, as in `C.P.F.` or `C P F`, then separators or a colon, if any)
 and followed by a CPF with valid check digits is a person's, even when
-`normalizeCnpj`, which drops the spacing, would read the label's letters and
+`normalizeCnpj`, which drops the dots and spacing, would read the label's letters and
 the digits as an alphanumeric CNPJ (about one CPF in five hundred does); then
 a value `normalizeCnpj` accepts, typed `CNPJ` or untyped, is a company's even
 when 11 of its characters are digits (`ABC` and eleven digits is a valid
@@ -918,8 +919,11 @@ characters and of CPF-shaped numbers (a sole trader's company, an MEI, is
 registered under the owner's name and CPF). One recognizer in
 `company-registry.ts`, `cpfSpans`, decides what a CPF is in free text for
 `containsCpf` and the removal alike. A token that is a valid CNPJ, numeric or
-alphanumeric, bare or punctuated, is masked first, unless it overlaps the label
-`CPF` followed by a CPF with valid check digits (`labelledCpfSpans`). In what is
+alphanumeric, bare or punctuated, is masked first, unless it overlaps a CPF
+after the label `CPF` (spelled as above) with valid check digits
+(`labelledCpfSpans`: the run's first eleven digits however grouped, the span
+ending at the eleventh, so an instalment marker glued to the check digits or the
+next token is not taken with it); each such CPF is one. In what is
 left, each run of digit groups joined by whitespace, dots, slashes or dashes
 (`\p{Pd}`, plus the dash-like characters outside it: the minus sign U+2212, its
 superscript, subscript and heavy forms, the modifier minus and the hyphen
@@ -931,7 +935,8 @@ digits (mod 11, `validCpf`) are valid. A phone number, a date followed by a
 reference and a boleto line's blocks are a CPF only by the rare chance of valid
 check digits; a group of 12 digits or more, a card number in its usual
 groupings and an amount with a decimal comma stay whole. The run pattern's
-groups and separators are disjoint, so it reads a long text in linear time.
+groups and separators are disjoint, and one cursor walks the labelled spans
+beside the CNPJ tokens, so it reads a long text in linear time.
 `company-registry.test.ts` holds the must-strip and must-keep fixture table.
 Removal repeats
 until `containsCpf` finds none, and the text is checked again once cut to its

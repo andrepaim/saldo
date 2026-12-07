@@ -121,6 +121,9 @@ describe("a person's document", () => {
     ["round 5: labelled, minus sign before the check digits", `LOJA CPF ${conventional(person, [".", ".", "\u2212"])}`, person],
     ["dashes outside the dash punctuation class", `LOJA ${conventional(person, ["\u2043", "\u02d7", "\u2796"])} FIM`, person],
     ["fullwidth and small hyphens", `LOJA ${conventional(person, ["\uff0d", "\ufe63", "\ufe58"])} FIM`, person],
+    ["round 6: dotted label", `LOJA C.P.F. ${conventional(labelled, [".", ".", "-"])}`, labelled],
+    ["round 6: spaced label, lower case, glued", `LOJA c p f${labelled} FIM`, labelled],
+    ["round 6: labelled, an instalment marker glued to the check digits", `LOJA CPF ${dotted}03/10`, person],
   ];
   // Free text that holds no CPF. Phone numbers, a date followed by a reference and a boleto line whose eleven digits are
   // grouped otherwise, which the test checks have no valid CPF check digits; CNPJs in either form; card numbers; amounts.
@@ -169,21 +172,30 @@ describe("a person's document", () => {
       const [freshLegal, freshTrade, cachedLegal, cachedTrade] = await served(text), whole = text.replace(/\s+/g, " ");
       assert.deepEqual([freshLegal, freshTrade, cachedLegal, cachedTrade], [`X ${whole}`, whole, `X ${whole}`, whole], label);
     }
+    // Round 6: a labelled CPF ends at its eleventh digit, so what follows it stays: a valid alphanumeric CNPJ that starts
+    // with digits, and the rest of a group an instalment marker is glued to.
+    const GLUED = cnpj("12A123456789");
+    for (const [text, kept] of [[`EMPRESA CPF ${person} ${GLUED}`, `EMPRESA CPF ${GLUED}`], [`LOJA CPF ${dotted}03/10`, "LOJA CPF 03/10"]]) {
+      assert.deepEqual(await served(text!), [`X ${kept}`, kept, `X ${kept}`, kept], text);
+    }
   });
 
   it("is a CPF field by its type first: a typed CNPJ that is valid is a company, even when its last eleven characters are digits", () => {
     for (const document of [{ type: "CPF", value: "anything" }, { type: " cpf ", value: NUMERIC }, { value: person }, { value: Number(person) }, { value: ` ${dotted} ` },
       { value: split(person, [5], " ") }, { value: conventional(person, "/") }, { value: conventional(wrong, ".") }, { type: "CNPJ", value: dotted }, { type: "CNPJ", value: person },
       { type: "other", value: person }, { value: `CPF ${dotted}` }, { value: `CPF ${conventional(labelled, [".", ".", "-"])}` }, { value: `CPF${labelled}` }, { value: ` cpf: ${labelled}` },
-      { value: `CPF ${conventional(person, [".", ".", "\u2212"])}` }]) assert.equal(isPersonDocument(document), true, JSON.stringify(document));
+      { value: `CPF ${conventional(person, [".", ".", "\u2212"])}` }, { value: `C.P.F. ${conventional(labelled, [".", ".", "-"])}` }, { value: `c p f ${labelled}` },
+      { value: `C.P.F.${labelled}` }]) assert.equal(isPersonDocument(document), true, JSON.stringify(document));
     for (const document of [{ type: "CNPJ", value: LETTERED }, { type: "cnpj", value: punctuated(LETTERED) }, { value: LETTERED }, { type: "CNPJ", value: punctuated(NUMERIC) }, { value: NUMERIC },
-      { type: "CNPJ", value: `CPF${labelled}` },
+      { type: "CNPJ", value: `CPF${labelled}` }, { type: "CNPJ", value: `C.P.F. ${conventional(labelled, [".", ".", "-"])}` },
       { value: ALPHA }, { value: person.slice(0, 10) }, { value: `${person}0` }, {}, null, "anything"]) assert.equal(isPersonDocument(document), false, JSON.stringify(document));
   });
 
   it("reads a long text in linear time, whatever it holds", () => {
     for (const text of ["1 ".repeat(50_000), "1.".repeat(50_000), `1${" ".repeat(100_000)}x`, "12345678901 ".repeat(8_400), "4111 1111 ".repeat(10_000), "a1".repeat(50_000), `${"9".repeat(100_000)}`,
-      "11.222.333/0001-8".repeat(6_000), ` ${conventional(person, "  ")}`.repeat(5_000), "CPF: 1 ".repeat(15_000), `cpf${" ".repeat(100_000)}x`, `CPF ${"1 ".repeat(50_000)}`]) {
+      "11.222.333/0001-8".repeat(6_000), ` ${conventional(person, "  ")}`.repeat(5_000), "CPF: 1 ".repeat(15_000), `cpf${" ".repeat(100_000)}x`, `CPF ${"1 ".repeat(50_000)}`,
+      // Round 6: labelled CPFs and valid CNPJs in turn, 240,000 characters; and labels spelled with dots and spaces.
+      `CPF ${person} ${NUMERIC} `.repeat(240_000 / `CPF ${person} ${NUMERIC} `.length), "c.p.f. ".repeat(15_000), `c${" . ".repeat(30_000)}p`, "C P ".repeat(25_000)]) {
       const started = performance.now();
       containsCpf(text);
       assert.ok(performance.now() - started < 1_000, `${text.slice(0, 20)}: ${performance.now() - started} ms`);
