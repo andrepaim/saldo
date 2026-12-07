@@ -10,7 +10,7 @@
  * on only the fields it names.
  */
 import { z } from "zod";
-import { normalizeCategoryName } from "@saldo/core/categories";
+import { normalizeCategoryName, sameCategoryName } from "@saldo/core/categories";
 import { CLASSIFICATIONS, createChangeBatch, type ChangeBatch } from "@saldo/core/changes";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { validationError } from "@saldo/core/errors";
@@ -86,14 +86,14 @@ export const proposalTool = {
  * apart from what goes back to the model. */
 export function draftProposal(db: SqliteDatabase, args: z.infer<typeof input>): { batchId: string; result: ReturnType<typeof summary> } {
   // A new category is declared only for the changes that use it, once: applying creates every declared category, so
-  // one no change uses would be created for nothing. Names are matched as the ledger matches a change to a declared one.
+  // one no change uses would be created for nothing. Names are matched as the ledger matches a change to a declared one
+  // (SQLite's NOCASE, which folds only A to Z, so "Água" and "água" are two).
   const proposed = args.changes ?? [], remembered = args.rules ?? [];
   if (!proposed.length && !remembered.length) throw validationError("A proposal needs at least one change or one rule.");
-  const key = (name: string) => normalizeCategoryName(name).toLocaleLowerCase();
-  const declared = (args.createCategories ?? []).map(key);
-  const used = new Set([...proposed, ...remembered].flatMap((item) => item.category === undefined ? [] : [key(item.category)]));
-  if (new Set(declared).size !== declared.length) throw validationError("Declare each new category once.");
-  const unused = (args.createCategories ?? []).filter((name) => !used.has(key(name)));
+  const same = sameCategoryName(db), declared = (args.createCategories ?? []).map(normalizeCategoryName);
+  const used = [...proposed, ...remembered].flatMap((item) => item.category === undefined ? [] : [normalizeCategoryName(item.category)]);
+  if (declared.some((name, index) => declared.slice(0, index).some((other) => same(other, name)))) throw validationError("Declare each new category once.");
+  const unused = (args.createCategories ?? []).filter((_name, index) => !used.some((name) => same(name, declared[index])));
   if (unused.length) throw validationError(`Declare only the new categories the changes and rules use. Nothing uses: ${unused.join(", ")}.`);
   // Rebuilt field by field: a key that is present counts as a change even with no value, so only the set fields pass.
   const changes = proposed.map((item) => ({ transactionId: item.transactionId,

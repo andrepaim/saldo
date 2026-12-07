@@ -16,6 +16,13 @@ export function findCategory(db: SqliteDatabase, value: string) {
     .get(name) as { name: string; source: "imported" | "user"; createdAt: string } | undefined;
 }
 
+/** Whether two category names are one category, as the ledger compares them (SQLite's NOCASE, which folds only A to Z,
+ * so "Água" and "água" are two), as `findCategory` finds one. */
+export function sameCategoryName(db: SqliteDatabase): (left: string, right: string) => boolean {
+  const same = db.prepare("SELECT ? = ? COLLATE NOCASE").pluck();
+  return (left, right) => same.get(left, right) === 1;
+}
+
 /** Creates the category, with a random `uid` no other category is ever given (core migration 0010), or returns the
  * one that exists under that name. */
 export function createCategory(db: SqliteDatabase, value: string, source: "imported" | "user" = "user") {

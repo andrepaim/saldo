@@ -793,7 +793,8 @@ change a `transactionId` and at least one of `category`, `classification` and
 optional `accountType`, `direction` (`debit` or `credit`) and `rail`; plus
 `title` and `createCategories`; no `note`, no batch ID, no other key. A
 proposal has at least one change or rule. A new category is declared once and
-only for a change or rule that uses it. At most 100 changes, 20 rules and 10 new categories per draft, and a bridge drafts at most three, which is why the service builds
+only for a change or rule that uses it, names compared as the ledger compares
+them (SQLite's `NOCASE`, so `Água` and `água` are two). At most 100 changes, 20 rules and 10 new categories per draft, and a bridge drafts at most three, which is why the service builds
 a new bridge for each turn. A rule is a local rule (see
 [cli.md](cli.md#local-rules-and-owner-names)) that the batch adds on Apply:
 the draft stores it in `change_batches.rules_json` and `local_rules` is not

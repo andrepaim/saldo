@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import type { SqliteDatabase } from "./database.js";
-import { categoryInUse, createCategory, findCategory, normalizeCategoryName, uncheckedOwners } from "./categories.js";
+import { categoryInUse, createCategory, findCategory, normalizeCategoryName, sameCategoryName, uncheckedOwners } from "./categories.js";
 import { SaldoError, validationError } from "./errors.js";
 import { fingerprint, LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
@@ -459,8 +459,8 @@ export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
     // A requested category is the stored one the database's own comparison finds (SQLite's NOCASE, which folds only A
     // to Z, so "Água" and "água" are two), else the first declared one it equals under that comparison, as
     // `resolveCategories` and Apply find them.
-    const same = db.prepare("SELECT ? = ? COLLATE NOCASE").pluck();
-    const canonicalCategory: CategoryLookup = (name) => findCategory(db, name)?.name ?? declared.find((other) => same.get(other, name) === 1);
+    const same = sameCategoryName(db);
+    const canonicalCategory: CategoryLookup = (name) => findCategory(db, name)?.name ?? declared.find((other) => same(other, name));
 
     const seen = new Set<string>();
     const prepared = input.changes.map((change, position) => {
@@ -570,10 +570,10 @@ function draftReattachment(db: SqliteDatabase, input: { candidateIds: number[]; 
  * NOCASE, which folds only A to Z, so "Épargne" and "épargne" are two), once each under the same comparison. Apply
  * creates exactly these, and a draft reports them as pending, so what a person approves is what Apply does. */
 function categoriesToCreate(db: SqliteDatabase, declared: string[]) {
-  const same = db.prepare("SELECT ? = ? COLLATE NOCASE AS same");
+  const same = sameCategoryName(db);
   const created: string[] = [];
   for (const name of declared) {
-    if (findCategory(db, name) || created.some((other) => (same.get(other, name) as { same: number }).same)) continue;
+    if (findCategory(db, name) || created.some((other) => same(other, name))) continue;
     created.push(name);
   }
   return created;
@@ -585,8 +585,8 @@ function categoriesToCreate(db: SqliteDatabase, declared: string[]) {
  * this one answer. */
 type ResolvedCategories = { pending: string[]; rules: BatchRule[]; missing: boolean[] };
 function resolveCategories(db: SqliteDatabase, declared: string[], rules: BatchRule[]): ResolvedCategories {
-  const pending = categoriesToCreate(db, declared), same = db.prepare("SELECT ? = ? COLLATE NOCASE").pluck();
-  const names = rules.map((rule) => rule.category === null ? null : findCategory(db, rule.category)?.name ?? pending.find((name) => same.get(name, rule.category)) ?? null);
+  const pending = categoriesToCreate(db, declared), same = sameCategoryName(db);
+  const names = rules.map((rule) => rule.category === null ? null : findCategory(db, rule.category)?.name ?? pending.find((name) => same(name, rule.category!)) ?? null);
   return { pending, rules: rules.map((rule, index) => ({ ...rule, category: names[index] ?? rule.category })), missing: names.map((name, index) => rules[index].category !== null && name === null) };
 }
 

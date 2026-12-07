@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { applyChangeBatch, getChangeBatch, undoChangeBatch } from "@saldo/core/changes";
-import { seedCategories } from "@saldo/core/categories";
+import { applyChangeBatch, discardChangeBatch, getChangeBatch, undoChangeBatch } from "@saldo/core/changes";
+import { createCategory, seedCategories } from "@saldo/core/categories";
 import { openLedgerForWriting } from "@saldo/core/database";
 import { addLocalRule, deleteLocalRule, listLocalRules } from "@saldo/core/local-rules";
 import { type CapabilityContext, coreCapabilities } from "@saldo/core/mcp/registry";
@@ -139,6 +139,22 @@ describe("rules in a proposal", () => {
     assert.deepEqual([body.proposal.changes, body.proposal.rules], [1, 1]);
     assert.deepEqual(body.rules.map((rule: Record<string, number>) => [rule.matchesNow, rule.wouldChange, rule.setByThisProposal]), [[1, 0, 1]]);
     assert.equal(ledger((db) => getChangeBatch(db, result.proposal!))?.rules[0].preview?.sample[0].outcome, "proposal");
+  });
+
+  it("compares new categories' names as the ledger does, so it neither refuses two it keeps apart nor creates one nothing uses", async () => {
+    // SQLite's NOCASE folds only A to Z: "Água" and "água" are two categories.
+    ledger((db) => createCategory(db, "Invented água"));
+    const before = state();
+    const unused = await bridge().run(call(PROPOSAL_TOOL, { title: "Water", createCategories: ["Invented Água"], rules: [{ description: SHOP, category: "Invented água" }] }));
+    assert.deepEqual([unused.ok, error(unused.output)?.code], [false, "VALIDATION_ERROR"]);
+    assert.match(error(unused.output)!.message, /Nothing uses: Invented Água\./);
+    assert.equal(state(), before);
+
+    const pair = await bridge().run(call(PROPOSAL_TOOL, { title: "Wood", createCategories: ["Invented Ébano", "Invented ébano"],
+      changes: [{ transactionId: "t-mail", category: "Invented Ébano" }], rules: [{ description: SHOP, category: "Invented ébano" }] }));
+    assert.equal(pair.ok, true, pair.output);
+    assert.deepEqual(JSON.parse(pair.output).proposal.createCategories, ["Invented Ébano", "Invented ébano"]);
+    ledger((db) => discardChangeBatch(db, pair.proposal!));
   });
 
   it("teaches the workflow in the instructions only when proposals are offered", () => {
