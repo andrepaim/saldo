@@ -203,6 +203,11 @@ describe("company_web_lookup", () => {
     for (const [id, text] of [["t-card-chargeback", "CHARGEBACK REVERSAL"], ["t-card-cancelamento", "CANCELAMENTO DE COMPRA"], ["t-card-estornado", "ESTORNADO"], ["t-card-cancelada", "COMPRA CANCELADA"]]) {
       card.run(id, text, null, "DEBIT", null);
     }
+    // Round 7: beside a neutral raw merchant, a reversal or a transfer word glued to an instalment marker, and the
+    // feminine and plural forms of the reversal words.
+    const reversals = [["t-card-chargeback-glued", "CHARGEBACK03/10"], ["t-card-cancelamento-glued", "CANCELAMENTO03/10"], ["t-card-pix-glued", "PIX03/10"], ["t-card-estornada", "COMPRA ESTORNADA"],
+      ["t-card-estornadas", "COMPRAS ESTORNADAS"], ["t-card-devolucoes", "DEVOLUÇÕES"], ["t-card-cancelamentos", "CANCELAMENTOS"], ["t-card-chargebacks", "CHARGEBACKS"], ["t-card-reversals", "REVERSALS"], ["t-card-reversao", "REVERSÃO"]];
+    for (const [id, text] of reversals) card.run(id, text, "LOJA CENTRAL", "DEBIT", null);
     card.run("t-card-chargeback-category", "LOJA CANARIO", null, "DEBIT", "Chargeback");
     card.run("t-card-cash-advance-category", "BANCO EXEMPLO", null, "DEBIT", "Cash advance");
     card.run("t-card-cash-advance-override", "BANCO EXEMPLO", null, "DEBIT", null);
@@ -387,7 +392,8 @@ describe("company_web_lookup", () => {
       "t-card-bank-transfer", "t-card-atm", "t-card-atm-text", "t-card-withdrawal-text", "t-card-invoice", "t-card-mensalidade", "t-card-cash-category", "t-card-fee-category", "t-card-refund-category", "t-card-tax-category",
       "t-card-enc-financ", "t-card-mora", "t-card-rotativo", "t-card-atraso", "t-card-rail-saque", "t-card-rail-fee",
       "t-card-cash-advance", "t-card-retirada", "t-card-adiantamento", "t-card-avance", "t-card-cash-advance-category", "t-card-cash-advance-override", "t-card-rail-cash-advance",
-      "t-card-chargeback", "t-card-cancelamento", "t-card-estornado", "t-card-cancelada", "t-card-chargeback-category"]) {
+      "t-card-chargeback", "t-card-cancelamento", "t-card-estornado", "t-card-cancelada", "t-card-chargeback-category",
+      "t-card-chargeback-glued", "t-card-cancelamento-glued", "t-card-pix-glued", "t-card-estornada", "t-card-estornadas", "t-card-devolucoes", "t-card-cancelamentos", "t-card-chargebacks", "t-card-reversals", "t-card-reversao"]) {
       assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     }
     assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO", "LOJA CANARIO", "LOJA CANARIO TEL 11 91234-5678", "LOJA CANARIO 10/08/2026 123", `LOJA CANARIO ${LETTERED}`]);

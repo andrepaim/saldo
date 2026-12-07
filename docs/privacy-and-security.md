@@ -449,7 +449,9 @@ so they never get web search. The lookup is sealed instead:
   payment, a cash withdrawal or advance (`saque`, ATM, `caixa eletronico`,
   `retirada`, `em especie`, `adiantamento`, `cash advance`), a bank fee or
   interest, an investment, or a refund, reversal, chargeback or cancellation
-  (`estorno`, `estornado`, `cancelamento`, `cancelada`), in any accents or case. Anything that
+  (`estorno`, `estornado`, `estornada`, `devoluções`, `cancelamento`,
+  `cancelada`, in any form), in any accents or case, also with an instalment
+  marker glued to the word (`CHARGEBACK03/10`). Anything that
   is not plainly a purchase is not searched. The name searched is the
   card description the bank stored for it (the raw description, else the
   description) without its instalment marker, as the Spending page groups

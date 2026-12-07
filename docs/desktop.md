@@ -981,7 +981,9 @@ absent or an object with no `paymentMethod`, `payer` or `receiver`; an
 `operation_type` that is empty, exactly `PAGAMENTO` (not `PAGAMENTO_FATURA`,
 the bill's, nor anything else) or a card's (`CARTAO...`) with no such word in it
 (so not `CARTAO_SAQUE`); and no `description`, `description_raw` or
-`effective_description` with such a word. Whatever core's Cards page counts as
+`effective_description` with such a word, as stored or with its instalment
+marker set apart (`detachInstalment`, below), since a marker glued to a word
+(`CHARGEBACK03/10`, `PIX03/10`) hides it from a whole-word match. Whatever core's Cards page counts as
 the issuer's fees and interest is not searched either: the same predicate,
 `isCardIssuerCharge` in `packages/core/src/analytics.ts` (its fee categories,
 and descriptions such as `ENC FINANC`, `MORA`, `ROTATIVO`, `ATRASO`, `IOF`,
@@ -995,12 +997,15 @@ case), for a transfer: `pix`, `ted`, `doc`, `tef` as words, `transf`; a bill:
 `em especie`, `adiantamento`, `cash advance`, `avance` as a word; a fee: `fee` and `interest`
 and `iof` as words, `tarifa`, `anuidade`, `juros`, `encargo`; an investment:
 `invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund,
-reversal or cancellation: `refund`, `estorno`, `reembols`, `reimburs`,
-`devolucao`, `cancelad`, and the words the classification engine reviews as a
-possible reversal (`refundWords` in
+reversal or cancellation, by the stem so every feminine and plural form counts:
+`refund`, `estorn`, `reembols`, `reimburs`, `devoluc`, `cancelad`,
+`cancelament`, `chargeback`, and `reversal`, `reversals`, `reversed`,
+`reversao`, `reversoes` as words; and the words the classification engine
+reviews as a possible reversal (`refundWords` in
 `packages/engine/src/classification-provider.ts`: `refund`, `refunds`,
 `reversal`, `reversed`, `chargeback`, `estorno`, `estornado`, `reembolso`,
-`devolucao`, `cancelamento`, as words). Anything else is
+`devolucao`, `cancelamento`, as whole words only, which the engine's review
+keeps). Anything else is
 `{ kind: "unknown" }`. The name
 is the bank's own card text, `description_raw`, else `description`, cleaned of
 control and format characters and without its instalment marker (core's
