@@ -546,8 +546,8 @@ so they never get web search. The lookup is sealed instead:
     owner aliases) or holds it as whole words, a one-word alias too (so
     `Dandara (MEI)` is refused when `Dandara` is an alias); or it is, or holds,
     a name the ledger shows on the owner's side of any payment (the payer of
-    money going out, the receiver of money coming in), which is never left out
-    as the receiver's own; or it holds the name of another person the ledger
+    money going out, the receiver of money coming in), as whole words too, a
+    one-word name too, which is never left out as the receiver's own; or it holds the name of another person the ledger
     has seen paid to or from a CPF, compared folded and as its letters alone,
     as for a card purchase below (a name of two words or more also inside a
     longer one), the whole name and the name cut to 80 characters alike. The
@@ -566,8 +566,10 @@ so they never get web search. The lookup is sealed instead:
     payer's side and in the owner's documents alike (only the label glued to
     eleven bare digits and nothing else may still be a company's CNPJ); and the receiver's must be none of the
     identity documents Saldo stores for the owner (the identity record's tax
-    number and document, an account's holder tax number), equal to one stored
-    whole or matching, position by position, one stored masked or incomplete.
+    number and document, an account's holder tax number) nor any document on
+    the owner's side of a payment (read as the names above are), equal to one
+    stored whole or matching, position by position, one stored masked or
+    incomplete.
     A masked, incomplete or missing document on either side stops it, so a
     self-transfer the name check misses, such as one to an abbreviated name,
     is not searched;

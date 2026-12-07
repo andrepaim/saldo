@@ -446,7 +446,9 @@ describe("company_web_lookup", () => {
     insert.run("t-trunc-junior", "Pix enviado", null, "PIX", toPerson(`${fullLength} Junior`, cpf("147258369")));
     // Person round 2: a receiver's document masked or incomplete. The payer's document, written in full, and the owner's
     // identity document; a receiver whose masked document may be either is refused, one it cannot be is searched.
-    const MARIA = cpf("731982247"), maria = { name: "Maria Aparecida da Silva", documentNumber: { type: "CPF", value: dottedCpf(MARIA) } };
+    // Round 5: its middle digits differ from PERSON's (they were the same), since t-r3-payer-masked's masked payer is now an
+    // owner-side document that PERSON's receivers would otherwise match.
+    const MARIA = cpf("731582247"), maria = { name: "Maria Aparecida da Silva", documentNumber: { type: "CPF", value: dottedCpf(MARIA) } };
     const maskedTo = (document: string, payer: unknown = maria, extra: Record<string, unknown> = {}) =>
       JSON.stringify({ payer, receiver: { name: "Maria A da Silva", documentNumber: { type: "CPF", value: document } }, paymentMethod: "PIX", ...extra });
     const arabic = (digits: string) => [...digits].map((digit) => String.fromCharCode(0x0660 + Number(digit))).join("");
@@ -981,6 +983,42 @@ describe("company_web_lookup", () => {
           assert.equal((await run(id)).searchedFor, name, id);
         }
         assert.deepEqual(seen, ["Bram Tolliver", "Dandarah Lima", "Bram Tolliver", "Bram Tolliver"]);
+      } finally { fs.rmSync(own, { recursive: true, force: true }); }
+    });
+
+    it("round 5: refuses a receiver's CPF that an owner-side document may be, and an owner-side name as a word", async () => {
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-web-lookup-r5-")), file = path.join(own, "finance.db");
+      const MARIA = cpf("731982247"), OTHER = cpf("842093358");
+      try {
+        const db = openEngineDatabase(file);
+        db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+        // The identity's tax number absent: only the payments say which documents are the owner's.
+        db.prepare("INSERT INTO identities (id, item_id, full_name, raw_json, synced_at) VALUES ('identity-1', 'item-1', 'Maria Aparecida da Silva', '{}', '2026-08-20')").run();
+        db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 1000, 'BRL', '{}', '2026-08-20')").run();
+        const add = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, operation_type, status, payment_data_json, raw_json, synced_at)
+          VALUES (?, 'bank', '2026-08-10T12:00:00.000Z', 'Pix', NULL, 'BRL', ?, 'PIX', 'POSTED', ?, '{}', '2026-08-20')`);
+        const party = (name: string, value?: string, type = "CPF") => ({ name, ...(value === undefined ? {} : { documentNumber: { type, value } }) });
+        const pay = (id: string, payer: unknown, receiver: unknown, direction = "DEBIT") => add.run(id, direction, JSON.stringify({ payer, receiver, paymentMethod: "PIX" }));
+        const business = party("PADARIA INVENTADA LTDA", BAKERY, "CNPJ"), bram = party("Bram Tolliver", dottedCpf(cpf("482613957")));
+        // Codex's first scenario: a personal PIX the owner paid as "Maria Aparecida da Silva" with a whole CPF, then the
+        // same CPF paid from the business under "Maria A da Silva". And a masked owner-side document, on money coming in.
+        pay("t5-history", party("Maria Aparecida da Silva", dottedCpf(MARIA)), bram);
+        pay("t5-business", business, party("Maria A da Silva", MARIA));
+        pay("t5-incoming", party("Corvin Ashdale", cpf("592604816")), party("Maria Aparecida da Silva", `***.${OTHER.slice(3, 6)}.${OTHER.slice(6, 9)}-**`), "CREDIT");
+        pay("t5-masked", business, party("Odile Brask", OTHER));
+        // The second: a one-word name known only from an owner-side payment, with no document, inside a longer name.
+        pay("t5-dandara", party("Dandara"), bram);
+        pay("t5-dandara-mei", business, party("Dandara (MEI)", cpf("714826038")));
+        pay("t5-dandarah", business, party("Dandarah Lima", cpf("936048251")));
+        db.close();
+        const seen: string[] = [];
+        const run = async (transactionId: string) => JSON.parse((await createToolBridge(capabilities, () => ({ databasePath: file, redact: false, readOnly: null, db: () => openForReadTool(file, [engineMigrations]) }), {
+          webLookup: async (name) => { seen.push(name); return { ok: true, summary: "A sole trader who repairs bicycles, fairly sure.", sources: [] }; },
+        }).run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+        for (const id of ["t5-business", "t5-masked", "t5-dandara-mei"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+        assert.deepEqual(seen, [], "nothing was searched");
+        assert.equal((await run("t5-dandarah")).searchedFor, "Dandarah Lima");
+        assert.deepEqual(seen, ["Dandarah Lima"]);
       } finally { fs.rmSync(own, { recursive: true, force: true }); }
     });
 

@@ -511,13 +511,14 @@ name can belong to more than one business.
   for the name of the person you paid**). Saldo does not search, and sends
   nothing, when the name is missing or has no letter, holds any digit (so a CPF
   never goes), the word `CPF` in any spelling or three or more words for
-digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is the payer's or yours or holds yours or the name of another person your
+digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is the payer's or yours or holds yours (a name your side of any payment shows included, as whole words) or the name of another person your
   ledger has paid or been paid by through a CPF (also once cut to 80
   characters), when the receiver's CPF is not whole (eleven digits with valid
   check digits, read alike in any script, nothing masked: `***.982.247-**` is
   never searched), when the payer's document is not a whole CPF or a whole
   CNPJ, or is the receiver's, when the receiver's CPF is one Saldo stores for
-  you (or one a masked or incomplete document of yours could be), when the payment
+  you or one your side of any payment shows (paying out or being paid), or one
+  a masked or incomplete document of yours could be, when the payment
   (its PIX message included) plainly says it is between your own accounts
   ("Same person transfer", "mesma titularidade", "mesmo titular", "conta
   própria", "own account"), when your
@@ -1190,7 +1191,9 @@ which refuses one repeated character), never one labelled `CPF`
 digits and nothing else, which stays readable as an alphanumeric CNPJ), and
 not the receiver's; the receiver's CPF is none of
 core's `ownerDocuments` (`identities.tax_number`, `identities.document`,
-`accounts.tax_number`, as stored) by `mayBeOwners`: equal to one held whole
+`accounts.tax_number`, as stored) nor any document `ownerSide` reads (the
+`documentNumber.value` of the owner-side party of every payment, as for its
+names below) by `mayBeOwners`: equal to one held whole
 (eleven digits or more once bare), or `compatible` position by position with
 one masked or incomplete (a pattern of another length: each run of visible
 digits found in it), a whole CNPJ never counting unless it is labelled
@@ -1216,14 +1219,15 @@ in Portuguese and English, `um`/`uma`, `dois`/`duas` and `tres` included,
 counted among its folded words of letters alone); not the owner's or another person's name
 by `knownPersonTest` (the card path's matcher, folded and as letters alone,
 a name of two words or more also inside a longer one) over the payer's name,
-`ownerSideNames` (the payer's name of every payment going out and the
+`ownerSide`'s names (the payer's name of every payment going out and the
 receiver's of every payment coming in, by `moneyGoesOut`'s rule, never
 exempted), `ownerNames` and
 `personNames` minus the receiver's own whole name (as stored and as one line,
 never its cut form) in its folded and letters forms, since `personNames` (every
-name paid to or from a CPF) always holds it, and with `ownerNames` also by
-`holdsNameTest` (as whole words, a one-word alias too, so `Dandara (MEI)` is
-refused with the alias `Dandara`), checked against the name as stored,
+name paid to or from a CPF) always holds it, and with `ownerNames` and
+`ownerSide`'s names also by `holdsNameTest` (as whole words, a one-word name
+too, so `Dandara (MEI)` is refused with the alias `Dandara`, or when `Dandara`
+is only an owner-side payment's name), checked against the name as stored,
 as a line and once cut; and no description, category, PIX `reason`,
 `operation_type` or payment method that `readsAsReturn` (the card path's
 `REFUND_WORDS` with, for a person only, `restitui`, `restitution` and
