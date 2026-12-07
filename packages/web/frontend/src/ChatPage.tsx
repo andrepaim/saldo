@@ -308,8 +308,11 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
             const activity = [...entry.activity];
             let open = activity.length - 1;
             while (open >= 0 && !(activity[open].subject === subject && activity[open].status === "started")) open--;
+            // A result closes the latest call of its kind still open. The host runs calls one after another, so a web
+            // lookup's start always opens a line of its own: a later lookup never takes over an earlier one's result.
+            // Other repeated lookups share one line.
             if (event.status !== "started" && open >= 0) activity[open] = { subject, status: event.status };
-            else if (event.status === "started" && activity.at(-1)?.subject === subject && activity.at(-1)?.status !== "started") activity[activity.length - 1] = { subject, status: "started" };
+            else if (event.status === "started" && subject !== WEB && activity.at(-1)?.subject === subject && activity.at(-1)?.status !== "started") activity[activity.length - 1] = { subject, status: "started" };
             else activity.push({ subject, status: event.status });
             return { ...entry, activity };
           });
