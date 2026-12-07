@@ -516,11 +516,11 @@ const TRANSFER_RAIL = /^(?:(?:pix|ted|doc|tef)\b|transfer)/;
 
 /** Phrases that say, unambiguously, a transfer between the owner's own accounts: core's SAME_OWNER_TRANSFER_PHRASES (the
  * view's `Same person transfer` category, "mesma titularidade", which enrichment reads too), "mesmo titular", "conta
- * propria", "contas proprias" and "own account". Each matches from the start of a word, its words apart or joined
- * ("MESMATITULARIDADE"), in folded text or its words of letters alone. Wording that may say either ("entre contas") is
- * not read: the documents and names decide. */
-const OWN_TRANSFER = new RegExp(String.raw`\b(?:${[...SAME_OWNER_TRANSFER_PHRASES, "mesmo titular", "conta propria", "contas proprias", "own account"]
-  .map((phrase) => phrase.replace(/ /g, String.raw`\s*`)).join("|")})`);
+ * propria", "contas proprias" and "own account" or "own accounts". Each matches as whole words, its words apart or
+ * joined ("MESMATITULARIDADE"), in folded text or its words of letters alone, so "own accounting" is not one. Wording
+ * that may say either ("entre contas") is not read: the documents and names decide. */
+const OWN_TRANSFER = new RegExp(String.raw`\b(?:${[...SAME_OWNER_TRANSFER_PHRASES, "mesmo titular", "conta propria", "contas proprias", "own accounts?"]
+  .map((phrase) => phrase.replace(/ /g, String.raw`\s*`)).join("|")})\b`);
 const readsAsOwnTransfer = (text: string) => [fold(text), letters(text)].some((form) => OWN_TRANSFER.test(form));
 /** A payment-data party's name and document value, as text: "" for either it does not have. */
 const partyText = (party: unknown) => {

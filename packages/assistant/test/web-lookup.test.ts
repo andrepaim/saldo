@@ -419,6 +419,9 @@ describe("company_web_lookup", () => {
     insert.run("t-third-entre-joined", "TRANSF ENTRE CONTAS PARA TERCEIROS", null, "TEF", thirdParty("Thessaly Brumwick", TRADER));
     insert.run("t-third-owner-document", "Transferência entre contas de terceiros", null, "TEF", thirdParty("QUILLON Z VANTORP", cpf("111444777")));
     insert.run("t-third-owner-name", "Transferência entre contas de terceiros", null, "TEF", thirdParty("Quillon Zebedee Vantorp", cpf("753951852")));
+    // Round 4: a same-owner phrase ends at a word boundary: "own accounting" is no own account; "own accounts" is.
+    for (const [id, description] of [["t4-own-accounting", "Own Accounting software"], ["t4-acme-accounting", "Acme Accounting software"], ["t4-own-account", "Transfer to own account"],
+      ["t4-own-accounts", "Between own accounts"]] as const) insert.run(id, description, null, "PIX", thirdParty("Thessaly Brumwick", TRADER, "PIX"));
     // Person round 2: a name that says the label CPF, as a word of its own in any spelling, and may spell one out in words.
     const spelled = "um dois tres quatro cinco seis sete oito nove zero um";
     for (const [id, name, base] of [["t-name-cpf", `Brenna Oxley CPF ${spelled}`, "975312461"], ["t-name-cpf-dotted", `Calder Ruskin C.P.F. ${spelled}`, "975312462"],
@@ -1055,6 +1058,13 @@ describe("company_web_lookup", () => {
       for (const id of ["t-third-entre", "t-third-para", "t-third-entre-joined", "t-self-text"]) assert.equal((await run(id)).searchedFor, "Thessaly Brumwick", id);
       for (const id of ["t-third-owner-document", "t-third-owner-name", "t-third-also-own", "t-self-titularidade"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
       assert.deepEqual(seen, [["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"]]);
+    });
+
+    it("round 4: reads a same-owner phrase only as whole words", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      for (const id of ["t4-own-accounting", "t4-acme-accounting"]) assert.equal((await run(id)).searchedFor, "Thessaly Brumwick", id);
+      for (const id of ["t4-own-account", "t4-own-accounts"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(seen, [["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"]]);
     });
 
     it("exempts only the receiver's whole name from the people it knows: a cut name that is another person's is refused", async () => {
