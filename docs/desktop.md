@@ -1206,11 +1206,13 @@ as a line and once cut; and no description, category, PIX `reason`,
 `REFUND_WORDS`, the engine's `refundWords` or a word starting with one of
 `RETURN_STEMS`, folded, as letters alone and with two words joined).
 `createWebSearch` returns a person's completed answer with no
-`web_search_call` that completed (`completedSearch`: in the output it reads,
-the completed list or else the streamed items, one whose `status` is
-`completed`, or that has no `status` and whose action `webSearchAction` reads
-as a known type; one `failed`, only started or known only from a progress
-event does not count) as an error ("The web lookup answered without searching
+`web_search_call` that completed (`completedSearch`: in the completed list
+and the items `response.output_item.done` streamed together, one whose
+`status` is `completed`, or that has no `status` and whose action type is one
+of `WEB_SEARCH_ACTIONS` in `chatgpt/protocol.ts`, the types the Responses API
+declares for web work: `search`, `open_page`, `find`; one `failed`, only
+started, with no status and any other action or none, or known only from a
+progress event does not count) as an error ("The web lookup answered without searching
 the web, so its answer was left out."); every search reported, whatever its
 status, still counts toward `MAX_SEARCHES`. `lookupCompanyOnWeb` then calls the
 search with subject `"person"` and returns `{ kind: "individual",

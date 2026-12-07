@@ -46,7 +46,7 @@ import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { refundWords, settlementWords } from "@saldo/engine/classification-provider";
 import type { ResponsesProvider } from "./chatgpt/client.js";
 import {
-  classifyStreamFailure, cleanCode, type LookupSubject, lookupName, MAX_LOOKUP_NAME, messageText, type OutputItem, type StreamEvent, urlCitations, webLookupRequest, webSearchAction,
+  classifyStreamFailure, cleanCode, type LookupSubject, lookupName, MAX_LOOKUP_NAME, messageText, type OutputItem, type StreamEvent, urlCitations, WEB_SEARCH_ACTIONS, webLookupRequest, webSearchAction,
 } from "./chatgpt/protocol.js";
 import { counterpartyDocument, moneyGoesOut } from "./companies.js";
 import { AssistantError } from "./errors.js";
@@ -278,11 +278,11 @@ const refusesWebSearch = (error: AssistantError) => error.detail.code === "subsc
   || (error.code === "rejected" && error.detail.status !== 401 && /^tools|^include/.test(error.detail.param ?? ""));
 
 /** Whether a finished output item is a web search that completed: a `web_search_call` whose status is `completed`, or
- * that has no status at all but reports what it did (an action of a known type, by protocol.ts's webSearchAction). One
- * whose status is anything else (`failed`, `in_progress`, `searching`), or a search known only from a progress event,
- * is no evidence that the web was searched. */
+ * that has no status at all but reports an action of a type protocol.ts lists as web work (WEB_SEARCH_ACTIONS: search,
+ * open_page, find). One whose status is anything else (`failed`, `in_progress`, `searching`), one with no status and
+ * another action or none, or a search known only from a progress event, is no evidence that the web was searched. */
 const completedSearch = (item: OutputItem) => item.type === "web_search_call"
-  && (item.status === "completed" || ((item.status === undefined || item.status === null) && webSearchAction(item).action !== "unknown"));
+  && (item.status === "completed" || ((item.status === undefined || item.status === null) && WEB_SEARCH_ACTIONS.includes(webSearchAction(item).action)));
 
 /** The sealed search on the plan channel, under the turn's connection, with our own limits on the stream. */
 export function createWebSearch(options: { provider: ResponsesProvider; model: string; connectionId?: string; deadlineMs?: number; onReport?: (report: WebLookupReport) => void }): WebSearch {
@@ -355,8 +355,10 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       report.searches = searchCount();
       if (report.searches > MAX_SEARCHES) { stopped = "searches"; return finish(fail(MESSAGES.searches)); }
       // A person's answer with no search that completed is not from the web: the person is never told one ran. (A
-      // merchant's answer is used as before.) Every search that started still counts toward the limit above.
-      if (subject === "person" && !output.some(completedSearch)) return finish(fail(MESSAGES.unsearched));
+      // merchant's answer is used as before.) A finished search counts from the completed list or a streamed finished
+      // item alike, so a completed list that holds only the message does not hide one. Every search that started still
+      // counts toward the limit above.
+      if (subject === "person" && ![...completed, ...streamed].some(completedSearch)) return finish(fail(MESSAGES.unsearched));
       // A function call cannot come from a request that offers none: whatever it is, it is not used.
       if (output.some((item) => item.type === "function_call")) return finish(fail(MESSAGES.unexpected));
       const messages = output.filter((item) => item.type === "message");

@@ -1216,6 +1216,20 @@ describe("company_web_lookup", () => {
         assert.equal((await searchFor(ended(searches, true)).search("Thessaly Brumwick", undefined, "person")).ok, true, `${JSON.stringify(searches)}, streamed`);
       }
       assert.equal((await searchFor(ended([failedSearch])).search("LOJA CANARIO")).ok, true);
+      // Person round 3: with no status, only an action type the API declares for web work counts (search, open_page,
+      // find); any other, such as "skipped", does not, streamed or listed.
+      const statusless = (type: string) => ({ type: "web_search_call", id: `ws_${type}`, action: { type } });
+      for (const type of ["open_page", "find"]) {
+        assert.equal((await searchFor(ended([statusless(type)])).search("Thessaly Brumwick", undefined, "person")).ok, true, type);
+        assert.equal((await searchFor(ended([statusless(type)], true)).search("Thessaly Brumwick", undefined, "person")).ok, true, `${type}, streamed`);
+      }
+      for (const type of ["skipped", "unknown", "SEARCH"]) {
+        assert.deepEqual(await searchFor(ended([statusless(type)])).search("Thessaly Brumwick", undefined, "person"),
+          { ok: false, error: "The web lookup answered without searching the web, so its answer was left out." }, type);
+      }
+      // Person round 3: a search finished on the stream counts even when the completed list holds only the message.
+      const messageOnly = fakeProvider([{ type: "item", item: search("a") } as StreamEvent, { type: "text", delta: "Unknown." }, { type: "completed", output: [cited("Unknown.")] as OutputItem[] }]).provider;
+      assert.equal((await searchFor(messageOnly).search("Thessaly Brumwick", undefined, "person")).ok, true);
       // Through the whole turn, the person sees a failed lookup, never a search.
       const { assistant, mains } = harness([toolRequest(lookup("t-trader")), answer("I could not tell.")], () => sseResponse([
         { type: "response.created", response: { id: "resp_web", status: "in_progress" } }, textDelta("Unknown."), itemDone(cited("Unknown."), 0), completed([cited("Unknown.")]),

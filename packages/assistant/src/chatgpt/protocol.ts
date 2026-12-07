@@ -271,6 +271,11 @@ export function webSearchAction(item: OutputItem): { action: string; sources: st
   return { action: cleanCode(action.type) ?? "unknown", sources };
 }
 
+/** The action types a `web_search_call` reports for work it did on the web, as OpenAI's Responses API declares them
+ * (its SDK's `ActionSearch`, `ActionOpenPage` and `ActionFind`): a search, a page opened from its results, a pattern
+ * found in a page. Any other type, or none, is not known to be one. */
+export const WEB_SEARCH_ACTIONS: readonly string[] = ["search", "open_page", "find"];
+
 /** The `url_citation` annotations of an assistant message item, in order. Nothing else in the message is read. */
 export function urlCitations(item: OutputItem): Array<{ url: string; title: string | null }> {
   if (item.type !== "message" || !Array.isArray(item.content)) return [];

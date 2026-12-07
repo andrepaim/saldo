@@ -590,7 +590,8 @@ so they never get web search. The lookup is sealed instead:
   about someone else, and to ask the owner before categorizing on it. A
   common name gives wrong matches: the answer is a hint to confirm, never a
   fact. An answer for a person that reports no web search that completed (none at
-  all, or only one that failed or only started) is not used: it is a lookup
+  all, or only one that failed, only started, or gave no status and no
+  action the API declares as a search, an opened page or a find) is not used: it is a lookup
   error, so the person is never told the web was searched. The
   limits, errors, Stop and the plan's refusal of web search work as for a card
   purchase.
