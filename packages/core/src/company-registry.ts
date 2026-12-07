@@ -192,8 +192,9 @@ function withoutCpf(value: string): string {
  * followed by a valid CPF is a person's even when normalizeCnpj, which drops the dots and spacing, would read the
  * label's letters and the digits as a CNPJ. Then a
  * value normalizeCnpj accepts, typed CNPJ or untyped, is a company's, even when 11 of its characters look like a CPF.
- * Otherwise a value of 11 digits once its separators are removed, or one that holds what containsCpf calls a CPF, is a
- * person's. The one rule for company_lookup, the web lookup's list of known people and the output redaction's person
+ * Otherwise a value of 11 digits once its separators are removed, one that holds what containsCpf calls a CPF, or one
+ * that is, NFKC-folded with every character that is neither a letter nor a digit removed, exactly 11 digits with a
+ * CPF's valid check digits (apart by middle dots, in full-width digits), is a person's. The one rule for company_lookup, the web lookup's list of known people and the output redaction's person
  * names. */
 export function isPersonDocument(document: unknown): boolean {
   if (!document || typeof document !== "object") return false;
@@ -203,7 +204,9 @@ export function isPersonDocument(document: unknown): boolean {
   const text = typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
   if (kind === "" && labelledCpfSpans(text).length) return true;
   if ((kind === "" || kind === "CNPJ") && normalizeCnpj(text)) return false;
-  return /^\d{11}$/.test(text.replace(SEPARATORS, "")) || containsCpf(text);
+  // Its compatibility forms folded (full-width digits are digits) and every sign removed (a middle dot, an underscore,
+  // anything): eleven digits with a CPF's check digits.
+  return /^\d{11}$/.test(text.replace(SEPARATORS, "")) || containsCpf(text) || validCpf(text.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, ""));
 }
 
 // --- The record ----------------------------------------------------------------------------------------------------

@@ -906,8 +906,11 @@ the digits as an alphanumeric CNPJ (about one CPF in five hundred does); then
 a value `normalizeCnpj` accepts, typed `CNPJ` or untyped, is a company's even
 when 11 of its characters are digits (`ABC` and eleven digits is a valid
 alphanumeric CNPJ); otherwise a value of 11 digits once the separators a CPF in
-text may have (spaces, dot, slash, any dash) are dropped, or one `containsCpf`
-calls a CPF, is a person's; a missing, unreadable or invalid one, or an unknown ID, is
+text may have (spaces, dot, slash, any dash) are dropped, one `containsCpf`
+calls a CPF, or one that is, NFKC-folded (full-width digits are digits) with
+every character that is neither a letter nor a digit removed (a middle dot, an
+underscore), exactly 11 digits with a CPF's valid check digits, is a person's
+(the same rule builds the web lookup's list of known people); a missing, unreadable or invalid one, or an unknown ID, is
 `{ kind: "unknown" }`. Only a CNPJ that `normalizeCnpj` in
 `packages/core/src/company-registry.ts` accepts (14 characters, letters
 allowed in the first 12 for the 2026 alphanumeric form, Receita Federal's

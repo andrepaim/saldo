@@ -325,7 +325,9 @@ ledger already names, and draft a proposal, which changes nothing:
   anywhere: a CNPJ in a description, a name or the model's own words is never
   sent. A document the bank marks as a CPF (in any case), or an unmarked one
   (or one marked CNPJ) that is not a valid CNPJ and holds 11 digits or a CPF
-  by the rule below, is answered `individual` with no request and the number is
+  by the rule below, or is, once full-width digits are read as digits and
+  every other sign (a middle dot, say) is removed, 11 digits with a CPF's
+  valid check digits, is answered `individual` with no request and the number is
   not returned; so is an unmarked one that says `CPF` (also spelled `C.P.F.`
   or `C P F`, in any case) and then gives a CPF
   with valid check digits, even when those letters and digits together would

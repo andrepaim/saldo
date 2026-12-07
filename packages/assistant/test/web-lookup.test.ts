@@ -262,6 +262,13 @@ describe("company_web_lookup", () => {
     card.run("t-card-r9-category", "LOJA CENTRAL", null, "DEBIT", "PIX2");
     card.run("t-card-r9-store-digits", "LOJA2000 CENTRAL", null, "DEBIT", null);
     card.run("t-card-r9-charger", "CHARGER STORE", null, "DEBIT", null);
+    // Round 9: people the ledger knows from a PIX whose untyped document is a CPF apart by middle dots or in full-width
+    // digits, then their exact names as card descriptions.
+    const ninth = cpf("192837465"), wideNinth = [...ninth].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
+    insert.run("t-pix-r9-middle-dot", "Pix enviado Brisk", null, "PIX", pix({ name: "Brisk Hallowmere", documentNumber: { value: `${ninth.slice(0, 3)}·${ninth.slice(3, 6)}·${ninth.slice(6, 9)}·${ninth.slice(9)}` } }));
+    insert.run("t-pix-r9-wide", "Pix enviado Corvan", null, "PIX", pix({ name: "Corvan Ellishaw", documentNumber: { value: wideNinth } }));
+    card.run("t-card-r9-known-middle-dot", "BRISK HALLOWMERE", null, "DEBIT", null);
+    card.run("t-card-r9-known-wide", "Corvan Ellishaw", null, "DEBIT", null);
     // Round 9: payment data with no method, payer or receiver, but a reason or a reference someone wrote; and one whose
     // every field is empty, a purchase still searched.
     const data = db.prepare("UPDATE transactions SET payment_data_json = ? WHERE id = ?"), empty = { paymentMethod: null, payer: null, receiver: null };
@@ -489,6 +496,12 @@ describe("company_web_lookup", () => {
     for (const id of ["t-card-r9-reason", "t-card-r9-reference"]) assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     assert.deepEqual(names, [], "nothing was searched");
     assert.equal((await run("t-card-r9-empty-data")).searchedFor, "LOJA CENTRAL");
+  });
+
+  it("round 9: knows a payee as a person when an untyped document holds a CPF apart by middle dots or in full-width digits", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r9-known-middle-dot", "t-card-r9-known-wide"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+    assert.deepEqual(names, [], "nothing was searched");
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

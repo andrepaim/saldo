@@ -214,6 +214,16 @@ describe("a person's document", () => {
       { value: ALPHA }, { value: person.slice(0, 10) }, { value: `${person}0` }, {}, null, "anything"]) assert.equal(isPersonDocument(document), false, JSON.stringify(document));
   });
 
+  it("round 9: an untyped value of eleven digits with a CPF's check digits, once compatibility forms are folded and every sign removed, is a person's", () => {
+    const wide = (value: string) => [...value].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
+    for (const document of [{ value: conventional(person, "\u00b7") }, { value: wide(person) }, { value: conventional(wide(person), [".", ".", "-"]) }, { value: split(person, [2, 7], "_") },
+      { type: "other", value: conventional(person, "\u00b7") }]) assert.equal(isPersonDocument(document), true, JSON.stringify(document));
+    // A valid typed or untyped CNPJ stays a company's; eleven digits whose check digits fail, written that way, are no CPF.
+    for (const document of [{ type: "CNPJ", value: punctuated(NUMERIC) }, { value: NUMERIC }, { value: conventional(wrong, "\u00b7") }, { value: wide(wrong) }]) {
+      assert.equal(isPersonDocument(document), false, JSON.stringify(document));
+    }
+  });
+
   it("reads a long text in linear time, whatever it holds", () => {
     for (const text of ["1 ".repeat(50_000), "1.".repeat(50_000), `1${" ".repeat(100_000)}x`, "12345678901 ".repeat(8_400), "4111 1111 ".repeat(10_000), "a1".repeat(50_000), `${"9".repeat(100_000)}`,
       "11.222.333/0001-8".repeat(6_000), ` ${conventional(person, "  ")}`.repeat(5_000), "CPF: 1 ".repeat(15_000), `cpf${" ".repeat(100_000)}x`, `CPF ${"1 ".repeat(50_000)}`,
