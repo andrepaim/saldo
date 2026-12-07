@@ -44,7 +44,7 @@ import { CARD_FEE_PATTERN, cleanMerchant, detachInstalment, type Instalment, isC
 import { containsCpf, mayHoldCpf, normalizeCnpj, validCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
-import { documentDigitsOf, ownerDocuments, SAME_OWNER_TRANSFER_PHRASES, withAsciiDigits } from "@saldo/core/local-rules";
+import { documentDigitsOf, ownerDocuments, SAME_OWNER_TRANSFER_PHRASES, type TypedDocument, withAsciiDigits } from "@saldo/core/local-rules";
 import { jsonCountSql } from "@saldo/core/provider-json";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { refundWords, settlementWords } from "@saldo/engine/classification-provider";
@@ -519,14 +519,16 @@ function holdsNameTest(names: string[]) {
  * transaction: the payer of money going out and the receiver of money coming in, by the rule moneyGoesOut reads a
  * direction by (DEBIT goes out, CREDIT comes in, otherwise the amount's sign; a row with none is not read). Such a name
  * or document is the owner's, under whatever spelling that bank uses, so the person path never sends it. */
-function ownerSide(db: SqliteDatabase): { names: string[]; documents: string[] } {
-  const rows = db.prepare(`SELECT DISTINCT json_extract(payment_data_json, '$.' || side || '.name') AS name, json_extract(payment_data_json, '$.' || side || '.documentNumber.value') AS document
+function ownerSide(db: SqliteDatabase): { names: string[]; documents: TypedDocument[] } {
+  const rows = db.prepare(`SELECT DISTINCT json_extract(payment_data_json, '$.' || side || '.name') AS name, json_extract(payment_data_json, '$.' || side || '.documentNumber.value') AS document,
+    json_extract(payment_data_json, '$.' || side || '.documentNumber.type') AS type
     FROM (SELECT payment_data_json, CASE WHEN upper(transaction_type) = 'DEBIT' THEN 'payer' WHEN upper(transaction_type) = 'CREDIT' THEN 'receiver'
       WHEN amount < 0 THEN 'payer' ELSE 'receiver' END AS side
-      FROM transactions WHERE json_valid(payment_data_json) AND (upper(transaction_type) IN ('DEBIT', 'CREDIT') OR (typeof(amount) IN ('integer', 'real') AND amount <> 0)))`).all() as Array<{ name: unknown; document: unknown }>;
+      FROM transactions WHERE json_valid(payment_data_json) AND (upper(transaction_type) IN ('DEBIT', 'CREDIT') OR (typeof(amount) IN ('integer', 'real') AND amount <> 0)))`).all() as Array<{ name: unknown; document: unknown; type: unknown }>;
   const text = (value: unknown) => typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
   const present = (values: unknown[]) => [...new Set(values.map(text).filter((value) => value.trim() !== ""))];
-  return { names: present(rows.map((row) => row.name)), documents: present(rows.map((row) => row.document)) };
+  const documents = rows.filter((row) => text(row.document).trim() !== "").map((row) => ({ value: text(row.document), type: typeof row.type === "string" ? row.type : null }));
+  return { names: present(rows.map((row) => row.name)), documents };
 }
 
 /** Whether text reads as a refund, a return or a reversal, for the person path: the card path's refund words
@@ -584,18 +586,32 @@ const labelledCpf = (text: string) => { const ascii = withAsciiDigits(text); ret
  * repeated character passes) and not labelled a CPF (labelledCpf). */
 const wholeCnpj = (text: string) => !labelledCpf(text) && normalizeCnpj(withAsciiDigits(text).trim()) !== null;
 /** Whether a masked or incomplete document may be `full`, position by position: as long, each visible digit equal to the
- * one in its place; of another length, each run of visible digits found somewhere in it. */
+ * one in its place; of another length, each run of visible digits found somewhere in it. One with no visible digit
+ * says nothing, so it is never compatible. */
 function compatible(masked: string, full: string): boolean {
+  if (!/[0-9]/.test(masked)) return false;
   if (masked.length === full.length) return [...masked].every((char, index) => !/[0-9]/.test(char) || char === full[index]);
   return (masked.match(/[0-9]+/g) ?? []).every((run) => full.includes(run));
 }
+/** A value of a CNPJ's shape, two, three, three, four and two places apart by a dot, a dot, a slash and a hyphen, each
+ * place any character but those: a whole CNPJ, or one masked with asterisks in every place. */
+const CNPJ_SHAPE = /^[^./-]{2}\.[^./-]{3}\.[^./-]{3}\/[^./-]{4}-[^./-]{2}$/;
+/** Whether a document is a company's and never compared with a CPF: not labelled a CPF (labelledCpf), and a whole valid
+ * CNPJ (wholeCnpj), of a CNPJ's shape (CNPJ_SHAPE) or fourteen places once its separators are removed, or typed CNPJ
+ * and not eleven places (a CPF typed CNPJ by mistake is still compared). */
+function companyDocument({ value, type }: TypedDocument): boolean {
+  if (labelledCpf(value)) return false;
+  const places = bareDocument(value).length;
+  return wholeCnpj(value) || CNPJ_SHAPE.test(value.trim()) || places === 14 || (fold(type ?? "") === "cnpj" && places !== 11);
+}
 /** Whether a receiver's whole CPF may be the owner's, by the owner's documents (the identity documents Saldo stores,
- * core's ownerDocuments, and those on the owner's side of any payment, ownerSide): equal to one held whole (eleven
- * digits or more, nothing hidden), or compatible, position by position, with one masked or incomplete. A whole valid
- * CNPJ is a company's and never a CPF, unless it is labelled a CPF (wholeCnpj), when it is compared as one. */
-const mayBeOwners = (documents: string[], digits: string) => documents.some((document) => {
-  if (wholeCnpj(document)) return false;
-  const bare = bareDocument(document);
+ * core's ownerDocuments, and those on the owner's side of any payment, ownerSide, each with its type): equal to one
+ * held whole (eleven digits or more, nothing hidden), or compatible, position by position, with one masked or
+ * incomplete that shows at least one digit. A company's document (companyDocument: a whole valid CNPJ, one typed CNPJ or
+ * of a CNPJ's shape, masked or not) is never a CPF, unless it is labelled a CPF, when it is compared as one. */
+const mayBeOwners = (documents: TypedDocument[], digits: string) => documents.some((document) => {
+  if (companyDocument(document)) return false;
+  const bare = bareDocument(document.value);
   return /^[0-9]{11,}$/.test(bare) ? bare === digits : compatible(bare, digits);
 });
 

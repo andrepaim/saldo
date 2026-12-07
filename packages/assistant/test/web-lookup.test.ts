@@ -1022,6 +1022,48 @@ describe("company_web_lookup", () => {
       } finally { fs.rmSync(own, { recursive: true, force: true }); }
     });
 
+    it("round 6: never compares a company's masked document or one that shows no digit with the receiver's CPF", async () => {
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-web-lookup-r6-")), file = path.join(own, "finance.db");
+      const MARIA = cpf("731982247"), ODILE = cpf("842093358");
+      // Masks built here: a CNPJ's shape and a CPF's, every place hidden; and a CNPJ's shape that shows digits the
+      // receiver's CPF also holds.
+      const hide = (sizes: number[], separators: string[]) => sizes.map((size, index) => "*".repeat(size) + (separators[index] ?? "")).join("");
+      const cnpjMask = hide([2, 3, 3, 4, 2], [".", ".", "/", "-"]), cpfMask = hide([3, 3, 3, 2], [".", ".", "-"]);
+      const cnpjShowing = `**.${ODILE.slice(0, 3)}.***/****-**`;
+      try {
+        const db = openEngineDatabase(file);
+        db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+        // The identity: a fully masked CPF-shaped tax number, and a document typed CNPJ that shows a run of the receiver's digits.
+        db.prepare("INSERT INTO identities (id, item_id, full_name, tax_number, document, document_type, raw_json, synced_at) VALUES ('identity-1', 'item-1', 'Maria Aparecida da Silva', ?, ?, 'CNPJ', '{}', '2026-08-20')")
+          .run(cpfMask, ODILE.slice(3, 9));
+        db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 1000, 'BRL', '{}', '2026-08-20')").run();
+        const add = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, operation_type, status, payment_data_json, raw_json, synced_at)
+          VALUES (?, 'bank', '2026-08-10T12:00:00.000Z', 'Pix', NULL, 'BRL', ?, 'PIX', 'POSTED', ?, '{}', '2026-08-20')`);
+        const party = (name: string, value: string, type: string | null = "CPF") => ({ name, documentNumber: { ...(type === null ? {} : { type }), value } });
+        const pay = (id: string, payer: unknown, receiver: unknown, direction = "DEBIT") => add.run(id, direction, JSON.stringify({ payer, receiver, paymentMethod: "PIX" }));
+        const bram = party("Bram Tolliver", dottedCpf(cpf("482613957")));
+        // Codex's scenario: a historical payment whose payer's document is typed CNPJ and fully masked; then an untyped
+        // CNPJ-shaped one, a CPF-shaped one fully masked, and one of a CNPJ's shape showing the receiver's digits.
+        pay("t6-history-cnpj", party("PADARIA INVENTADA LTDA", cnpjMask, "CNPJ"), bram);
+        pay("t6-history-untyped", party("PADARIA INVENTADA LTDA", cnpjMask, null), bram);
+        pay("t6-history-cpf-mask", party("Maria Aparecida da Silva", cpfMask), bram);
+        pay("t6-history-showing", party("PADARIA INVENTADA LTDA", cnpjShowing, null), bram);
+        // The unrelated, eligible PIX; and a control: an owner-side masked CPF its digits fit is still refused.
+        pay("t6-eligible", party("Maria A da Silva", dottedCpf(MARIA)), party("Odile Brask", ODILE));
+        pay("t6-control-history", party("Maria A da Silva", `***.${cpf("953104469").slice(3, 6)}.${cpf("953104469").slice(6, 9)}-**`), bram);
+        pay("t6-control", party("Maria A da Silva", dottedCpf(MARIA)), party("Fenwick Oare", cpf("953104469")));
+        db.close();
+        const seen: string[] = [];
+        const run = async (transactionId: string) => JSON.parse((await createToolBridge(capabilities, () => ({ databasePath: file, redact: false, readOnly: null, db: () => openForReadTool(file, [engineMigrations]) }), {
+          webLookup: async (name) => { seen.push(name); return { ok: true, summary: "A sole trader who repairs bicycles, fairly sure.", sources: [] }; },
+        }).run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+        assert.deepEqual(await run("t6-control"), { transactionId: "t6-control", kind: "individual" });
+        assert.deepEqual(seen, [], "the control was not searched");
+        assert.equal((await run("t6-eligible")).searchedFor, "Odile Brask");
+        assert.deepEqual(seen, ["Odile Brask"]);
+      } finally { fs.rmSync(own, { recursive: true, force: true }); }
+    });
+
     it("searches only a payment its rail calls a PIX or a transfer, and never one that says a bill, a tax, a withdrawal or a fee", async () => {
       const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
       const refused = ["t-rail-none", "t-rail-outros", "t-rail-outros-pix", "t-rail-boleto-bare", "t-rail-boleto-text", "t-rail-saque", "t-rail-cash", "t-rail-fee",

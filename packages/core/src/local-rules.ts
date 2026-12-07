@@ -193,13 +193,22 @@ export function withAsciiDigits(text: string): string {
  * character dropped. */
 export const documentDigitsOf = (text: string) => withAsciiDigits(text).replace(/[^0-9]/g, "");
 
+/** A document and the type its source gives it (an identity's document type; none for a tax number), as stored. */
+export type TypedDocument = { value: string; type: string | null };
 /** Every identity document Saldo stores for the account owner (each Item's identity tax number and document, and each
- * account's holder tax number), as stored, trimmed, each once: masks and separators kept, so a reader can tell a whole
- * document from a masked or incomplete one and read its digits alike (documentDigitsOf). */
-export function ownerDocuments(db: SqliteDatabase): string[] {
-  const values = db.prepare("SELECT tax_number FROM identities UNION ALL SELECT document FROM identities UNION ALL SELECT tax_number FROM accounts").pluck().all() as unknown[];
-  const documents = values.flatMap((value) => typeof value === "string" || typeof value === "number" ? [String(value).trim()] : []);
-  return [...new Set(documents.filter(Boolean))];
+ * account's holder tax number), as stored, trimmed, each once with its type: masks and separators kept, so a reader can
+ * tell a whole document from a masked or incomplete one, a company's from a person's, and read its digits alike
+ * (documentDigitsOf). */
+export function ownerDocuments(db: SqliteDatabase): TypedDocument[] {
+  const rows = db.prepare(`SELECT tax_number AS value, NULL AS type FROM identities UNION ALL SELECT document, document_type FROM identities
+    UNION ALL SELECT tax_number, NULL FROM accounts`).all() as Array<{ value: unknown; type: unknown }>;
+  const documents = new Map<string, TypedDocument>();
+  for (const row of rows) {
+    const value = typeof row.value === "string" || typeof row.value === "number" ? String(row.value).trim() : "";
+    const type = typeof row.type === "string" && row.type.trim() ? row.type.trim() : null;
+    if (value) documents.set(`${type ?? ""}\u0000${value}`, { value, type });
+  }
+  return [...documents.values()];
 }
 
 function aliasName(value: string) {
