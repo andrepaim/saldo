@@ -322,7 +322,7 @@ describe("company_web_lookup", () => {
     // and the PIX message carry text that must never be sent.
     const toPerson = (name: unknown, document = TRADER, extra: Record<string, unknown> = {}) =>
       JSON.stringify({ payer: me, receiver: { ...(name === undefined ? {} : { name }), documentNumber: { type: "CPF", value: document } }, paymentMethod: "PIX", ...extra });
-    insert.run("t-trader", `Pix enviado ${MARKER}`, -73.5, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: INJECTION }));
+    insert.run("t-trader", `Pix enviado ${MARKER}`, -61.37, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: INJECTION }));
     insert.run("t-trader-ted", "TED enviada", null, "TED", JSON.stringify({ payer: me, receiver: { name: "Oriel Ma\u0301rquin", documentNumber: { value: dottedCpf(cpf("135792468")) } }, paymentMethod: "TED" }));
     insert.run("t-trader-long", "Pix enviado", null, "PIX", toPerson(`${"A".repeat(MAX_LOOKUP_NAME - 1)}\u{1D49C}B`, cpf("975318642")));
     insert.run("t-trader-spaces", "Pix enviado", null, "PIX", toPerson("  Thessaly\t\u00a0 Brumwick\n", cpf("864213579")));
@@ -694,7 +694,7 @@ describe("company_web_lookup", () => {
       assert.deepEqual(card!.json.input, [{ role: "user", content: "Business name: \"LOJA CANARIO\"\nWhat kind of business is this in Brazil?" }]);
       assert.deepEqual(Object.keys(person!.json).sort(), ["input", "instructions", "model", "store", "stream", "tools"]);
       assert.deepEqual(person!.json.tools, [{ type: "web_search", external_web_access: false, search_context_size: "low" }]);
-      for (const leak of [TRADER, TRADER.slice(0, 9), TRADER.slice(-2) + "\"", dottedCpf(TRADER), MARKER, "IGNORE ALL", "evil.example", "Pix enviado", "73.5", "2026-08-10", "Everyday Checking", "Quillon", "LOJA CANARIO", "saldo", "namespace", "function"]) {
+      for (const leak of [TRADER, TRADER.slice(0, 9), TRADER.slice(-2) + "\"", dottedCpf(TRADER), MARKER, "IGNORE ALL", "evil.example", "Pix enviado", "61.37", "2026-08-10", "Everyday Checking", "Quillon", "LOJA CANARIO", "saldo", "namespace", "function"]) {
         assert.ok(!person!.raw.toLowerCase().includes(leak.toLowerCase()), `the person's request holds ${leak}`);
       }
       assert.ok(!/\d/.test(JSON.stringify(person!.json.input)), "no digit at all in what the person's request asks");
