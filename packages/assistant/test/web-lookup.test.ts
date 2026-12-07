@@ -283,6 +283,14 @@ describe("company_web_lookup", () => {
       card.run(id, "LOJA CENTRAL", null, "DEBIT", null);
       data.run(JSON.stringify({ ...empty, ...extra }), id);
     }
+    // Round 10: no purchase in words written joined, or in the classification engine's settlement words, beside a neutral
+    // raw merchant that would be sent; and merchants whose words only come near those, still searched.
+    for (const [id, text, raw] of [["t-card-r10-cashadvance", "CASHADVANCE", "TERMINAL CENTRAL"], ["t-card-r10-settlement", "CREDIT CARD SETTLEMENT", "EMISSOR CENTRAL"],
+      ["t-card-r10-settlement-joined", "CREDITCARDSETTLEMENT", "EMISSOR CENTRAL"], ["t-card-r10-cash-split", "CASH-AD VANCE", "TERMINAL CENTRAL"],
+      ["t-card-r10-caixa", "CAIXAELETRONICO", "TERMINAL CENTRAL"], ["t-card-r10-especie", "EMESPECIE03", "TERMINAL CENTRAL"], ["t-card-r10-renda", "RENDAFIXA", "EMISSOR CENTRAL"],
+      ["t-card-r10-income", "FIXED.INCOME", "EMISSOR CENTRAL"], ["t-card-r10-enc", "ENCFINANC", "EMISSOR CENTRAL"]] as const) card.run(id, text, raw, "DEBIT", null);
+    for (const [id, text] of [["t-card-r10-renda-shop", "RENDA BOUTIQUE"], ["t-card-r10-caixa-shop", "CAIXA ALTA LANCHES"], ["t-card-r10-card-shop", "CARD SHOP"],
+      ["t-card-r10-especiarias", "EMPORIO ESPECIARIAS"], ["t-card-r10-casa", "CASA ADVANCED"]] as const) card.run(id, text, null, "DEBIT", null);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -516,6 +524,15 @@ describe("company_web_lookup", () => {
     for (const id of ["t-card-r9-marker-country", "t-card-r9-marker-spaced", "t-card-r9-marker-wide", "t-card-reference"]) assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     assert.deepEqual(names, [], "nothing was searched");
     assert.equal((await run("t-card-r9-marker-cut")).searchedFor, "PADARIA");
+  });
+
+  it("round 10: never searches a row whose words say no purchase written joined, or that the classification engine reads as a bill settlement", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r10-cashadvance", "t-card-r10-settlement", "t-card-r10-settlement-joined", "t-card-r10-cash-split", "t-card-r10-caixa", "t-card-r10-especie",
+      "t-card-r10-renda", "t-card-r10-income", "t-card-r10-enc"]) assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
+    assert.deepEqual(names, [], "nothing was searched");
+    for (const [id, name] of [["t-card-r10-renda-shop", "RENDA BOUTIQUE"], ["t-card-r10-caixa-shop", "CAIXA ALTA LANCHES"], ["t-card-r10-card-shop", "CARD SHOP"],
+      ["t-card-r10-especiarias", "EMPORIO ESPECIARIAS"], ["t-card-r10-casa", "CASA ADVANCED"], ["t-card-r9-charger", "CHARGER STORE"]]) assert.equal((await run(id!)).searchedFor, name, id);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

@@ -541,7 +541,7 @@ function getCardInstallments(db: SqliteDatabase, id: string) {
 // Charges the card issuer adds on top of purchases: revolving interest, IOF, annual and late fees.
 const CARD_FEE_CATEGORIES = new Set(["Bank fees", "Tax on financial operations", "Interests charged", "Credit card fees", "Late payment and overdraft costs"]);
 // "SEM JUROS" is an interest-free installment purchase and a bare MULTA can be a traffic fine: neither is an issuer fee.
-const CARD_FEE_PATTERN = /\b(IOF|ENCARGOS?|ENC FINANC|ANUID\w*|TARIFA|MORA|ROTATIV\w*|ATRASO)\b|(?<!SEM )\bJUROS\b/i;
+export const CARD_FEE_PATTERN = /\b(IOF|ENCARGOS?|ENC FINANC|ANUID\w*|TARIFA|MORA|ROTATIV\w*|ATRASO)\b|(?<!SEM )\bJUROS\b/i;
 // The part of those fees owed for not paying the statement in full or on time (revolving, late, cash advance).
 const CARD_INTEREST_PATTERN = /\b(ROTATIV\w*|ATRASO|MORA|ENCARGOS?|ENC FINANC)\b|(?<!SEM )\bJUROS\b/i;
 /** Whether a card charge is one the issuer adds on top of purchases, by its category or its description: what Cards

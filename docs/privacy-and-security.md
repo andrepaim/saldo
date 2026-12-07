@@ -450,7 +450,8 @@ so they never get web search. The lookup is sealed instead:
   `ANUIDADE`); and no description, the bank's or an
   imported enrichment's, that names PIX, TED, DOC, TEF, a transfer, a boleto,
   an invoice, a monthly fee (`mensalidade`), a utility or tax collection, a
-  payment, a cash withdrawal or advance (`saque`, ATM, `caixa eletronico`,
+  payment or a settlement (and the words the app's categorization review reads
+  as settling a card bill), a cash withdrawal or advance (`saque`, ATM, `caixa eletronico`,
   `retirada`, `em especie`, `adiantamento`, `cash advance`), a bank fee or
   interest, an investment, or a refund, reversal, chargeback, cashback or
   cancellation (`estorno`, `estornado`, `estornada`, `devoluções`,
@@ -461,7 +462,9 @@ so they never get web search. The lookup is sealed instead:
   marker or a number still counts (`CHARGEBACK03/10`, `PIX03/10 BR`,
   `ATM000174 LONDON`), and with each two words in a row read as one, so a
   compound split by a sign or a space counts (`CHARGE-BACK`, `CHARGE BACK`,
-  `CASH BACK`). Returns and cancellations are read more cautiously still: any
+  `CASH BACK`). Each of these phrases of more than one word is also looked for
+  written joined, anywhere in the text with every space and sign removed
+  (`CASHADVANCE`, `CASH-AD VANCE`, `RENDAFIXA`, `ENCFINANC`). Returns and cancellations are read more cautiously still: any
   word that starts with `estorn`, `devolu`, `devolv`, `cancel`, `chargeback`,
   `revers`, `reembols`, `refund` or `return` stops the search (`VALOR
   DEVOLVIDO`, `COMPRA DEVOLVIDA`, `CANCELLED PURCHASE`, `03DEVOLVIDA`). A
