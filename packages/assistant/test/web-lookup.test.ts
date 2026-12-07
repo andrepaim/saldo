@@ -1392,10 +1392,11 @@ describe("company_web_lookup", () => {
         assert.deepEqual(output.sources, [bicycles], id);
       }
       // An ordinary answer without DV, and words that only hold its letters, are unaffected.
-      for (const kept of ["Open since 2015 with 12 staff; it sells DVDs and DVD players, 2 for 30.", "Its owner, Davi Vasconcelos, opened it in 2019 at number 25."]) {
+      for (const kept of ["Open since 2015 with 12 staff; it sells DVDs and DVD players, 2 for 30.", "Its owner, Davi Vasconcelos, opened it in 2019 at number 25.", "The shop repairs HP Pavilion dv6000 laptops."]) {
         for (const [id] of both) assert.equal((await reply(kept, [bicycles])(id)).output.summary, kept, `${id}: ${kept}`);
       }
       assert.deepEqual(webSource("https://dvd.example/loja/25", "DVD shop 25"), { title: "DVD shop 25", url: "https://dvd.example/loja/25" });
+      assert.deepEqual(webSource("https://parts.example/pavilion-dv6000", "Pavilion dv6000 parts"), { title: "Pavilion dv6000 parts", url: "https://parts.example/pavilion-dv6000" });
       // Codex's pair: a mask inside Markdown emphasis in the answer, and the complementary one after a filename's
       // underscore and before its extension in a citation's URL. The answer's is taken out; the URL is dropped.
       const emphasis = `Documento **XXX.${groups[1]}.${groups[2]}-XX**.`, file = `https://listing.example/fichas/comprovante_${groups[0]}.XXX.XXX-${groups[3]}.pdf`;

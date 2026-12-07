@@ -252,10 +252,10 @@ const holdsMaskedCpf = (text: string) => [...text.matchAll(MASKED_CPFS)].some(([
 const CPF_LABEL = /(?<!\p{L})c ?p ?f(?!\p{L})/u;
 const saysCpf = (text: string) => CPF_LABEL.test(fold(text));
 /** The label DV (a CPF's check digits, "dígito verificador") in folded text, its letters together or apart by any spacing
- * or sign ("DV", "D.V.", "dv="), with no letter right before it nor after it, followed by two digits, any spacing or
- * signs between them: "(DV: 25)". Whatever stands before it, the two digits may complete a CPF given in another form, so
+ * or sign ("DV", "D.V.", "dv="), with no letter right before it nor after it, followed by two digits and no third, any spacing or
+ * signs between them: "(DV: 25)", not a model number such as "dv6000". Whatever stands before it, the two digits may complete a CPF given in another form, so
  * a lookup's answer or source that says it is not used. */
-const DV_DIGITS = /(?<!\p{L})d ?v ?\p{N} ?\p{N}/u;
+const DV_DIGITS = /(?<!\p{L})d ?v ?\p{N} ?\p{N}(?!\p{N})/u;
 const saysCheckDigits = (text: string) => DV_DIGITS.test(fold(text));
 /** Whether any of text's decodings passes `test`, or it still changes after the last decoding read (escaped more times
  * than Saldo reads, so what it holds is not known). */
