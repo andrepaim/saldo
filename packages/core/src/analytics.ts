@@ -489,6 +489,9 @@ const CARD_FEE_CATEGORIES = new Set(["Bank fees", "Tax on financial operations",
 const CARD_FEE_PATTERN = /\b(IOF|ENCARGOS?|ENC FINANC|ANUID\w*|TARIFA|MORA|ROTATIV\w*|ATRASO)\b|(?<!SEM )\bJUROS\b/i;
 // The part of those fees owed for not paying the statement in full or on time (revolving, late, cash advance).
 const CARD_INTEREST_PATTERN = /\b(ROTATIV\w*|ATRASO|MORA|ENCARGOS?|ENC FINANC)\b|(?<!SEM )\bJUROS\b/i;
+/** Whether a card charge is one the issuer adds on top of purchases, by its category or its description: what Cards
+ * lists as fees and interest. Chat's web lookup never searches one. */
+export const isCardIssuerCharge = (category: string, description: string) => CARD_FEE_CATEGORIES.has(category) || CARD_FEE_PATTERN.test(description);
 
 type CardSpendingRow = { accountId: string; accountName: string; cardNumber: string | null; currency: string; date: string; description: string; category: string; amount: number };
 
@@ -534,7 +537,7 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
   // The period's length in months; a rolling "last 6 months" touches 7 calendar months but lasts 6.
   const dayMs = 86_400_000;
   const periodMonths = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) + dayMs) / dayMs / (365.25 / 12);
-  const isFee = (row: CardSpendingRow) => CARD_FEE_CATEGORIES.has(row.category) || CARD_FEE_PATTERN.test(row.description);
+  const isFee = (row: CardSpendingRow) => isCardIssuerCharge(row.category, row.description);
 
   const spending = money(local.reduce((sum, row) => sum + row.amount, 0));
   const previous = previousPeriod(from, to);

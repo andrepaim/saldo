@@ -434,8 +434,11 @@ so they never get web search. The lookup is sealed instead:
   included), as a transfer, a bill, a cash withdrawal, a fee, an investment, a
   refund or a payment, so correcting a row the bank called a transfer does not
   make it searchable; no payment method, payer or receiver in the payment
-  data; no operation type but a card's or a plain `PAGAMENTO` (never
-  `PAGAMENTO_FATURA`, a bill payment); and no description, the bank's or an
+  data; no operation type but a plain `PAGAMENTO` (never `PAGAMENTO_FATURA`,
+  a bill payment) or a card's that names none of the things below (never
+  `CARTAO_SAQUE`, a withdrawal); nothing the Cards page counts as the card
+  issuer's fees or interest (such as `ENC FINANC`, `MORA`, `IOF` or
+  `ANUIDADE`); and no description, the bank's or an
   imported enrichment's, that names PIX, TED, DOC, TEF, a transfer, a boleto,
   an invoice, a monthly fee (`mensalidade`), a utility or tax collection, a
   payment, a cash withdrawal (`saque`, ATM, `caixa eletronico`), a bank fee or

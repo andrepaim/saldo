@@ -22,7 +22,7 @@
  * the turn.
  */
 import { z } from "zod";
-import { cleanMerchant } from "@saldo/core/analytics";
+import { cleanMerchant, isCardIssuerCharge } from "@saldo/core/analytics";
 import { containsCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
@@ -259,21 +259,22 @@ type LookupRow = {
  * the ledger's own rule (a card account's DEBIT, which the view counts as an expense; a refund or a payment of the bill
  * is a CREDIT); classified as an expense both as imported and in effect; no category, neither the bank's own nor the
  * effective one (overrides included), of a transfer, bill, cash withdrawal, fee, investment, refund or payment; no
- * payment method nor payer or receiver in the payment data; no operation type but a card's or a plain PAGAMENTO (a
- * card purchase's, never PAGAMENTO_FATURA, the bill's); and no description, the bank's or an enrichment's, with a word
- * of any of those. Anything else, or anything unreadable, is not. A debit-card purchase on a bank account is not told
+ * payment method nor payer or receiver in the payment data; no operation type but a plain PAGAMENTO (a card purchase's,
+ * never PAGAMENTO_FATURA, the bill's) or a card's with no word of those in it (never CARTAO_SAQUE); and no description,
+ * the bank's or an enrichment's, with a word of any of those. Whatever core's Cards page lists as the issuer's fees or
+ * interest (isCardIssuerCharge: ENC FINANC, MORA, IOF, ANUIDADE and the rest) is not a purchase either. Anything else, or anything unreadable, is not. A debit-card purchase on a bank account is not told
  * apart reliably, so it does not count. A correction cannot make a row the bank called a transfer searchable. */
 function cardPurchase(row: LookupRow): boolean {
   if (row.account_type !== "CREDIT" || row.transaction_type !== "DEBIT" || row.classification !== "expense" || row.inferred_classification !== "expense") return false;
-  if ([row.category_name, row.effective_category].some((category) => NOT_A_PURCHASE.test(fold(category ?? "")))) return false;
+  if ([row.category_name, row.effective_category].some((category) => NOT_A_PURCHASE.test(fold(category ?? "")) || isCardIssuerCharge(category ?? "", ""))) return false;
   let data: unknown;
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return false; }
   if (data !== null && (typeof data !== "object" || Array.isArray(data))) return false;
   const payment = (data ?? {}) as { paymentMethod?: unknown; payer?: unknown; receiver?: unknown };
   if (payment.payer || payment.receiver || payment.paymentMethod) return false;
-  const rail = (row.operation_type ?? "").trim().toUpperCase();
-  if (rail && !rail.startsWith("CARTAO") && rail !== "PAGAMENTO") return false;
-  return ![row.description, row.description_raw, row.effective_description].some((text) => typeof text === "string" && NOT_A_PURCHASE.test(fold(text)));
+  const rail = (row.operation_type ?? "").trim().toUpperCase(), notPurchase = (text: string) => NOT_A_PURCHASE.test(fold(text)) || isCardIssuerCharge("", fold(text));
+  if (rail && rail !== "PAGAMENTO" && !(rail.startsWith("CARTAO") && !notPurchase(rail))) return false;
+  return ![row.description, row.description_raw, row.effective_description].some((text) => typeof text === "string" && notPurchase(text));
 }
 
 /** What may be searched for one transaction, read in one query before anything is sent. `null`: there is no such

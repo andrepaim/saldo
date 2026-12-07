@@ -957,10 +957,15 @@ neither the bank's own `category_name` nor `effective_category` (overrides
 included) with a word below, so a correction cannot make a row the bank called
 a transfer searchable; payment data that is
 absent or an object with no `paymentMethod`, `payer` or `receiver`; an
-`operation_type` that is empty, a card's (`CARTAO...`) or exactly `PAGAMENTO`
-(not `PAGAMENTO_FATURA`, the bill's, nor anything else); and no
-`description`, `description_raw` or `effective_description` with such a
-word. The words (`NOT_A_PURCHASE`) are compared folded (no accents, lower
+`operation_type` that is empty, exactly `PAGAMENTO` (not `PAGAMENTO_FATURA`,
+the bill's, nor anything else) or a card's (`CARTAO...`) with no such word in it
+(so not `CARTAO_SAQUE`); and no `description`, `description_raw` or
+`effective_description` with such a word. Whatever core's Cards page counts as
+the issuer's fees and interest is not searched either: the same predicate,
+`isCardIssuerCharge` in `packages/core/src/analytics.ts` (its fee categories,
+and descriptions such as `ENC FINANC`, `MORA`, `ROTATIVO`, `ATRASO`, `IOF`,
+`ANUIDADE`), is applied to the categories, the operation type and the
+descriptions. The words (`NOT_A_PURCHASE`) are compared folded (no accents, lower
 case), for a transfer: `pix`, `ted`, `doc`, `tef` as words, `transf`; a bill:
 `boleto`, `bloqueto`, `fatura`, `invoice`, `mensalidade`, `convenio`,
 `arrecada`, `cobranca`, `pagamento`, `pagto`, `pgto`, `payment`, `bill` and

@@ -161,6 +161,13 @@ describe("company_web_lookup", () => {
     card.run("t-card-mensalidade", "Mensalidade escola inventada", null, "DEBIT", null);
     for (const [id, category] of [["t-card-cash-category", "Cash withdrawal"], ["t-card-fee-category", "Bank fees"], ["t-card-refund-category", "Refunds"], ["t-card-tax-category", "Taxes"]]) card.run(id, "LOJA CANARIO", null, "DEBIT", category);
     card.run("t-card-taxi", "TAXI CANARIO", null, "DEBIT", null);
+    // Issuer charges that Cards lists as fees or interest, said only in the description, with no category; and the
+    // operation type: a card's own is a purchase unless it names something else, such as a withdrawal.
+    for (const [id, text] of [["t-card-enc-financ", "ENC FINANC"], ["t-card-mora", "MORA"], ["t-card-rotativo", "ROTATIVO CANARIO"], ["t-card-atraso", "ATRASO"]]) card.run(id, text, null, "DEBIT", null);
+    for (const id of ["t-card-rail-saque", "t-card-rail-fee", "t-card-rail-cartao"]) card.run(id, "LOJA CANARIO", null, "DEBIT", null);
+    db.prepare("UPDATE transactions SET operation_type = 'CARTAO_SAQUE' WHERE id = 't-card-rail-saque'").run();
+    db.prepare("UPDATE transactions SET operation_type = 'CARTAO_ENCARGOS' WHERE id = 't-card-rail-fee'").run();
+    db.prepare("UPDATE transactions SET operation_type = 'CARTAO' WHERE id = 't-card-rail-cartao'").run();
     const overrides = db.prepare("INSERT INTO transaction_overrides (transaction_id, classification, category_name, updated_at) VALUES (?, ?, ?, '2026-08-20')");
     overrides.run("t-card-override-class", "internal_transfer", null);
     overrides.run("t-card-override-category", null, "Transfers");
@@ -323,6 +330,7 @@ describe("company_web_lookup", () => {
     assert.equal((await run("t-card-enriched")).searchedFor, "LOJA CANARIO");
     assert.equal((await run("t-card-pagamento")).searchedFor, "LOJA CANARIO");
     assert.equal((await run("t-card-taxi")).searchedFor, "TAXI CANARIO");
+    assert.equal((await run("t-card-rail-cartao")).searchedFor, "LOJA CANARIO");
     // Numbers that hold no CPF are the merchant's text as the statement gives it.
     for (const [id, name] of [["t-card-phone", "LOJA CANARIO TEL 11 91234-5678"], ["t-card-reference", "LOJA CANARIO 10/08/2026 123"], ["t-card-lettered", `LOJA CANARIO ${LETTERED}`]]) assert.equal((await run(id!)).searchedFor, name, id);
     // A payment to a company's CNPJ: the name stored beside it can be anything, so company_lookup answers it instead.
@@ -333,10 +341,11 @@ describe("company_web_lookup", () => {
     // classification of a transfer or a bill payment.
     for (const id of ["t-bank-text", "t-pix-method-person", "t-transfer-same-bank", "t-boleto", "t-card-pix", "t-card-pix-text", "t-card-ted", "t-card-boleto", "t-card-party",
       "t-card-boleto-text", "t-card-incoming", "t-card-untyped-direction", "t-card-accents", "t-card-bill-words", "t-card-bill-category", "t-card-override-class", "t-card-override-category", "t-card-pagamento-fatura",
-      "t-card-bank-transfer", "t-card-atm", "t-card-atm-text", "t-card-withdrawal-text", "t-card-invoice", "t-card-mensalidade", "t-card-cash-category", "t-card-fee-category", "t-card-refund-category", "t-card-tax-category"]) {
+      "t-card-bank-transfer", "t-card-atm", "t-card-atm-text", "t-card-withdrawal-text", "t-card-invoice", "t-card-mensalidade", "t-card-cash-category", "t-card-fee-category", "t-card-refund-category", "t-card-tax-category",
+      "t-card-enc-financ", "t-card-mora", "t-card-rotativo", "t-card-atraso", "t-card-rail-saque", "t-card-rail-fee"]) {
       assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     }
-    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO", "LOJA CANARIO TEL 11 91234-5678", "LOJA CANARIO 10/08/2026 123", `LOJA CANARIO ${LETTERED}`]);
+    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO", "LOJA CANARIO", "LOJA CANARIO TEL 11 91234-5678", "LOJA CANARIO 10/08/2026 123", `LOJA CANARIO ${LETTERED}`]);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {
