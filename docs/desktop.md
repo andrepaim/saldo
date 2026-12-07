@@ -251,14 +251,20 @@ chatting**. It says:
   registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a
   person's CPF, a name or an amount.
 - To find out what a business is, Saldo may also ask ChatGPT to search the web
-  for one name, and only for a credit card purchase: the merchant's name as
+  for one name. For a credit card purchase, that is the merchant's name as
   your card statement writes it, without an instalment number. The card
   network or the merchant writes that name and Saldo does not check it, so it
   is sent as written, with anything they put in it, such as a number, a date
-  or an amount. Apart from that name, nothing is sent in the search: not the
-  amount, date, account or category Saldo keeps for the purchase, nor anything
-  else from your ledger. A transfer, a bill, a cash withdrawal, a fee, a
-  refund, or a payment Saldo can tell went to a person is never searched.
+  or an amount. Saldo may also send the name of a person you paid by PIX or
+  transfer, as your bank wrote it, to find out whether a business trades under
+  that name: never their CPF, never a name with a digit in it, and never your
+  own name or another name Saldo knows as yours. Many people share a name, so
+  that answer may be about someone else, and the assistant should ask you
+  before categorizing on it. Apart from that one name, nothing is sent in the
+  search: not the amount, date, account, category or description Saldo keeps
+  for the payment, nor anything else from your ledger. A transfer between your
+  own accounts, a bill, a cash withdrawal, a fee, a refund or money you
+  received is never searched.
 - Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
   never given to the assistant.
 - The assistant cannot change anything by itself. It can propose category
@@ -431,9 +437,12 @@ you actually bought there, so check the proposal before you apply it.
 #### On the web
 
 A card purchase usually has no CNPJ, only the merchant's name as the card
-network sent it, such as "LOJA EXEMPLO". For those, and only those, the
-assistant can ask ChatGPT to search the web for what kind of business the name
-is. While it does, the answer shows **Looking on the web for what a company
+network sent it, such as "LOJA EXEMPLO". For those the assistant can ask
+ChatGPT to search the web for what kind of business the name is. A PIX or
+transfer to a person names only that person, yet many people paid that way are
+sole traders (MEI), professionals or service providers, so for those the
+assistant can also ask whether a business trades under the person's name
+([below](#a-person-you-paid)). While it does, the answer shows **Looking on the web for what a company
 is…**, and the pages the search cited are listed
 under the answer as **Sources**, each with its title and site. Clicking one
 opens it in your browser, never inside Saldo. The assistant is told to say
@@ -473,11 +482,11 @@ name can belong to more than one business.
   transaction, and not the conversation. The assistant cannot choose what is
   searched: it names one transaction, and Saldo reads the name. When Saldo
   will not search that transaction, the answer shows **Did not search the web:
-  Saldo only searches a card purchase's merchant**, and nothing is sent. The
+  Saldo does not search this transaction**, and nothing is sent. The
   search runs on ChatGPT's own search index rather than fetching pages live,
   and OpenAI's search service sees the name.
-- **People are not searched.** Saldo searches nothing for a payment to a CPF,
-  for a name that is yours or that your ledger has seen paid to or from a CPF,
+- **A card purchase that names a person is not searched.** Saldo searches
+  nothing for a card purchase whose text is a name that is yours or that your ledger has seen paid to or from a CPF,
   or one that holds a CPF, whether in the whole name or in the part of it that
   would be sent, in any of the descriptions stored for the purchase. Both are
   read cautiously: a known name also with any digits or signs glued to it
@@ -489,12 +498,30 @@ name can belong to more than one business.
   there was nothing to search, and asks you. A merchant's name can still be a
   person's own name (a small trader's, say) that Saldo has no way to
   recognize.
+- <a id="a-person-you-paid"></a>**A person you paid by PIX or transfer.** For
+  money going out to a CPF, Saldo may search the receiver's name, as your bank
+  stored it, to find out whether a business trades under it. Only that name is
+  sent, in its own fixed question and instructions that ask what business, if
+  any, trades under the name and never for personal details; never the CPF, the
+  description, the PIX message or anything else. The answer shows **Searched
+  the web for the name of the person you paid** (or **Could not search the web
+  for the name of the person you paid**). Saldo does not search, and sends
+  nothing, when the name is missing or has no letter, holds any digit (so a CPF
+  never goes), is yours or holds yours or the name of another person your
+  ledger has paid or been paid by through a CPF, when the payment reads as a
+  refund or return in any description, category or PIX message, when it is not
+  an expense now (a transfer between your own accounts or an investment, say),
+  when it is a boleto or on a credit card account, and for money you received.
+  Many people share a name, so a common name can match someone else: the
+  answer is a hint for you to confirm, and the assistant is told to ask you
+  before categorizing on it.
 - **Limits.** One question makes at most five web lookups. Saldo cannot limit
   how many searches ChatGPT runs for one; it rejects an answer that reports
   more than three, one larger than Saldo reads, one longer than about 1,500
   characters, or one that takes over 45 seconds, and Stop cancels it. A lookup
   that fails is just that: the answer shows **Could not look on the web for
-  what a company is**, and the assistant is told why and answers anyway.
+  what a company is** (for a person, **Could not search the web for the name of
+  the person you paid**), and the assistant is told why and answers anyway.
 - **Your sign-in is left alone.** A web lookup never renews or changes your
   ChatGPT sign-in. If the sign-in is about to be renewed, the lookup is not sent
   and the assistant is told it is not available right now; the chat renews the
@@ -1000,8 +1027,8 @@ returned but not saved), and given only when `SALDO_READ_ONLY` is off.
 is not a registry capability. It is a sealed lookup. The strict schema takes
 one `transactionId`. `searchedName` reads, before any request, one row of
 `classified_transactions` in one query. The counterparty's document comes
-first, with `counterpartyDocument` from `companies.ts`: a person's is
-`{ kind: "individual" }`, and a CNPJ is `{ kind: "company", note }` telling the
+first, with `counterpartyDocument` from `companies.ts`: a person's goes to
+`personSearched` (below), and a CNPJ is `{ kind: "company", note }` telling the
 model to use `company_lookup` (`USE_COMPANY_LOOKUP`), with no request, since
 the name stored beside a CNPJ can be anything the payer wrote. Otherwise only a
 card purchase is searched (`cardPurchase`, every field agreeing): account type
@@ -1111,9 +1138,36 @@ them by the space folding leaves for a dot or any other sign, followed by `de` o
 `3ª DE 10`, `3.ª DE 10`, `3 º DE 10` or `3RD OF 10`), the one sent or not.
 The Spending page's grouping (`cleanMerchant`) is unchanged. Nothing else of the transaction is read. Every such
 result is marked declined: the turn reports the call as `declined`, which the
-page shows as "Did not search the web: Saldo only searches a card purchase's
-merchant", apart from `done` (a search was made) and `failed`, and the model
-still reads the result. The search is
+page shows as "Did not search the web: Saldo does not search this
+transaction", apart from `done` (a search was made) and `failed`, and the model
+still reads the result.
+
+A person's document (`personSearched`) gives `{ kind: "person", name }` only
+when every rule holds, else `{ kind: "individual" }` with no request: money
+going out by `moneyGoesOut` (the direction rule `counterpartyDocument` reads
+the receiver by, exported from `companies.ts`); not a `CREDIT` account and no
+`boleto`/`bloqueto` in `operation_type` or the payment method; the view's
+effective `classification` (overrides included) is `expense`, the only one of
+core's `CLASSIFICATIONS` (`expense`, `income`, `internal_transfer`,
+`investment`, `debt_payment`, `other`) that can pay a business; the receiver's
+`name` from `payment_data_json` (never a description, the PIX `reason` or the
+document), NFC, `lookupName`, cut by `cutName` (the card path's cut), with a
+letter and, as stored, as a line and once cut, no `\p{N}` digit and nothing
+`containsCpf` or `mayHoldCpf` flags; not the owner's or another person's name
+by `knownPersonTest` (the card path's matcher, folded and as letters alone,
+a name of two words or more also inside a longer one) over `ownerNames` and
+`personNames` minus the receiver's own name in its folded and letters forms,
+since `personNames` (every name paid to or from a CPF) always holds it; and no
+description, category or PIX `reason` that `readsAsReturn` (the engine's
+`refundWords` or a word starting with one of `RETURN_STEMS`, folded, as
+letters alone and with two words joined). `lookupCompanyOnWeb` then calls the
+search with subject `"person"` and returns `{ kind: "individual",
+searchedFor, summary, sources, note: PERSON_NOTE }` (many people share a name;
+ask the owner before categorizing on it), or the lookup's error; the bridge
+marks the result `person` and the turn's `tool` event carries `about:
+"person"`, which the page shows as "Searched the web for the name of the
+person you paid" (or "Could not search the web for the name of the person you
+paid"). The card path is unchanged. The search is
 `createWebSearch`: one Responses request through the same client and session,
 under the turn's `connectionId`, model and abort signal, with `refresh: false`
 and `maxBytes`. With `refresh: false` the session's `accessToken` returns the
@@ -1125,7 +1179,9 @@ refresh either. The lookup then says "The web lookup is not available right
 now. Try again in a moment." Its body comes only from
 `webLookupRequest` in `chatgpt/protocol.ts`: `model`, the fixed
 `WEB_LOOKUP_INSTRUCTIONS`, one user item (`webLookupQuestion`: the name as a
-JSON string inside fixed words), `tools: [{ type: "web_search",
+JSON string inside fixed words), or for `subject: "person"` the fixed
+`PERSON_LOOKUP_INSTRUCTIONS` and `personLookupQuestion` instead (any other
+subject throws), `tools: [{ type: "web_search",
 external_web_access: false, search_context_size: "low" }]`, `store: false`,
 `stream: true`; the body is frozen and recorded in a `WeakSet`, and the client
 refuses to send any body that offers a hosted tool (anything but function
