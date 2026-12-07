@@ -1144,8 +1144,8 @@ describe("company_web_lookup", () => {
       // (Round 5: an answer that says CPF is now a lookup error whole; two such answers moved to the round 5 test.)
       for (const [summary, kept] of [[`A sole trader, ${formatted}.`, `A sole trader, ${LEFT}.`], [`Registered under ${listed}.`, `Registered under ${LEFT}.`],
         [`Listed as ${base.slice(0, 3)} ${base.slice(3, 6)} ${base.slice(6)} ${check}.`, `Listed as ${LEFT}.`], [`Listed as ${base.slice(0, 3)}/${base.slice(3, 6)}_${base.slice(6)}·${check}.`, `Listed as ${LEFT}.`],
-        [`Doc: ${base} (DV: ${check})`, `Doc: ${LEFT} (DV: ${check})`], [`See https://listing.example/q?doc=${base}&dv=${check}.`, `See https://listing.example/q?doc=${LEFT}&dv=${check}.`],
-        [`See https://listing.example/q?doc=${base}&dv=${check} for the listing.`, `See https://listing.example/q?doc=${LEFT}&dv=${check} for the listing.`],
+        // (Round 6: an answer that says DV and two digits is now a lookup error whole; three such answers moved to the round 6 test.)
+        [`See https://listing.example/q?doc=${base}&n=${check}.`, `See https://listing.example/q?doc=${LEFT}&n=${check}.`],
         // Round 4: a run joins digits through one sign at most, so the area code before ") " stays (it was left out with
         // the number in round 3).
         [`Call (11) 91234-5678 or see the CNPJ ${BAKERY}.`, `Call (11) ${LEFT} or see the CNPJ ${LEFT}.`]] as const) {
@@ -1321,6 +1321,57 @@ describe("company_web_lookup", () => {
       for (const title of [`Cadastro CPF ${groups[0]}.${groups[1]}.${groups[2]}-**`, `Cadastro ${groups[0]}.${groups[1]}.${groups[2]}-**`]) {
         assert.equal(webSource("https://listing.example/e", title), null, title);
       }
+    });
+
+    it("round 6: never uses an answer or a source that gives DV and two digits, and takes out masks inside emphasis or a filename", async () => {
+      const MAY_HOLD = "The web lookup's answer held a number that may be a person's CPF, so it was left out.", LEFT = "[number left out]";
+      const reply = (summary: string, sources: Array<{ title: string; url: string }> = []) => async (transactionId: string) => {
+        const call = await createToolBridge(capabilities, read, { webLookup: async () => ({ ok: true, summary, sources }) })
+          .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) });
+        return { output: JSON.parse(call.output), sources: call.sources };
+      };
+      const both = [["t-trader", "individual", "Thessaly Brumwick"], ["t-card", "company", "LOJA CANARIO"]] as const;
+      const groups = [PERSON.slice(0, 3), PERSON.slice(3, 6), PERSON.slice(6, 9), PERSON.slice(9)], base = PERSON.slice(0, 9), check = PERSON.slice(9);
+      const bicycles = { title: "Bicycle repairs", url: "https://bikes.example/tb" };
+      // Codex's answer, built here from an invented CPF: a generic caption, the base's last group after a space, and the
+      // check digits after "DV". Then the label in other spellings, and the three answers round 3 kept with the base left out.
+      for (const summary of [`Inscri\u00e7\u00e3o: ${groups[0]}.${groups[1]}. ${groups[2]} (DV: ${groups[3]}).`, `Ficha ${groups[0]}.${groups[1]}. ${groups[2]}, d.v. ${check}.`,
+        `Ref. ${groups[2]} D-V ${check[0]} ${check[1]}.`, `See %44%56%3A%20${check}.`,
+        `Doc: ${base} (DV: ${check})`, `See https://listing.example/q?doc=${base}&dv=${check}.`, `See https://listing.example/q?doc=${base}&dv=${check} for the listing.`]) {
+        for (const [id, kind, searchedFor] of both) {
+          assert.deepEqual((await reply(summary, [bicycles])(id)).output, { transactionId: id, kind, searchedFor, error: MAY_HOLD }, `${id}: ${summary}`);
+        }
+      }
+      // A source whose title or URL says DV and two digits, as given or decoded, is dropped.
+      for (const [url, title] of [["https://listing.example/a", `Inscri\u00e7\u00e3o: ${groups[0]}.${groups[1]}. ${groups[2]} (DV: ${check})`], [`https://listing.example/b?dv=${check}`, "Listing"],
+        [`https://listing.example/c/D.V.%20${check}`, "Listing"], [`https://listing.example/d/dv%253D${check}`, "Listing"]]) assert.equal(webSource(url!, title!), null, `${title} ${url}`);
+      for (const [id] of both) {
+        const { output } = await reply("A sole trader who repairs bicycles, fairly sure.", [{ title: `Inscri\u00e7\u00e3o (DV: ${check})`, url: "https://listing.example/a" }, bicycles])(id);
+        assert.deepEqual(output.sources, [bicycles], id);
+      }
+      // An ordinary answer without DV, and words that only hold its letters, are unaffected.
+      for (const kept of ["Open since 2015 with 12 staff; it sells DVDs and DVD players, 2 for 30.", "Its owner, Davi Vasconcelos, opened it in 2019 at number 25."]) {
+        for (const [id] of both) assert.equal((await reply(kept, [bicycles])(id)).output.summary, kept, `${id}: ${kept}`);
+      }
+      assert.deepEqual(webSource("https://dvd.example/loja/25", "DVD shop 25"), { title: "DVD shop 25", url: "https://dvd.example/loja/25" });
+      // Codex's pair: a mask inside Markdown emphasis in the answer, and the complementary one after a filename's
+      // underscore and before its extension in a citation's URL. The answer's is taken out; the URL is dropped.
+      const emphasis = `Documento **XXX.${groups[1]}.${groups[2]}-XX**.`, file = `https://listing.example/fichas/comprovante_${groups[0]}.XXX.XXX-${groups[3]}.pdf`;
+      for (const [id, kind, searchedFor] of both) {
+        const { output, sources } = await reply(emphasis, [{ title: "Comprovante", url: file }, bicycles])(id);
+        assert.deepEqual([output.kind, output.searchedFor, output.summary], [kind, searchedFor, `Documento **${LEFT}**.`], id);
+        assert.deepEqual(output.sources, [bicycles], id);
+        assert.deepEqual(sources, output.sources);
+        assert.ok(![groups[1], groups[2], file].some((part) => JSON.stringify(output).includes(part)), id);
+      }
+      // The same masks in other formatting: underscore emphasis, a hyphen before them, a title; each taken out or dropped.
+      for (const [masked, kept] of [[`__XXX.${groups[1]}.${groups[2]}-XX__`, `__${LEFT}__`], [`_${groups[0]}.XXX.XXX-${groups[3]}_`, `_${LEFT}_`], [`ficha-${groups[0]}.XXX.XXX-${groups[3]}.pdf`, `ficha-${LEFT}.pdf`]]) {
+        assert.equal((await reply(`Listed as ${masked}.`)("t-trader")).output.summary, `Listed as ${kept}.`, masked);
+        assert.deepEqual(webSource("https://listing.example/f", `Ficha ${masked}`), { title: `Ficha ${kept}`, url: "https://listing.example/f" }, masked);
+      }
+      assert.equal(webSource(`https://listing.example/g/ficha-${groups[0]}.XXX.XXX-${groups[3]}.pdf`, "Listing"), null);
+      // A row of mask characters alone shows no digit, so it is no masked CPF: a form's blank and a rating stay.
+      for (const kept of ["Fill in ___________ and sign.", "Rated *********** by its customers."]) assert.equal((await reply(kept)("t-trader")).output.summary, kept, kept);
     });
 
     it("tells the model, in the tool's description, that a person may be searched by name and never by CPF", () => {
