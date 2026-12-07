@@ -570,7 +570,9 @@ so they never get web search. The lookup is sealed instead:
     number and document, an account's holder tax number) nor any document on
     the owner's side of a payment (read as the names above are), equal to one
     stored whole or matching, position by position, one stored masked or
-    incomplete.
+    incomplete. A document typed CNPJ or of a CNPJ's shape (fourteen places,
+    `**.***.***/****-**` too) is a company's and never compared with the
+    receiver's CPF, and a masked document that shows no digit matches nothing.
     A masked, incomplete or missing document on either side stops it, so a
     self-transfer the name check misses, such as one to an abbreviated name,
     is not searched;
@@ -698,14 +700,19 @@ so they never get web search. The lookup is sealed instead:
   `c p f`, inside a name such as `CPF_` or `nr_cpf`, as given or
   percent-decoded) is a lookup error, and a source whose title or address
   mentions it is dropped; only `cpf` with a letter right before or after it,
-  as in `cpfl-energia`, does not count. Every CPF written with some of its digits masked (`***.982.247-**`,
-  `529.***.***-25`, with `*`, `x`, a bullet, `#` or `_`) is left out of an
-  answer and a source's title first, so two masked fields never add up to a
-  whole CPF. Then every number of nine digits or more in an answer, its digits
+  as in `cpfl-energia`, does not count. So is an answer, and so is dropped a
+  source, that says the label DV (`DV`, `d.v.`, `dv=`, a CPF's check digits)
+  followed by two digits, whatever comes before it (`Inscrição: … (DV: 25)`).
+  Every CPF written with some of its digits masked (`***.982.247-**`,
+  `529.***.***-25`, with `*`, `x`, a bullet, `#` or `_`, showing at least one
+  digit, inside Markdown emphasis or a file name too, `**XXX.982.247-XX**`,
+  `comprovante_529.XXX.XXX-25.pdf`) is left out of an
+  answer and a source's title first, and a source whose address holds one is
+  dropped, so two masked fields never add up to a whole CPF. Then every number of nine digits or more in an answer, its digits
   apart by one sign or space or none, in any script, is left out and shown as
   `[number left out]`: a CPF's first nine digits are such a number as it is
-  normally written, even with its check digits given apart (`doc=…&dv=…`,
-  "DV: 25"), while numbers apart by a longer gap, such as "2024–2025, 3D", stay.
+  normally written, even with its check digits given apart (`doc=…&n=…`),
+  while numbers apart by a longer gap, such as "2024–2025, 3D", stay.
   A number of nine digits or more with a letter or digit right against it
   ("2024–2025 3D printing") cannot be taken out without splitting a word, so
   that answer is a lookup error ("The web lookup's answer held a long number

@@ -519,7 +519,8 @@ digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is
   never searched), when the payer's document is not a whole CPF or a whole
   CNPJ, or is the receiver's, when the receiver's CPF is one Saldo stores for
   you or one your side of any payment shows (paying out or being paid), or one
-  a masked or incomplete document of yours could be, when the payment
+  a masked or incomplete document of yours could be (one that shows no digit,
+  or a company's CNPJ, masked or not, is never compared), when the payment
   (its PIX message included) plainly says it is between your own accounts
   ("Same person transfer", "mesma titularidade", "mesmo titular", "conta
   própria", "own account"), when your
@@ -544,7 +545,8 @@ digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is
   characters, one that may still hold a CPF once every number of nine digits
   or more is left out of it (shown as `[number left out]`; a source whose
   title or address holds such a number is dropped instead), one that mentions
-  the word CPF in any spelling (a source that does is dropped), one whose long
+  the word CPF in any spelling or the label DV followed by two digits (a
+  source that does is dropped), one whose long
   number is glued to a word ("2024–2025 3D printing", which taking it out
   would split), or one that takes
   over 45 seconds, and Stop cancels it. A lookup
@@ -1199,9 +1201,12 @@ core's `ownerDocuments` (`identities.tax_number`, `identities.document`,
 `documentNumber.value` of the owner-side party of every payment, as for its
 names below) by `mayBeOwners`: equal to one held whole
 (eleven digits or more once bare), or `compatible` position by position with
-one masked or incomplete (a pattern of another length: each run of visible
-digits found in it), a whole CNPJ never counting unless it is labelled
-`CPF`, when it is compared as a CPF; no
+one masked or incomplete that shows at least one digit (a pattern of another
+length: each run of visible digits found in it), a company's document
+(`companyDocument`: a whole CNPJ, one of a CNPJ's 2-3-3-4-2 shape or fourteen
+places once bare, masked or not, or one typed `CNPJ` that is not eleven
+places; both readers keep the document's type) never counting unless it is
+labelled `CPF`, when it is compared as a CPF; no
 description, category, PIX `reason`, `operation_type` or payment method
 matches `OWN_TRANSFER` (core's `SAME_OWNER_TRANSFER_PHRASES`, `mesmo
 titular`, `conta propria`, `contas proprias`, `own account(s)`, words apart or
@@ -1258,11 +1263,15 @@ ask the owner before categorizing on it), or the lookup's error. For a person
 and a card purchase alike, `lookupCompanyOnWeb` replaces every masked CPF in
 a summary that `saysCpf` in any of its `decodings` (`CPF_LABEL` in folded
 text: `c ?p ?f` with no letter right before or after it, so `nr_cpf`,
-`CPF_529`, `C.P.F.` count and `cpfl-energia` does not) is the error
-`MAY_HOLD_CPF` first. Otherwise it replaces every masked CPF in
-a summary (`MASKED_CPF`: a CPF's 3-3-3-2 shape whose places are digits or the
-mask characters `*`, `x`, `X`, `•`, `#`, `_`, hiding at least one digit, such
-as `***.982.247-**`), and then every run of nine digits or more
+`CPF_529`, `C.P.F.` count and `cpfl-energia` does not) or `saysCheckDigits`
+(`DV_DIGITS` in folded text: `d ?v ?` and two digits, with no letter right
+before it, so `(DV: 25)`, `d.v. 25` and `dv=25` count and `DVD` does not) is
+the error `MAY_HOLD_CPF` first. Otherwise it replaces every masked CPF in
+a summary (`MASKED_CPFS`: a CPF's 3-3-3-2 shape whose places are digits or the
+mask characters `*`, `x`, `X`, `•`, `#`, `_`, with no letter or digit right
+before or after it, so inside emphasis or a file name too, counted by
+`maskedCpf` only when it shows at least one digit and hides at least one,
+such as `***.982.247-**`), and then every run of nine digits or more
 (`LONG_NUMBER`: `\p{N}` digits, each apart from the next by nothing or by one
 character that is neither a letter nor a digit, so a CPF's first nine digits
 as written, and any longer number; a longer gap such as `, ` ends the run)
@@ -1273,10 +1282,10 @@ answer is the error `GLUED_NUMBER` instead), and then gives the error
 (as given and percent-decoded up to three times, each run of valid escapes
 decoded on its own so a stray `%` changes nothing, stopping once stable and
 never throwing, each also with `+` read as a space) that still holds such a
-run, the label (`saysCpf`) or a masked CPF, or that `containsCpf` (NFKC) or
+run, either label (`saysCpf`, `saysCheckDigits`) or a masked CPF, or that `containsCpf` (NFKC) or
 `mayHoldCpf` flags, and any text that still changes after the third
 decoding. `webSource` first drops a citation whose title, as given or
-decoded, holds such a run or the label (`longNumberOrCpf`), then takes the
+decoded, holds such a run or either label (`longNumberOrCpf`), then takes the
 masked CPFs out of the title, then drops a
 citation whose title, or whose URL as given or serialized, `mayHoldNumber`
 flags; a URL part that says `cpf` is dropped too, but not one where a letter
