@@ -86,10 +86,11 @@ const targetOf = (rule: Rule) => {
 const ruleText = (rule: Rule) => `“${rule.description}”${scopeOf(rule) ? ` (${scopeOf(rule)})` : ""} → ${targetOf(rule)}`;
 // `changes` counts only what this rule itself changes; the rest of the proposal can change a match it leaves. "None will
 // change" only when nothing else can (`alone`: the proposal is this rule and nothing more), or when the sample holds
-// every match and none of those this rule leaves moves.
+// every match and none of them moves, whatever its outcome (one that keeps its own category can still take another
+// rule's type).
 const matchCount = ({ count, changes, own, proposal, sample }: NonNullable<Rule["preview"]>, alone: boolean) => [
   count ? `Matches ${plural(count, "transaction")} now${changes ? `; ${changes} will change` : count === own + proposal ? ""
-    : !alone && (sample.length < count || sample.some((match) => match.outcome === "same" && movedOf(match).length > 0)) ? "; this rule adds no change beyond the rest of this proposal"
+    : !alone && (sample.length < count || sample.some((match) => movedOf(match).length > 0)) ? "; this rule adds no change beyond the rest of this proposal"
     : "; none will change"}.` : "Matches no transaction now.",
   own ? `${own === 1 ? "1 keeps the category or type set for it" : `${own} keep the category or type set for them`}.` : "",
   proposal ? `${proposal === 1 ? "1 is" : `${proposal} are`} already changed above.` : "",

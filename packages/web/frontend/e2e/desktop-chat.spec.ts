@@ -930,6 +930,40 @@ test.describe("desktop chat", () => {
       await expect(card).toContainText("Discarded. Nothing was changed.");
     });
 
+    test("a rule whose matches move only by another rule, one of them keeping its own category, never says none will change", async ({ page }) => {
+      await acceptNotice(page);
+      // The reviewer's case: a category rule matches two bookshop rows, neither of which it changes. One keeps its own
+      // category, and the other rule, only for PIX, changes that one's type.
+      const description = "Invented Bookshop", rulesTitle = "Invented: the bookshop";
+      const rows = [{ id: "e2e-bookshop-pix", rail: "PIX", amount: -60 }, { id: "e2e-bookshop-card", rail: null, amount: -45 }]
+        .map((row) => ({ ...row, account: "bank", date: daysAgo(3), description, category: "Shopping", type: "DEBIT" }));
+      for (const row of rows) expect((await page.request.post(controlUrl("/transactions"), { data: row })).ok()).toBe(true);
+      const own = await page.request.patch("/api/transactions/e2e-bookshop-pix", { headers: MARKER, data: { category: "Food and drinks" } });
+      expect(own.ok()).toBe(true);
+      try {
+        const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle,
+          rules: [{ description, category: "Shopping" }, { description, classification: "other", rail: "PIX" }] } });
+        expect(drafted.ok()).toBe(true);
+        const id = (await drafted.json()).batchId as string;
+        await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "Here it is.") }) } });
+        await page.goto("/#chat");
+        await ask(page, "The bookshop?");
+        const card = page.getByRole("region", { name: rulesTitle });
+        const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
+        await expect(rules.nth(0).locator("tbody tr")).toHaveCount(2);
+        // Apply moves the row that keeps its own category, as its line says, so the count cannot say "none will change".
+        await expect(rules.nth(0).locator("tbody tr", { hasText: "R$60.00" }).locator(".chat-proposal-outcome")).toHaveText("Expense → Other; no longer counted as spending");
+        await expect(rules.nth(0)).toContainText("Matches 2 transactions now; this rule adds no change beyond the rest of this proposal. 1 keeps the category or type set for it.");
+        await expect(rules.nth(0)).not.toContainText("none will change");
+        await expect(rules.nth(1)).toContainText("Matches 1 transaction now; 1 will change.");
+        await card.getByRole("button", { name: "Discard" }).click();
+        await expect(card).toContainText("Discarded. Nothing was changed.");
+      } finally {
+        expect((await page.request.post(`/api/change-batches/${(await own.json()).batchId}/undo`, { headers: MARKER })).ok()).toBe(true);
+        for (const row of rows) await page.request.fetch(controlUrl("/transactions"), { method: "DELETE", data: { id: row.id } });
+      }
+    });
+
     test("names as new only the categories the server says applying would create", async ({ page }) => {
       await acceptNotice(page);
       const id = await draft(page.request, { title: "Invented: server decides what is new", createCategories: ["Invented Declared"], changes: [{ transactionId: seeded.uncategorized.id, category: "Invented Declared" }] });
