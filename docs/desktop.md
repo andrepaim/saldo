@@ -525,8 +525,9 @@ name can belong to more than one business.
   description, category, PIX message or payment type (`PIX_DEVOLUCAO`,
   "Ressarcimento", "Restituição"), when it is not an expense now (a transfer between your own
   accounts or an investment, say), when it is on a credit card account, and
-  for money you received. An answer that reports no web search is not used
-  and shows as a lookup that could not search. Many people share a name, so a
+  for money you received. An answer that reports no web search that
+  completed (none, or only one that failed) is not used and shows as a lookup
+  that could not search. Many people share a name, so a
   common name can match someone else: the answer is a hint for you to
   confirm, and the assistant is told to ask you before categorizing on it.
 - **Limits.** One question makes at most five web lookups. Saldo cannot limit
@@ -1203,9 +1204,14 @@ as a line and once cut; and no description, category, PIX `reason`,
 `operation_type` or payment method that `readsAsReturn` (the card path's
 `REFUND_WORDS`, the engine's `refundWords` or a word starting with one of
 `RETURN_STEMS`, folded, as letters alone and with two words joined).
-`createWebSearch` returns a person's completed answer that reports no
-`web_search_call` as an error ("The web lookup answered without searching the
-web, so its answer was left out."). `lookupCompanyOnWeb` then calls the
+`createWebSearch` returns a person's completed answer with no
+`web_search_call` that completed (`completedSearch`: in the output it reads,
+the completed list or else the streamed items, one whose `status` is
+`completed`, or that has no `status` and whose action `webSearchAction` reads
+as a known type; one `failed`, only started or known only from a progress
+event does not count) as an error ("The web lookup answered without searching
+the web, so its answer was left out."); every search reported, whatever its
+status, still counts toward `MAX_SEARCHES`. `lookupCompanyOnWeb` then calls the
 search with subject `"person"` and returns `{ kind: "individual",
 searchedFor, summary, sources, note: PERSON_NOTE }` (many people share a name;
 ask the owner before categorizing on it), or the lookup's error. For a person

@@ -31,7 +31,7 @@
  * What the search says goes back to the chat's model as data, with the sources taken only from the response's own
  * citations, never from its text. Limits enforced here, on the stream: a response that reports more than three searches
  * is rejected (OpenAI runs the searches; Saldo cannot cap how many), and so is one over a byte or item budget, an answer
- * over its length or past a deadline, and a person's answer that reports no search at all; the turn's Stop ends it. An
+ * over its length or past a deadline, and a person's answer that reports no search that completed; the turn's Stop ends it. An
  * answer or a source that may hold a CPF is never returned. Anything unexpected is a lookup error, never a failure of
  * the turn.
  */
@@ -245,6 +245,13 @@ const MESSAGES = {
 const refusesWebSearch = (error: AssistantError) => error.detail.code === "subscription_sharing_unsupported_capability" || error.code === "entitlement"
   || (error.code === "rejected" && error.detail.status !== 401 && /^tools|^include/.test(error.detail.param ?? ""));
 
+/** Whether a finished output item is a web search that completed: a `web_search_call` whose status is `completed`, or
+ * that has no status at all but reports what it did (an action of a known type, by protocol.ts's webSearchAction). One
+ * whose status is anything else (`failed`, `in_progress`, `searching`), or a search known only from a progress event,
+ * is no evidence that the web was searched. */
+const completedSearch = (item: OutputItem) => item.type === "web_search_call"
+  && (item.status === "completed" || ((item.status === undefined || item.status === null) && webSearchAction(item).action !== "unknown"));
+
 /** The sealed search on the plan channel, under the turn's connection, with our own limits on the stream. */
 export function createWebSearch(options: { provider: ResponsesProvider; model: string; connectionId?: string; deadlineMs?: number; onReport?: (report: WebLookupReport) => void }): WebSearch {
   return async (name, signal, subject) => {
@@ -315,9 +322,9 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       report.actionTypes = output.filter((item) => item.type === "web_search_call").map((item) => webSearchAction(item).action);
       report.searches = searchCount();
       if (report.searches > MAX_SEARCHES) { stopped = "searches"; return finish(fail(MESSAGES.searches)); }
-      // A person's answer that reports no search is not from the web: the person is never told one ran. (A merchant's
-      // answer is used as before.)
-      if (subject === "person" && report.searches === 0) return finish(fail(MESSAGES.unsearched));
+      // A person's answer with no search that completed is not from the web: the person is never told one ran. (A
+      // merchant's answer is used as before.) Every search that started still counts toward the limit above.
+      if (subject === "person" && !output.some(completedSearch)) return finish(fail(MESSAGES.unsearched));
       // A function call cannot come from a request that offers none: whatever it is, it is not used.
       if (output.some((item) => item.type === "function_call")) return finish(fail(MESSAGES.unexpected));
       const messages = output.filter((item) => item.type === "message");

@@ -1152,6 +1152,33 @@ describe("company_web_lookup", () => {
       // With a search reported, the person's answer is used.
       const { provider } = fakeProvider(await parsed(sealedEvents()));
       assert.equal((await searchFor(provider).search("Thessaly Brumwick", undefined, "person")).ok, true);
+      // Person round 2: a search that failed, or one only started, is no search; every one still counts toward the limit.
+      const ended = (searches: unknown[], streamedOnly = false) => fakeProvider([
+        ...searches.map((item) => ({ type: "item", item }) as StreamEvent), { type: "text", delta: "Unknown." }, { type: "completed", output: (streamedOnly ? [] : [...searches, cited("Unknown.")]) as OutputItem[] },
+      ]).provider;
+      const failedSearch = { type: "web_search_call", id: "ws_f", status: "failed", action: { type: "search", query: "x" } };
+      const startedSearch = { type: "web_search_call", id: "ws_s", status: "in_progress" };
+      const unknownAction = { type: "web_search_call", id: "ws_u" };
+      for (const searches of [[failedSearch], [startedSearch], [unknownAction], [failedSearch, startedSearch, unknownAction]]) {
+        const { search: run, reports } = searchFor(ended(searches));
+        assert.deepEqual(await run("Thessaly Brumwick", undefined, "person"), { ok: false, error: "The web lookup answered without searching the web, so its answer was left out." }, JSON.stringify(searches));
+        assert.equal(reports[0]!.searches, searches.length);
+      }
+      // Only progress events, never a finished search item: no search either.
+      const progressOnly = searchFor(fakeProvider(await parsed([{ type: "response.web_search_call.in_progress", item_id: "ws_p" }, { type: "response.web_search_call.completed", item_id: "ws_p" },
+        textDelta("Unknown."), itemDone(cited("Unknown."), 0), completed([cited("Unknown.")])])).provider);
+      assert.equal((await progressOnly.search("Thessaly Brumwick", undefined, "person")).ok, false);
+      assert.equal(progressOnly.reports[0]!.searches, 1);
+      // Three searches that failed and a fourth: over the limit, whatever their status.
+      const many = [1, 2, 3, 4].map((index) => ({ ...failedSearch, id: `ws_${index}` }));
+      assert.deepEqual(await searchFor(ended(many)).search("Thessaly Brumwick", undefined, "person"), { ok: false, error: `The web lookup reported more than ${MAX_SEARCHES} searches, so its answer was left out.` });
+      // A completed search, or one with no status that reports its action, streamed or listed, is a search; a merchant's
+      // answer is used whatever its searches say.
+      for (const searches of [[failedSearch, { ...failedSearch, id: "ws_c", status: "completed" }], [{ type: "web_search_call", id: "ws_n", action: { type: "search", query: "x" } }]]) {
+        assert.equal((await searchFor(ended(searches)).search("Thessaly Brumwick", undefined, "person")).ok, true, JSON.stringify(searches));
+        assert.equal((await searchFor(ended(searches, true)).search("Thessaly Brumwick", undefined, "person")).ok, true, `${JSON.stringify(searches)}, streamed`);
+      }
+      assert.equal((await searchFor(ended([failedSearch])).search("LOJA CANARIO")).ok, true);
       // Through the whole turn, the person sees a failed lookup, never a search.
       const { assistant, mains } = harness([toolRequest(lookup("t-trader")), answer("I could not tell.")], () => sseResponse([
         { type: "response.created", response: { id: "resp_web", status: "in_progress" } }, textDelta("Unknown."), itemDone(cited("Unknown."), 0), completed([cited("Unknown.")]),
