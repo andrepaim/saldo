@@ -176,15 +176,27 @@ export type WebSearchOutcome = { ok: true; summary: string; sources: WebSource[]
 /** One sealed search for a name: a card purchase's merchant unless `subject` says a person. It never throws. */
 export type WebSearch = (name: string, signal?: AbortSignal, subject?: LookupSubject) => Promise<WebSearchOutcome>;
 
+/** Whether text may hold a CPF, read both ways core reads one (containsCpf on its compatibility forms folded, NFKC, and
+ * mayHoldCpf), for what the web lookup returns: a sole trader's listing can print the owner's or anyone's CPF. */
+const mayBeCpf = (text: string) => containsCpf(text.normalize("NFKC")) || mayHoldCpf(text);
+/** A URL with its percent escapes decoded: as UTF-8 when it decodes so, and byte by byte otherwise, so an escaped digit
+ * or separator reads as itself. */
+const percentDecoded = (url: string) => {
+  try { return decodeURIComponent(url); } catch { return url.replace(/%([0-9a-f]{2})/gi, (_escape, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))); }
+};
+export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
+
 /** A source that may be shown and opened: https, no credentials, its URL as serialized (the one opened) at most MAX_URL
  * characters, its title cleaned or else its host, at most MAX_TITLE characters, never cut inside a character. Applied
  * to its own result it changes nothing, so a second check keeps the same list. Nothing in it is text the tool bridge's
  * path masking would change, so the model reads the very list the person is shown: a URL that looks like it holds a
- * file path is dropped, and such a title gives way to the host. */
+ * file path is dropped, and such a title gives way to the host. A source whose title or URL, as given, serialized or
+ * percent-decoded, may hold a CPF (mayBeCpf) is dropped too: a CPF never reaches the model or the person. */
 export function webSource(url: string, title: string | null): WebSource | null {
   if (url.length > MAX_URL) return null;
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
+  if ([url, parsed.href].some((text) => mayBeCpf(text) || mayBeCpf(percentDecoded(text))) || (title !== null && mayBeCpf(title))) return null;
   const unmasked = (text: string) => sanitizeToolValue(text) === text;
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname || parsed.href.length > MAX_URL || !unmasked(parsed.href)) return null;
   const bound = (text: string) => { let cut = text.slice(0, MAX_TITLE); if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); return cut.trim(); };
@@ -521,8 +533,11 @@ export async function lookupCompanyOnWeb(db: SqliteDatabase, args: z.infer<typeo
   const person = searched.kind === "person", kind = person ? "individual" : "company", marked = person ? { person: true } : {};
   const outcome = person ? await search(searched.name, signal, "person") : await search(searched.name, signal);
   // A lookup error is the call's result for the model, and a failed lookup for the person.
-  if (!outcome.ok) return { value: { transactionId, kind, searchedFor: searched.name, error: outcome.error }, sources: [], failed: true, ...marked };
-  // Checked here whatever the search returned, so the model and the person get the same list.
+  const failed = (error: string) => ({ value: { transactionId, kind, searchedFor: searched.name, error }, sources: [], failed: true, ...marked });
+  if (!outcome.ok) return failed(outcome.error);
+  // An answer that may hold a CPF is not used: the model and the person both get only this result.
+  if (typeof outcome.summary !== "string" || mayBeCpf(outcome.summary)) return failed(MAY_HOLD_CPF);
+  // Checked here whatever the search returned, so the model and the person get the same list, none of it holding a CPF.
   const sources = checkedSources(Array.isArray(outcome.sources) ? outcome.sources : []);
   return { value: { transactionId, kind, searchedFor: searched.name, summary: outcome.summary, sources, note: person ? PERSON_NOTE : NOTE }, sources, ...marked };
 }

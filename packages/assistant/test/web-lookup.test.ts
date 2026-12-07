@@ -27,7 +27,7 @@ import { createToolBridge } from "../src/tools.js";
 import { MAX_TURN_TOOL_CHARS, runTurn } from "../src/turn.js";
 import {
   COMPANY_WEB_LOOKUP_TOOL, createWebSearch, MAX_ITEMS, MAX_RESPONSE_BYTES, MAX_SEARCHES, MAX_SOURCES, MAX_SUMMARY_CHARS, MAX_WEB_LOOKUPS_PER_TURN, NOT_AVAILABLE, PERSON_NOTE, USE_COMPANY_LOOKUP,
-  type WebLookupReport, type WebSearch,
+  type WebLookupReport, type WebSearch, webSource,
 } from "../src/web-lookup.js";
 import { answer, callItem, chunked, completed, connectedStore, encoder, frames, itemDone, type Recorded, recordingFetch, RESPONSES, sseResponse, textDelta, TOKEN, toolRequest } from "./helpers.js";
 
@@ -748,6 +748,46 @@ describe("company_web_lookup", () => {
       assert.equal(events.at(-1)?.type, "done");
       assert.deepEqual(outputs(mains()[1]!.json), [{ transactionId: "t-trader", kind: "individual", searchedFor: "Thessaly Brumwick", error: "ChatGPT's web lookup could not be reached. Try again later." }]);
       assert.deepEqual(events.filter((event) => event.type === "tool"), [{ type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "started" }, { type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "failed", about: "person" }]);
+    });
+
+    it("never returns a CPF: an answer that may hold one is a lookup error, and a source whose title, URL or encoded URL may hold one is dropped", async () => {
+      // Invented CPF-shaped values, built here: one with check digits, formatted and bare.
+      const listed = cpf("102938475"), formatted = dottedCpf(listed);
+      const encoded = formatted.replace(/\./g, "%2E").replace("-", "%2D");
+      const reply = (summary: string, sources: Array<{ title: string; url: string }> = []) => async (transactionId: string) => {
+        const call = await createToolBridge(capabilities, read, { webLookup: async () => ({ ok: true, summary, sources }) })
+          .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) });
+        return { output: JSON.parse(call.output), sources: call.sources, ok: call.ok };
+      };
+      // The summary, formatted, bare, spaced or in full-width digits: the person's lookup and the card's alike.
+      const wide = [...listed].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
+      for (const summary of [`A sole trader, CPF ${formatted}.`, `Registered under ${listed}.`, `Listed as ${listed.slice(0, 3)} ${listed.slice(3, 6)} ${listed.slice(6, 9)} ${listed.slice(9)}.`, `Documento ${wide}.`]) {
+        for (const [id, kind, searchedFor] of [["t-trader", "individual", "Thessaly Brumwick"], ["t-card", "company", "LOJA CANARIO"]] as const) {
+          const { output, sources, ok } = await reply(summary, [{ title: "Invented", url: "https://bikes.example/tb" }])(id);
+          assert.deepEqual(output, { transactionId: id, kind, searchedFor, error: "The web lookup's answer held a number that may be a person's CPF, so it was left out." }, summary);
+          assert.equal(sources, undefined, "the person is shown no source");
+          assert.equal(ok, false, "a lookup error");
+          assert.ok(!JSON.stringify(output).includes(listed.slice(0, 9)));
+        }
+      }
+      // Sources: the title, the URL, and the URL with its separators percent-encoded each hold the CPF; only the clean one stays.
+      const cited = [
+        { title: `Ficha CPF ${formatted}`, url: "https://listing.example/a" },
+        { title: "Listing", url: `https://listing.example/p/${listed}` },
+        { title: "Listing", url: `https://listing.example/q?doc=${formatted}` },
+        { title: "Listing", url: `https://listing.example/r?doc=${encoded}` },
+        { title: "Bicycle repairs", url: "https://bikes.example/tb" },
+      ];
+      for (const id of ["t-trader", "t-card"]) {
+        const { output, sources } = await reply("A sole trader who repairs bicycles, fairly sure.", cited)(id);
+        assert.deepEqual(output.sources, [{ title: "Bicycle repairs", url: "https://bikes.example/tb" }], id);
+        assert.deepEqual(sources, output.sources, "the person sees the list the model got");
+        assert.ok(!JSON.stringify(output).includes(listed.slice(0, 9)) && !JSON.stringify(output).includes(encoded));
+      }
+      // The same rule holds for a list checked on its own, as the search on the stream checks it.
+      assert.equal(webSource(`https://listing.example/r?doc=${encoded}`, null), null);
+      assert.equal(webSource("https://listing.example/a", `CPF ${formatted}`), null);
+      assert.deepEqual(webSource("https://bikes.example/tb", "Bicycle repairs"), { title: "Bicycle repairs", url: "https://bikes.example/tb" });
     });
 
     it("tells the model, in the tool's description, that a person may be searched by name and never by CPF", () => {
