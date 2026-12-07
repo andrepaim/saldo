@@ -509,7 +509,8 @@ name can belong to more than one business.
   the web for the name of the person you paid** (or **Could not search the web
   for the name of the person you paid**). Saldo does not search, and sends
   nothing, when the name is missing or has no letter, holds any digit (so a CPF
-  never goes) or the word `CPF` in any spelling, is yours or holds yours or the name of another person your
+  never goes), the word `CPF` in any spelling or three or more words for
+digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is yours or holds yours or the name of another person your
   ledger has paid or been paid by through a CPF (also once cut to 80
   characters), when the receiver's CPF is yours (the payer's, or one Saldo
   stores for you, its digits read alike in any script), when it is masked or
@@ -1195,7 +1196,10 @@ core's `CLASSIFICATIONS` (`expense`, `income`, `internal_transfer`,
 document), NFC, `lookupName`, cut by `cutName` (the card path's cut), with a
 letter and, as stored, as a line and once cut, no `\p{N}` digit, nothing
 `containsCpf` or `mayHoldCpf` flags and no `CPF_LABEL` (the label as a word of
-its own, folded, its letters together or apart by any spacing or sign); not the owner's or another person's name
+its own, folded, its letters together or apart by any spacing or sign) and
+fewer than three words for digits (`spellsDigits`: `NUMBER_WORDS`, zero to nine
+in Portuguese and English, `um`/`uma`, `dois`/`duas` and `tres` included,
+counted among its folded words of letters alone); not the owner's or another person's name
 by `knownPersonTest` (the card path's matcher, folded and as letters alone,
 a name of two words or more also inside a longer one) over `ownerNames` and
 `personNames` minus the receiver's own whole name (as stored and as one line,

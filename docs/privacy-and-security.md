@@ -536,9 +536,11 @@ so they never get web search. The lookup is sealed instead:
   - the name is missing, blank or has no letter;
   - the name holds any digit at all, in any script, anything that could be a
     CPF, or the label `CPF` as a word of its own in any spelling (`C.P.F.`,
-    `c p f`, full width), before or after the cut (a person's name has no
-    digits, so no CPF can ride along, nor one spelled out in words after its
-    label);
+    `c p f`, full width), or three or more words for digits, zero to nine in
+    Portuguese or English (`cinco dois nove`, `um`, `duas`, `três`, `one two
+    three`), before or after the cut (a person's name has no digits, so no CPF
+    can ride along, nor one spelled out in words, whatever word comes before
+    it);
   - the name is the owner's (any spelling Saldo knows: the identity record and
     owner aliases) or holds it, or holds the name of another person the ledger
     has seen paid to or from a CPF, compared folded and as its letters alone,

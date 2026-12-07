@@ -424,6 +424,13 @@ describe("company_web_lookup", () => {
     }
     // Not the label: letters that only start a longer word.
     insert.run("t-name-cpf-word", "Pix enviado", null, "PIX", toPerson("Hollis C P Fonseca", cpf("975312467")));
+    // Person round 3: a name that spells digits out in three or more words, labelled or not, in Portuguese or English;
+    // and names with one or two such words, still searched.
+    for (const [id, name, base] of [["t-name-spelled-documento", "Joana documento cinco dois nove nove oito dois dois quatro sete dois cinco", "864201357"],
+      ["t-name-spelled-three", "Joana Três Duas Seis", "864201358"], ["t-name-spelled-english", "Jane One Two Nine Rowe", "864201359"], ["t-name-spelled-mixed", "Ana Uma Sete Four Lima", "864201360"],
+      ["t-name-spelled-one", "Joao Sete Lagoas", "864201361"], ["t-name-spelled-two", "Ana Uma Dois Lima", "864201362"]] as const) {
+      insert.run(id, "Pix enviado", null, "PIX", toPerson(name, cpf(base)));
+    }
     insert.run("t-third-also-own", "Transferência entre contas de terceiros, mesma titularidade", null, "TEF", thirdParty("Thessaly Brumwick", TRADER));
     // A name exactly as long as a lookup sends under one CPF, and the same name and " Junior" under another: the second's
     // cut name is the first person's whole name.
@@ -935,6 +942,17 @@ describe("company_web_lookup", () => {
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
       }
       assert.equal((await run("t-name-cpf-word")).searchedFor, "Hollis C P Fonseca");
+    });
+
+    it("person round 3: refuses a name with three or more words for digits, whatever comes before them", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      const refused = ["t-name-spelled-documento", "t-name-spelled-three", "t-name-spelled-english", "t-name-spelled-mixed"];
+      for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(seen, [], "nothing was searched");
+      const { sent, results } = await atTheBoundary(refused);
+      assert.deepEqual(sent, [], "no hosted request was made");
+      assert.deepEqual(results, refused.map((transactionId) => ({ transactionId, kind: "individual" })));
+      for (const [id, name] of [["t-name-spelled-one", "Joao Sete Lagoas"], ["t-name-spelled-two", "Ana Uma Dois Lima"]] as const) assert.equal((await run(id)).searchedFor, name, id);
     });
 
     it("round 2: does not read a transfer to a third party's account as a self-transfer, and still checks the owner's document and name", async () => {
