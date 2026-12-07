@@ -440,8 +440,8 @@ so they never get web search. The lookup is sealed instead:
   and now; categorized, neither by the bank nor now (your own corrections
   included), as a transfer, a bill, a cash withdrawal, a fee, an investment, a
   refund or a payment, so correcting a row the bank called a transfer does not
-  make it searchable; no payment method, payer or receiver in the payment
-  data; no operation type but a plain `PAGAMENTO` (never `PAGAMENTO_FATURA`,
+  make it searchable; no value at all in the payment data (a payment method,
+  a payer or receiver, a reason such as a refund's, a reference); no operation type but a plain `PAGAMENTO` (never `PAGAMENTO_FATURA`,
   a bill payment) or a card's that names none of the things below (never
   `CARTAO_SAQUE`, a withdrawal); nothing the Cards page counts as the card
   issuer's fees or interest (such as `ENC FINANC`, `MORA`, `IOF` or

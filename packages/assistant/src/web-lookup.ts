@@ -294,7 +294,7 @@ type LookupRow = {
  * is a CREDIT); classified as an expense both as imported and in effect; no category, neither the bank's own nor the
  * effective one (overrides included), of a transfer, bill, cash withdrawal, fee, investment, refund or payment (read
  * as notPurchase reads a description); no
- * payment method nor payer or receiver in the payment data; no operation type but a plain PAGAMENTO (a card purchase's,
+ * value at all in the payment data (a payment method, a payer or receiver, a reason, a reference); no operation type but a plain PAGAMENTO (a card purchase's,
  * never PAGAMENTO_FATURA, the bill's) or a card's with no word of those in it (never CARTAO_SAQUE); and no description,
  * the bank's or an enrichment's, as stored or with its instalment marker set apart, with a word of any of those. Whatever core's Cards page lists as the issuer's fees or
  * interest (isCardIssuerCharge: ENC FINANC, MORA, IOF, ANUIDADE and the rest) is not a purchase either. Anything else, or anything unreadable, is not. A debit-card purchase on a bank account is not told
@@ -305,8 +305,10 @@ function cardPurchase(row: LookupRow): boolean {
   let data: unknown;
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return false; }
   if (data !== null && (typeof data !== "object" || Array.isArray(data))) return false;
-  const payment = (data ?? {}) as { paymentMethod?: unknown; payer?: unknown; receiver?: unknown };
-  if (payment.payer || payment.receiver || payment.paymentMethod) return false;
+  // Payment data a card purchase leaves empty: any value in it (a method, a payer or receiver, a reason or a reference
+  // someone wrote, or a field Saldo does not know) makes the row no plain purchase.
+  const blank = (value: unknown) => value === null || value === undefined || (typeof value === "string" && !value.trim()) || (typeof value === "object" && !Object.keys(value).length);
+  if (!Object.values(data ?? {}).every(blank)) return false;
   const rail = (row.operation_type ?? "").trim().toUpperCase();
   if (rail && rail !== "PAGAMENTO" && !(rail.startsWith("CARTAO") && !notPurchase(rail))) return false;
   // Each description also with its instalment marker set apart: one glued to a word ("CHARGEBACK03/10") hides it.

@@ -262,6 +262,13 @@ describe("company_web_lookup", () => {
     card.run("t-card-r9-category", "LOJA CENTRAL", null, "DEBIT", "PIX2");
     card.run("t-card-r9-store-digits", "LOJA2000 CENTRAL", null, "DEBIT", null);
     card.run("t-card-r9-charger", "CHARGER STORE", null, "DEBIT", null);
+    // Round 9: payment data with no method, payer or receiver, but a reason or a reference someone wrote; and one whose
+    // every field is empty, a purchase still searched.
+    const data = db.prepare("UPDATE transactions SET payment_data_json = ? WHERE id = ?"), empty = { paymentMethod: null, payer: null, receiver: null };
+    for (const [id, extra] of [["t-card-r9-reason", { reason: "Devolução de compra" }], ["t-card-r9-reference", { referenceNumber: "0001" }], ["t-card-r9-empty-data", { reason: " ", referenceNumber: null }]] as const) {
+      card.run(id, "LOJA CENTRAL", null, "DEBIT", null);
+      data.run(JSON.stringify({ ...empty, ...extra }), id);
+    }
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -475,6 +482,13 @@ describe("company_web_lookup", () => {
     for (const [id, name] of [["t-card-r9-store-digits", "LOJA2000 CENTRAL"], ["t-card-r9-charger", "CHARGER STORE"], ["t-card-r8-canela", "CANELA CAFE"], ["t-card-taxi", "TAXI CANARIO"]]) {
       assert.equal((await run(id!)).searchedFor, name, id);
     }
+  });
+
+  it("round 9: never searches a row whose payment data holds anything, such as a refund reason", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r9-reason", "t-card-r9-reference"]) assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
+    assert.deepEqual(names, [], "nothing was searched");
+    assert.equal((await run("t-card-r9-empty-data")).searchedFor, "LOJA CENTRAL");
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

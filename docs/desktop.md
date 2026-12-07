@@ -990,7 +990,9 @@ not taken); `classification` and `inferred_classification` both `expense`;
 neither the bank's own `category_name` nor `effective_category` (overrides
 included) with a word below, so a correction cannot make a row the bank called
 a transfer searchable; payment data that is
-absent or an object with no `paymentMethod`, `payer` or `receiver`; an
+absent or an object whose every field is empty (null, blank text, or an empty
+object or list), so a `paymentMethod`, `payer`, `receiver`, `reason` (a
+refund's, say), `referenceNumber` or any other value stops it; an
 `operation_type` that is empty, exactly `PAGAMENTO` (not `PAGAMENTO_FATURA`,
 the bill's, nor anything else) or a card's (`CARTAO...`) with no such word in it
 (so not `CARTAO_SAQUE`); and no `description`, `description_raw` or
