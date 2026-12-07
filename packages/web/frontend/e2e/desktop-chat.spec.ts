@@ -789,8 +789,10 @@ test.describe("desktop chat", () => {
         await expect(card).toContainText("Undone.");
         await expect(card).toContainText("It had already been deleted.");
         await expect(card).not.toContainText("Left as it is.");
-        // The section note says what Undo did, as the rule's own line does: it removed nothing.
-        await expect(card.locator(".chat-proposal-rules-note")).toHaveText("Nothing to remove: it had already been deleted, so Saldo no longer does this for new transactions.");
+        // The section note says what Undo did, as the rule's own line does: it removed nothing. It makes no claim about
+        // new transactions, since another rule may still do the same.
+        await expect(card.locator(".chat-proposal-rules-note")).toHaveText("Nothing to remove: it had already been deleted.");
+        await expect(card).not.toContainText("new transactions");
         // Undo left the unrelated rule that has the ID now.
         expect((await (await page.request.get(controlUrl("/rules"))).json() as Array<{ id: number; descriptionKey: string }>).map((rule) => [rule.id, rule.descriptionKey])).toEqual([[ruleId, "metro transit"]]);
         reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
@@ -828,6 +830,8 @@ test.describe("desktop chat", () => {
       await card.getByRole("button", { name: "Undo" }).click();
       await expect(card).toContainText("Undone.");
       await expect(card.locator(".chat-proposal-rules-note")).toHaveText("Removed, except one that was changed after this proposal was applied, which stays as it is, and one that had already been deleted.");
+      // Only a rule this Undo removed could carry a claim about new transactions; the mixed note makes none.
+      await expect(card).not.toContainText("new transactions");
       const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
       await expect(rules.nth(0)).not.toContainText("Left as it is.");
       await expect(rules.nth(1)).toContainText("Left as it is.");
