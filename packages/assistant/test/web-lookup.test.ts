@@ -1171,6 +1171,32 @@ describe("company_web_lookup", () => {
       assert.deepEqual(webSource("https://bikes.example/tb", "Bicycle repairs"), { title: "Bicycle repairs", url: "https://bikes.example/tb" });
     });
 
+    it("round 4: decodes each valid percent escape whatever stray percent signs stand near it, and refuses text escaped more times than it reads", async () => {
+      const listed = cpf("102938475"), MAY_HOLD = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
+      const reply = (summary: string, sources: Array<{ title: string; url: string }> = []) => async (transactionId: string) => {
+        const call = await createToolBridge(capabilities, read, { webLookup: async () => ({ ok: true, summary, sources }) })
+          .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) });
+        return JSON.parse(call.output);
+      };
+      // Its groups apart by a middle dot escaped as UTF-8, beside an ordinary percent sign that is no escape.
+      const dotted = `${listed.slice(0, 3)}%C2%B7${listed.slice(3, 6)}%C2%B7${listed.slice(6, 9)}%C2%B7${listed.slice(9)}`;
+      // Each digit apart by a dot escaped four times over, so no form read in three rounds joins nine digits.
+      const fourTimes = [1, 2, 3].reduce((text) => text.replace(/%/g, "%25"), [...listed].join("%2E"));
+      for (const summary of [`90% sure. See https://listing.example/p/${dotted}.`, `See https://listing.example/p/${dotted}?q=90%.`, `Listed as ${fourTimes}.`]) {
+        for (const id of ["t-trader", "t-card"]) assert.equal((await reply(summary)(id)).error, MAY_HOLD, `${id}: ${summary}`);
+      }
+      const sources = [
+        { title: "Listing", url: `https://listing.example/p/${dotted}?q=90%` },
+        { title: "90% sure", url: `https://listing.example/q/${dotted}` },
+        { title: "Listing", url: `https://listing.example/r/${fourTimes}` },
+        { title: "Bicycle repairs, 90% sure", url: "https://bikes.example/tb?q=90%" },
+      ];
+      for (const { url, title } of sources.slice(0, -1)) assert.equal(webSource(url, title), null, url);
+      const kept = await reply("90% sure it repairs bicycles.", sources)("t-trader");
+      assert.equal(kept.summary, "90% sure it repairs bicycles.");
+      assert.deepEqual(kept.sources, [{ title: "Bicycle repairs, 90% sure", url: "https://bikes.example/tb?q=90%" }]);
+    });
+
     it("tells the model, in the tool's description, that a person may be searched by name and never by CPF", () => {
       const tool = createToolBridge(capabilities, read, { webLookup: async () => ({ ok: false, error: "unused" }) }).tools.find((item) => item.name === COMPANY_WEB_LOOKUP_TOOL)!;
       assert.match(tool.description, /a person paid by PIX or transfer/);

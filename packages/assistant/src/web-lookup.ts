@@ -190,23 +190,39 @@ export type WebSearch = (name: string, signal?: AbortSignal, subject?: LookupSub
 /** Whether text may hold a CPF, read both ways core reads one (containsCpf on its compatibility forms folded, NFKC, and
  * mayHoldCpf), for what the web lookup returns: a sole trader's listing can print the owner's or anyone's CPF. */
 const mayBeCpf = (text: string) => containsCpf(text.normalize("NFKC")) || mayHoldCpf(text);
-/** Text with its percent escapes decoded once: as UTF-8 when it decodes so, and byte by byte otherwise, so an escaped
- * digit or separator reads as itself. It never throws. */
-const percentDecoded = (text: string) => {
-  try { return decodeURIComponent(text); } catch { return text.replace(/%([0-9a-f]{2})/gi, (_escape, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))); }
-};
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+/** The bytes of a run of percent escapes, decoded: each valid UTF-8 sequence among them as its character, and every
+ * other byte as the character of that code (Latin-1), so an escaped digit or separator reads as itself. */
+function escapedBytes(bytes: number[]): string {
+  let decoded = "";
+  for (let index = 0; index < bytes.length;) {
+    const lead = bytes[index]!, length = lead < 0x80 ? 1 : lead >= 0xc2 && lead <= 0xdf ? 2 : lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
+    if (length && index + length <= bytes.length) {
+      try { decoded += UTF8.decode(Uint8Array.from(bytes.slice(index, index + length))); index += length; continue; } catch { /* not UTF-8: byte by byte */ }
+    }
+    decoded += String.fromCharCode(lead);
+    index++;
+  }
+  return decoded;
+}
+/** Text with its percent escapes decoded once: every run of valid escapes on its own (escapedBytes), whatever stands
+ * around it, so a stray "%" ("90% sure", "q=90%") never keeps the rest from being decoded. It never throws. */
+const percentDecoded = (text: string) => text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => escapedBytes(run.slice(1).split("%").map((hex) => Number.parseInt(hex, 16))));
 /** Rounds of percent-decoding read: a CPF escaped three times over still reads as one. */
 const MAX_DECODINGS = 3;
 /** Text as given and percent-decoded again and again (percentDecoded), at most MAX_DECODINGS times, stopping once a
- * round changes nothing; and each of those with "+" read as a space, as a query writes one. */
-function decodings(text: string): string[] {
+ * round changes nothing; and each of those with "+" read as a space, as a query writes one. `exhausted`: the last
+ * round still changed it, so a further one might too, and what it holds is not known. */
+function decodings(text: string): { forms: string[]; exhausted: boolean } {
   const forms = [text];
-  for (let round = 0; round < MAX_DECODINGS; round++) {
+  let exhausted = false;
+  for (let round = 0; round <= MAX_DECODINGS; round++) {
     const next = percentDecoded(forms.at(-1)!);
     if (next === forms.at(-1)) break;
+    if (round === MAX_DECODINGS) { exhausted = true; break; }
     forms.push(next);
   }
-  return [...forms, ...forms.filter((form) => form.includes("+")).map((form) => form.replace(/\+/g, " "))];
+  return { forms: [...forms, ...forms.filter((form) => form.includes("+")).map((form) => form.replace(/\+/g, " "))], exhausted };
 }
 /** A run of nine digits or more, in any script, each apart from the next by nothing or by characters that are neither
  * a letter nor a digit (dots, hyphens, slashes, spaces, any sign): a CPF's first nine digits are one, however written,
@@ -217,9 +233,13 @@ const LONG_NUMBERS = new RegExp(LONG_NUMBER, "gu"), HOLDS_LONG_NUMBER = new RegE
 /** What stands in a lookup's answer for each long number taken out of it. */
 export const NUMBER_LEFT_OUT = "[number left out]";
 /** Whether text the lookup returns may still hold a CPF: any of its decodings (as given, and percent-decoded, "%2E" for
- * a dot, up to MAX_DECODINGS times) holds a run of nine digits or more (LONG_NUMBER) or anything mayBeCpf flags. The one
- * check for an answer, once its long numbers are taken out, and for a source's title and URL. */
-const mayHoldNumber = (text: string) => decodings(text).some((form) => HOLDS_LONG_NUMBER.test(form) || mayBeCpf(form));
+ * a dot, up to MAX_DECODINGS times) holds a run of nine digits or more (LONG_NUMBER) or anything mayBeCpf flags, or it
+ * still changes after the last decoding read (escaped more times than Saldo reads). The one check for an answer, once
+ * its long numbers are taken out, and for a source's title and URL. */
+const mayHoldNumber = (text: string) => {
+  const { forms, exhausted } = decodings(text);
+  return exhausted || forms.some((form) => HOLDS_LONG_NUMBER.test(form) || mayBeCpf(form));
+};
 export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
 
 /** A source that may be shown and opened: https, no credentials, its URL as serialized (the one opened) at most MAX_URL
