@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { openDatabase, type SqliteDatabase } from "@saldo/core/database";
 import { migrateDatabase, type MigrationReport, type MigrationSet } from "@saldo/core/migrations";
 import { config } from "@saldo/core/config";
+import { sameCategory } from "./plan.js";
 
 // The engine package directory holds migrations/. Walk up from this module so
 // it resolves the same from src/ (under tsx) and from dist/src/.
@@ -17,15 +18,16 @@ function findPackageDir() {
   }
 }
 
-/** A plan line or recurring series that names the category, as its budget or in a match rule, compared as categories
- * are (NOCASE). A ledger the engine has not migrated yet has no plan tables. */
+/** A plan line or recurring series that names the category, as its budget or in a match rule, compared as the plan
+ * matches categories (`sameCategory`), which also folds letters SQLite's NOCASE does not. A ledger the engine has not
+ * migrated yet has no plan tables. */
 function planNamesCategory(db: SqliteDatabase, name: string) {
   const tables = db.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('plan_series','plan_month_lines')").pluck().get();
   if (tables !== 2) return false;
-  const names = (table: string) => `EXISTS (SELECT 1 FROM ${table} WHERE budget_category = @name COLLATE NOCASE)
-    OR EXISTS (SELECT 1 FROM ${table}, json_each(CASE WHEN json_valid(match_rules_json) THEN match_rules_json ELSE '[]' END) rule
-      WHERE json_extract(rule.value, '$.category') = @name COLLATE NOCASE)`;
-  return db.prepare(`SELECT ${names("plan_series")} OR ${names("plan_month_lines")}`).pluck().get({ name }) === 1;
+  const names = (table: string) => `SELECT budget_category FROM ${table}
+    UNION ALL SELECT json_extract(rule.value, '$.category') FROM ${table}, json_each(CASE WHEN json_valid(match_rules_json) THEN match_rules_json ELSE '[]' END) rule`;
+  return (db.prepare(`${names("plan_series")} UNION ALL ${names("plan_month_lines")}`).pluck().all() as unknown[])
+    .some((named) => typeof named === "string" && named !== "" && sameCategory(named, name));
 }
 
 /** The engine's tables: plans, classification, manual review history, and the legacy insight runs. Deleting a category,

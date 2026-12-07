@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
-import type { MigrationSet } from "./migrations.js";
+import { recordedOwners, type MigrationSet } from "./migrations.js";
 
 export function normalizeCategoryName(value: string) {
   const name = value.trim().replace(/\s+/g, " ");
@@ -36,6 +36,12 @@ export function categoryInUse(db: SqliteDatabase, name: string, owners: Migratio
     || owners.some((owner) => owner.categoryInUse?.(db, name) === true);
 }
 
+/** The owners, other than core, that have migrated the ledger and whose tables `owners` cannot check: any of them may
+ * refer to a category. */
+export function uncheckedOwners(db: SqliteDatabase, owners: MigrationSet[] = []) {
+  return recordedOwners(db).filter((owner) => owner !== "core" && !owners.some((set) => set.owner === owner && set.categoryInUse));
+}
+
 /** Make every category the ledger uses a canonical one: imported bank
  * categories, and any category an override carries (a restored or legacy
  * one). Sync runs this after writing; it once ran on every open. */
@@ -47,14 +53,19 @@ export function seedCategories(db: SqliteDatabase) {
 }
 
 /** Deletes a category the person created that nothing uses (see `categoryInUse`; `owners`, the further owners whose
- * tables to check too). Checked and deleted in one write transaction, begun at once, so another connection cannot start
- * using it in between. */
+ * tables to check too). Refused in a ledger another owner has migrated without its check here, such as the engine's
+ * plan from the core-only program. Checked and deleted in one write transaction, begun at once, so another connection
+ * cannot start using it in between. */
 export function deleteCategory(db: SqliteDatabase, value: string, owners: MigrationSet[] = []) {
   return db.transaction(() => {
     const category = findCategory(db, value);
     if (!category) throw new SaldoError("NOT_FOUND", `Category not found: ${normalizeCategoryName(value)}`);
     if (category.source !== "user") throw validationError(`Imported category cannot be deleted: ${category.name}`);
     if (categoryInUse(db, category.name, owners)) throw validationError(`Category is still in use: ${category.name}`);
+    const unchecked = uncheckedOwners(db, owners);
+    if (unchecked.length) {
+      throw validationError(`This program cannot check whether the ${unchecked.join(", ")} tables of this ledger use ${category.name}. Nothing was changed. Delete it with the full saldo command, which checks them.`);
+    }
     db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category.name);
     return { name: category.name, deleted: true };
   }).immediate();

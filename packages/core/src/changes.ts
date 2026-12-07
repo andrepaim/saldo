@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import type { SqliteDatabase } from "./database.js";
-import { categoryInUse, createCategory, findCategory, normalizeCategoryName } from "./categories.js";
+import { categoryInUse, createCategory, findCategory, normalizeCategoryName, uncheckedOwners } from "./categories.js";
 import { SaldoError, validationError } from "./errors.js";
 import { fingerprint, LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
 import { getLocalRule, localRuleKey, localRuleMatches, overlappingLocalRule, type LocalRule, type LocalRuleKey } from "./local-rules.js";
-import { recordedOwners, viewsPath, type MigrationSet } from "./migrations.js";
+import { viewsPath, type MigrationSet } from "./migrations.js";
 import { countsAsSpendingSql } from "./analytics.js";
 
 export const CLASSIFICATIONS = ["expense", "income", "internal_transfer", "investment", "debt_payment", "other"] as const;
@@ -773,7 +773,7 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
     // one deleted and created again under the same name since. `keptCategories` reports what stays.
     // Likewise in a ledger whose other owner's tables may refer to it and cannot be checked here.
     const owners = options.migrations ?? [];
-    const unchecked = recordedOwners(db).some((owner) => owner !== "core" && !owners.some((set) => set.owner === owner && set.categoryInUse));
+    const unchecked = uncheckedOwners(db, owners).length > 0;
     const uids = createdCategoryUids(db, id);
     if (uids && !unchecked) for (const category of batch.createdCategories) {
       if (typeof uids[category] === "string" && !categoryInUse(db, category, owners)) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE AND uid = ?").run(category, uids[category]);

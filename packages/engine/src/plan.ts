@@ -312,9 +312,13 @@ function transactionsFor(db: SqliteDatabase, fromMonth: string, toMonth = fromMo
     .all(fromMonth, toMonth, ...(transactionId ? [transactionId] : [])) as PlanTransaction[];
 }
 
+/** Whether a plan's budget or match rule category names a transaction's category, as every plan matcher compares them:
+ * lower-cased by the locale, so "água" names "Água", which SQLite's NOCASE keeps apart. */
+export const sameCategory = (left: string, right: string) => left.toLocaleLowerCase() === right.toLocaleLowerCase();
+
 function ruleScore(transaction: PlanTransaction, rule: MatchRule) {
   let score = 0;
-  if (rule.category) { if (transaction.category.toLocaleLowerCase() !== rule.category.toLocaleLowerCase()) return -1; score += 3; }
+  if (rule.category) { if (!sameCategory(transaction.category, rule.category)) return -1; score += 3; }
   if (rule.description) { if (!transaction.description.toLocaleLowerCase().includes(rule.description.toLocaleLowerCase())) return -1; score += 4; }
   if (rule.accountType) { if (transaction.accountType !== rule.accountType) return -1; score += 1; }
   if (rule.rail) { if ((transaction.rail ?? "").toLocaleUpperCase() !== rule.rail.toLocaleUpperCase()) return -1; score += 1; }
@@ -448,7 +452,7 @@ function projectRuleScore(transaction: PlanTransaction, line: StoredLine) {
   return rules.reduce((best, rule) => {
     let score = 0;
     if (rule.category) {
-      if (transaction.category.toLocaleLowerCase() !== rule.category.toLocaleLowerCase()) return best;
+      if (!sameCategory(transaction.category, rule.category)) return best;
       score += 3;
     }
     if (rule.description) {
@@ -568,7 +572,7 @@ function getCategoryPlan(db: SqliteDatabase, month: string, asOf?: string) {
     };
   };
   const namedResults = namedLines.map((line) => lineResult(line, namedMatches.get(line.id)!));
-  const bucketResults = bucketLines.map((line) => lineResult(line, residualRows.filter((row) => row.classification === line.direction && row.category.toLocaleLowerCase() === line.budgetCategory!.toLocaleLowerCase()).map((row) => ({ ...row, planMatch: manualItems.get(row.id) === line.id ? "manual" as const : "rule" as const }))));
+  const bucketResults = bucketLines.map((line) => lineResult(line, residualRows.filter((row) => row.classification === line.direction && sameCategory(row.category, line.budgetCategory!)).map((row) => ({ ...row, planMatch: manualItems.get(row.id) === line.id ? "manual" as const : "rule" as const }))));
   const projectResults = projectLines.map((line) => {
     const result = lineResult(line, projectMatches.get(line.id)!);
     const byCategory = [...new Set(result.matchedTransactions.map((row) => row.category))].sort().map((category) => ({
