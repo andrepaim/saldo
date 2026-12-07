@@ -760,11 +760,13 @@ describe("company_web_lookup", () => {
       assert.equal((await run("t-trader-spaces")).searchedFor, "Thessaly Brumwick");
       assert.equal((await run("t-trader-long")).searchedFor, "A".repeat(MAX_LOOKUP_NAME - 1));
       // Earlier PIX rows to a CPF in this ledger, whose own names are among the people it knows, are searched too.
-      for (const [id, name] of [["t-person", "Zorbina Quuxwell"], ["t-pix-lower", "Wilbrom Taxley"], ["t-pix-untyped", "Yarrow Plenderby"], ["t-pix-slashed", "Ulmer Grastow"], ["t-pix-cpf-labelled", "LOJA"]] as const) {
+      // An untyped document labelled "C.P.F." with dots is a person's too, so its receiver's name is searched as a person's.
+      for (const [id, name] of [["t-person", "Zorbina Quuxwell"], ["t-pix-lower", "Wilbrom Taxley"], ["t-pix-untyped", "Yarrow Plenderby"], ["t-pix-slashed", "Ulmer Grastow"], ["t-pix-cpf-labelled", "LOJA"],
+        ["t-pix-cpf-label-dotted", "LOJA"]] as const) {
         assert.equal((await run(id)).searchedFor, name, id);
       }
       assert.deepEqual(seen, [["Oriel M\u00e1rquin", "person"], ["Thessaly Brumwick", "person"], ["A".repeat(MAX_LOOKUP_NAME - 1), "person"],
-        ["Zorbina Quuxwell", "person"], ["Wilbrom Taxley", "person"], ["Yarrow Plenderby", "person"], ["Ulmer Grastow", "person"], ["LOJA", "person"]]);
+        ["Zorbina Quuxwell", "person"], ["Wilbrom Taxley", "person"], ["Yarrow Plenderby", "person"], ["Ulmer Grastow", "person"], ["LOJA", "person"], ["LOJA", "person"]]);
       // A card purchase is searched as a merchant, as before.
       seen.length = 0;
       assert.equal((await run("t-card")).searchedFor, "LOJA CANARIO");
