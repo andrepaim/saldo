@@ -20,6 +20,7 @@ packages/web/frontend/vite.config.js
 packages/web/frontend/vite.config.d.ts
 packages/web/frontend/playwright-report/
 packages/web/frontend/test-results/
+packages/web/test-results/
 /coverage/
 # The desktop app folder scripts/stage.mjs assembles, and electron-builder's output.
 packages/desktop/stage/
