@@ -484,6 +484,42 @@ describe("rules in a change batch", () => {
     assert.equal(integrity(), "pass");
   });
 
+  it("undoes a re-attachment once a later edit of its override is undone, which leaves the override's decision as re-attached", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    createCategory(db, "Invented Desk");
+    insert(db, "pending", "Invented desk shop", { rail: null });
+    applySingleChange(db, "pending", { category: "Invented Desk" }, "dashboard");
+    // Decided well before the edits below, so the times they write differ from the archived one.
+    db.prepare("UPDATE transaction_overrides SET updated_at = '2026-08-01 09:00:00' WHERE transaction_id = 'pending'").run();
+    insert(db, "posted", "Invented desk shop", { rail: null });
+    const removed = db.prepare("SELECT id, transaction_date AS date, description, amount, transaction_type AS type, status FROM transactions WHERE id = 'pending'").get() as RemovedTransaction;
+    detachOverlays(db, "id = ?", ["pending"], "2026-08-02T00:00:00Z");
+    db.prepare("DELETE FROM transactions WHERE id = 'pending'").run();
+    assert.equal(recordReattachmentCandidates(db, { accountId: "bank", removed: [removed], added: ["posted"], detectedAt: "2026-08-02T00:00:00Z" }), 1);
+    const [candidate] = listReattachmentCandidates(db);
+    const reattach = applyChangeBatch(db, createReattachmentBatch(db, { candidateIds: [candidate.id] }).id);
+    assert.equal(shown(db, "posted").category, "Invented Desk");
+
+    // The reviewer's sequence: change it on the dashboard, undo that change, then undo the re-attachment.
+    const edit = applySingleChange(db, "posted", { category: "Food" }, "dashboard");
+    assert.throws(() => undoChangeBatch(db, reattach.id), conflict(/A later change to this transaction is still applied/));
+    undoChangeBatch(db, edit.id);
+    assert.equal(shown(db, "posted").category, "Invented Desk");
+    assert.equal(integrity(), "pass");
+    undoChangeBatch(db, reattach.id);
+    assert.equal(getChangeBatch(db, reattach.id)!.status, "undone");
+    assert.equal(db.prepare("SELECT 1 FROM transaction_overrides WHERE transaction_id = 'posted'").get(), undefined);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM detached_overlays WHERE transaction_id = 'pending' AND restored_at IS NULL").pluck().get(), 1);
+    assert.equal(listReattachmentCandidates(db)[0].state, "ready");
+    assert.equal(integrity(), "pass");
+
+    // Its decision changed outside any batch: still refused, and nothing changes.
+    const again = applyChangeBatch(db, createReattachmentBatch(db, { candidateIds: [candidate.id] }).id);
+    db.prepare("UPDATE transaction_overrides SET note = 'Invented note' WHERE transaction_id = 'posted'").run();
+    assert.throws(() => undoChangeBatch(db, again.id), conflict(/Transaction changed after this batch was applied: posted/));
+    assert.equal(getChangeBatch(db, again.id)!.status, "applied");
+  });
+
   it("refuses to apply a change to a category deleted after it was drafted", () => {
     const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
     createCategory(db, "Invented short-lived");

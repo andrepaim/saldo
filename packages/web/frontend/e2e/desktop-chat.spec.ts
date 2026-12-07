@@ -765,6 +765,34 @@ test.describe("desktop chat", () => {
       }
     });
 
+    test("a rule deleted before Undo is told to the model as already deleted, not as removed by Undo", async ({ page }) => {
+      await acceptNotice(page);
+      const description = `PIX to ${seeded.payee}`, rulesTitle = "Invented: the payee's transfers";
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle, rules: [{ description, classification: "internal_transfer" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string;
+      let reply = proposing(id, "Here it is.");
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      await page.goto("/#chat");
+      await ask(page, `${seeded.payee} is me.`);
+      const card = page.getByRole("region", { name: rulesTitle });
+      await card.getByRole("button", { name: "Apply" }).click();
+      await expect(card).toContainText("Applied. You can undo it.");
+      // The server's word when the rule was deleted elsewhere before this Undo, as from the command line.
+      await page.route(`**/api/change-batches/${id}/undo`, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        body.rules[0].undo = "deleted";
+        await route.fulfill({ response, json: body });
+      });
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(card).toContainText("It had already been deleted.");
+      reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+      await ask(page, "And now?");
+      await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
+      expect(lastHistory(mock)[1].text).toMatch(/: applied, then undone by the user\. Its rule had already been deleted: “PIX to .+” → counted as Internal transfer\]$/);
+      expect(await statusOf(page.request, id)).toBe("undone");
+    });
+
     test("a draft whose rule Saldo would refuse says so before Apply, and the drafting tool refuses a description no transaction has", async ({ page }) => {
       await acceptNotice(page);
       const refused = await page.request.post(controlUrl("/proposals"), { data: { title: "Invented: planted", rules: [{ description: "Invented text never seen", category: "Transport" }] } });
@@ -794,7 +822,8 @@ test.describe("desktop chat", () => {
       await expect(rules.nth(0)).toContainText("Matches 2 transactions now; none will change.");
       await expect(rules.nth(0).locator("tbody tr")).toHaveCount(2);
       await expect(rules.nth(0).locator("tbody tr").first()).toContainText("No change");
-      await expect(rules.nth(1)).toContainText("Matches 12 transactions now; none will change.");
+      // The card sees only the latest few, and the other rule may change the rest.
+      await expect(rules.nth(1)).toContainText("Matches 12 transactions now; this rule adds no change beyond the rest of this proposal.");
       await expect(rules.nth(1)).toContainText("Apply will be refused. Saldo already has this rule");
       await expect(rules.nth(1).locator("tbody tr")).toHaveCount(3);
       await rules.nth(1).getByRole("button", { name: "Show the latest 5" }).click();
@@ -883,6 +912,10 @@ test.describe("desktop chat", () => {
       const card = page.getByRole("region", { name: rulesTitle });
       const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
       const whole = "Uncategorized → Transfers; Expense → Internal transfer; no longer counted as spending";
+      await expect(rules.nth(0)).toContainText("Matches 2 transactions now; 2 will change.");
+      // The category rule is credited with nothing, yet its matches change: the count says so rather than "none will change".
+      await expect(rules.nth(1)).toContainText("Matches 2 transactions now; this rule adds no change beyond the rest of this proposal.");
+      await expect(rules.nth(1)).not.toContainText("none will change");
       for (const rule of [rules.nth(0), rules.nth(1)]) {
         await expect(rule.locator("tbody tr")).toHaveCount(2);
         for (const row of [rule.locator("tbody tr").nth(0), rule.locator("tbody tr").nth(1)]) {
