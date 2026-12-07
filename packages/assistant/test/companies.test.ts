@@ -30,6 +30,8 @@ function cpf(base: string) {
 }
 const BAKERY = cnpj("112223330001"), STORE = cnpj("987654320001"), ALPHA = cnpj("12ABC34501DE"), DECOY = cnpj("246813570001"), MISSING = cnpj("135792460001");
 const PERSON = cpf("529982247"), OWNER = cpf("111444777");
+// An invented CPF whose digits, after the letters CPF, also pass as an alphanumeric CNPJ.
+const LABELLED = cpf("695217785"), labelledDotted = `CPF ${LABELLED.slice(0, 3)}.${LABELLED.slice(3, 6)}.${LABELLED.slice(6, 9)}-${LABELLED.slice(9)}`;
 const LEDGER_CNPJS = new Set([BAKERY, STORE, ALPHA, MISSING]);
 
 const registryAnswer = (value: string, legalName: string, code: number, description: string) => ({
@@ -83,6 +85,7 @@ describe("company_lookup", () => {
     row("t-person", "Pix enviado Zorbina Quuxwell", -50, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc("CPF", PERSON)) });
     row("t-person-untyped", "Pix enviado Zorbina", -51, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc(undefined, PERSON)) });
     row("t-cpf-says-company", "Pix enviado Zorbina", -52, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc("CPF", BAKERY)) });
+    row("t-person-labelled", "Pix enviado Zorbina", -53, "DEBIT", { payer: me, receiver: party("Zorbina Quuxwell", doc(undefined, labelledDotted)) });
     row("t-no-document", "Pix enviado Plimth", -9, "DEBIT", { payer: me, receiver: party("Plimth") });
     row("t-decoy", `Pix enviado CNPJ ${DECOY} https://elsewhere.example/${DECOY}`, -9, "DEBIT", { payer: me, receiver: party(`Plimth ${DECOY}`) });
     row("t-no-payment", "Compra inventada", -9, "DEBIT", null);
@@ -150,13 +153,14 @@ describe("company_lookup", () => {
 
   it("never looks up, sends or returns a CPF: a private person is only kind individual", async () => {
     const registry = fakeRegistry();
-    const result = await bridge(registry).run(call({ transactionIds: ["t-person", "t-person-untyped", "t-cpf-says-company"] }));
+    const result = await bridge(registry).run(call({ transactionIds: ["t-person", "t-person-untyped", "t-cpf-says-company", "t-person-labelled"] }));
     assert.equal(result.ok, true, result.output);
     assert.deepEqual(results(result.output), [
       { transactionId: "t-person", kind: "individual" }, { transactionId: "t-person-untyped", kind: "individual" }, { transactionId: "t-cpf-says-company", kind: "individual" },
+      { transactionId: "t-person-labelled", kind: "individual" },
     ]);
     assert.equal(registry.sent.length, 0);
-    for (const number of [PERSON, OWNER]) assert.ok(!result.output.includes(number) && !result.output.includes(number.slice(0, 9)));
+    for (const number of [PERSON, OWNER, LABELLED]) assert.ok(!result.output.includes(number) && !result.output.includes(number.slice(0, 9)));
     assert.ok(!result.output.includes(BAKERY), "a document the bank marks as a CPF is not returned either");
   });
 
@@ -168,7 +172,11 @@ describe("company_lookup", () => {
       assert.deepEqual(paid({ type: "CNPJ", value }), { kind: "company", cnpj: lettered, name: "LOJA INVENTADA" }, value);
       assert.deepEqual(paid({ value }), { kind: "company", cnpj: lettered, name: "LOJA INVENTADA" }, value);
     }
-    for (const document of [{ type: "CPF", value: lettered }, { type: "CNPJ", value: PERSON }, { value: `${PERSON.slice(0, 5)} ${PERSON.slice(5)}` }]) assert.deepEqual(paid(document), { kind: "individual" }, JSON.stringify(document));
+    for (const document of [{ type: "CPF", value: lettered }, { type: "CNPJ", value: PERSON }, { value: `${PERSON.slice(0, 5)} ${PERSON.slice(5)}` }, { value: labelledDotted }, { value: `CPF${LABELLED}` }]) {
+      assert.deepEqual(paid(document), { kind: "individual" }, JSON.stringify(document));
+    }
+    // The label's letters and the digits are a valid CNPJ: typed CNPJ, it stays a company.
+    assert.deepEqual(paid({ type: "CNPJ", value: `CPF${LABELLED}` }), { kind: "company", cnpj: `CPF${LABELLED}`, name: "LOJA INVENTADA" });
   });
 
   it("says unknown, and sends nothing, when the record names no valid company document or there is no such transaction", async () => {

@@ -73,6 +73,8 @@ describe("a person's document", () => {
   // Invented: a CPF with valid check digits, the same digits with a wrong last one, and a valid alphanumeric CNPJ whose
   // last eleven characters are digits.
   const person = cpfOf("318274659"), wrong = `${person.slice(0, 10)}${(Number(person[10]) + 1) % 10}`, LETTERED = cnpj("ABC123456789");
+  // Invented too: a CPF whose digits, after the letters CPF, also pass as an alphanumeric CNPJ.
+  const labelled = cpfOf("695217785");
   const split = (value: string, cuts: number[], separators: string | string[]) => {
     let text = "", from = 0;
     cuts.forEach((cut, index) => { text += value.slice(from, cut) + (Array.isArray(separators) ? separators[index] : separators); from = cut; });
@@ -114,6 +116,11 @@ describe("a person's document", () => {
     ["5-6 grouping after a digit", `0 ${split(person, [5], " ")}`, person],
     ["5-6 grouping before a digit", `${split(person, [5], " ")} 7`, person],
     ["5-6 grouping after a date", `10/08/2026 ${split(person, [5], " ")}`, person],
+    ["round 5: labelled, glued to the label, and an alphanumeric CNPJ with it", `LOJA CPF${labelled}`, labelled],
+    ["round 5: labelled with a colon, glued, at the start", `cpf:${labelled} LOJA`, labelled],
+    ["round 5: labelled, minus sign before the check digits", `LOJA CPF ${conventional(person, [".", ".", "\u2212"])}`, person],
+    ["dashes outside the dash punctuation class", `LOJA ${conventional(person, ["\u2043", "\u02d7", "\u2796"])} FIM`, person],
+    ["fullwidth and small hyphens", `LOJA ${conventional(person, ["\uff0d", "\ufe63", "\ufe58"])} FIM`, person],
   ];
   // Free text that holds no CPF. Phone numbers, a date followed by a reference and a boleto line whose eleven digits are
   // grouped otherwise, which the test checks have no valid CPF check digits; CNPJs in either form; card numbers; amounts.
@@ -135,6 +142,7 @@ describe("a person's document", () => {
     assert.ok(validCpf(person) && !validCpf(wrong));
     assert.equal(normalizeCnpj(LETTERED), LETTERED);
     assert.match(LETTERED, /^[A-Z]{3}\d{11}$/);
+    assert.ok(validCpf(labelled) && normalizeCnpj(`CPF${labelled}`) === `CPF${labelled}`);
     for (const digits of ["11912345678", "08001234567", "10082026123", "60000123456", "12345678901", "78901234567"]) assert.equal(validCpf(digits), false, digits);
   });
 
@@ -166,14 +174,16 @@ describe("a person's document", () => {
   it("is a CPF field by its type first: a typed CNPJ that is valid is a company, even when its last eleven characters are digits", () => {
     for (const document of [{ type: "CPF", value: "anything" }, { type: " cpf ", value: NUMERIC }, { value: person }, { value: Number(person) }, { value: ` ${dotted} ` },
       { value: split(person, [5], " ") }, { value: conventional(person, "/") }, { value: conventional(wrong, ".") }, { type: "CNPJ", value: dotted }, { type: "CNPJ", value: person },
-      { type: "other", value: person }, { value: `CPF ${dotted}` }]) assert.equal(isPersonDocument(document), true, JSON.stringify(document));
+      { type: "other", value: person }, { value: `CPF ${dotted}` }, { value: `CPF ${conventional(labelled, [".", ".", "-"])}` }, { value: `CPF${labelled}` }, { value: ` cpf: ${labelled}` },
+      { value: `CPF ${conventional(person, [".", ".", "\u2212"])}` }]) assert.equal(isPersonDocument(document), true, JSON.stringify(document));
     for (const document of [{ type: "CNPJ", value: LETTERED }, { type: "cnpj", value: punctuated(LETTERED) }, { value: LETTERED }, { type: "CNPJ", value: punctuated(NUMERIC) }, { value: NUMERIC },
+      { type: "CNPJ", value: `CPF${labelled}` },
       { value: ALPHA }, { value: person.slice(0, 10) }, { value: `${person}0` }, {}, null, "anything"]) assert.equal(isPersonDocument(document), false, JSON.stringify(document));
   });
 
   it("reads a long text in linear time, whatever it holds", () => {
     for (const text of ["1 ".repeat(50_000), "1.".repeat(50_000), `1${" ".repeat(100_000)}x`, "12345678901 ".repeat(8_400), "4111 1111 ".repeat(10_000), "a1".repeat(50_000), `${"9".repeat(100_000)}`,
-      "11.222.333/0001-8".repeat(6_000), ` ${conventional(person, "  ")}`.repeat(5_000)]) {
+      "11.222.333/0001-8".repeat(6_000), ` ${conventional(person, "  ")}`.repeat(5_000), "CPF: 1 ".repeat(15_000), `cpf${" ".repeat(100_000)}x`, `CPF ${"1 ".repeat(50_000)}`]) {
       const started = performance.now();
       containsCpf(text);
       assert.ok(performance.now() - started < 1_000, `${text.slice(0, 20)}: ${performance.now() - started} ms`);

@@ -326,8 +326,10 @@ ledger already names, and draft a proposal, which changes nothing:
   sent. A document the bank marks as a CPF (in any case), or an unmarked one
   (or one marked CNPJ) that is not a valid CNPJ and holds 11 digits or a CPF
   by the rule below, is answered `individual` with no request and the number is
-  not returned; a valid CNPJ marked CNPJ or unmarked is a company, even when
-  11 of its characters look like a CPF. The registry's
+  not returned; so is an unmarked one that says `CPF` and then gives a CPF
+  with valid check digits, even when those letters and digits together would
+  pass as an alphanumeric CNPJ. Otherwise a valid CNPJ marked CNPJ or unmarked
+  is a company, even when 11 of its characters look like a CPF. The registry's
   answer is read strictly: partners, addresses and contacts are dropped, and
   what is kept (names, main and up to five secondary activities, city, state,
   status) is cleaned of control characters and cut to a fixed length. A sole
@@ -335,11 +337,12 @@ ledger already names, and draft a proposal, which changes nothing:
   their CPF, so any CPF is dropped from that text too, and the text is
   checked again once cut to length. One rule says what a CPF is in text, for
   finding and for removal alike. A valid CNPJ, with or without its
-  punctuation, is set aside first. Then 11 digits in a row, apart only by
-  spaces, dots, slashes or dashes, are a CPF when they are grouped the usual
-  way, 3-3-3-2, whatever number stands beside them; when they are one group of
-  11 digits standing on its own; or, in any other grouping (such as
-  `52998 224725`), when their CPF check digits are valid, as a real CPF's
+  punctuation, is set aside first, unless it is the word `CPF` followed by a
+  CPF with valid check digits. Then 11 digits in a row, apart only by
+  spaces, dots, slashes or dashes (a minus sign included), are a CPF when
+  they are grouped the usual way, 3-3-3-2, whatever number stands beside
+  them; when they are one group of 11 digits standing on its own; or, in any
+  other grouping (such as `52998 224725`), when their CPF check digits are valid, as a real CPF's
   always are. So a phone number, a date followed by a reference or a boleto
   line is kept unless its digits happen to pass that check, and a longer
   number, such as a card number or 12 digits or more without a separator, is

@@ -881,7 +881,11 @@ ID the tool reads `transactions.payment_data_json` and takes the receiver's
 type is missing) and the payer's for money coming in. A document that core's
 `isPersonDocument` (`company-registry.ts`) calls a person's is
 `{ kind: "individual" }` with no request and no number in the result: the type
-comes first, so a typed `CPF` in any case is a person's whatever its value, and
+comes first, so a typed `CPF` in any case is a person's whatever its value; an
+untyped value labelled `CPF` (any case, then separators or a colon, if any)
+and followed by a CPF with valid check digits is a person's, even when
+`normalizeCnpj`, which drops the spacing, would read the label's letters and
+the digits as an alphanumeric CNPJ (about one CPF in five hundred does); then
 a value `normalizeCnpj` accepts, typed `CNPJ` or untyped, is a company's even
 when 11 of its characters are digits (`ABC` and eleven digits is a valid
 alphanumeric CNPJ); otherwise a value of 11 digits once the separators a CPF in
@@ -909,9 +913,12 @@ characters and of CPF-shaped numbers (a sole trader's company, an MEI, is
 registered under the owner's name and CPF). One recognizer in
 `company-registry.ts`, `cpfSpans`, decides what a CPF is in free text for
 `containsCpf` and the removal alike. A token that is a valid CNPJ, numeric or
-alphanumeric, bare or punctuated, is masked first. In what is left, each run of
-digit groups joined by whitespace, dots, slashes or dashes is read group by
-group, and consecutive groups holding exactly 11 digits are a CPF when they are
+alphanumeric, bare or punctuated, is masked first, unless it overlaps the label
+`CPF` followed by a CPF with valid check digits (`labelledCpfSpans`). In what is
+left, each run of digit groups joined by whitespace, dots, slashes or dashes
+(`\p{Pd}`, plus the dash-like characters outside it: the minus sign U+2212, its
+superscript, subscript and heavy forms, the modifier minus and the hyphen
+bullet) is read group by group, and consecutive groups holding exactly 11 digits are a CPF when they are
 (a) the conventional 3-3-3-2 grouping, whatever numbers stand beside it and
 whatever its check digits; (b) one group of 11 digits with only whitespace
 between it and any other number; or (c) any other grouping whose CPF check
