@@ -300,6 +300,9 @@ describe("company_web_lookup", () => {
       card.run(id, text, raw, "DEBIT", null);
     }
     db.prepare("UPDATE transactions SET raw_json = ? WHERE id IN ('t-card-r10-parcela', 't-card-r10-long', 't-card-r10-long-glued')").run(JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }));
+    // Round 11: a card fee said with the Portuguese "taxa", beside a neutral raw merchant or alone; and a penalty.
+    for (const [id, text, raw] of [["t-card-r11-taxa-raw", "TAXA DE MANUTENÇÃO DO CARTÃO", "EMISSOR CENTRAL"], ["t-card-r11-taxa", "TAXA DE EMISSÃO DE SEGUNDA VIA", null],
+      ["t-card-r11-taxas", "TAXAS DO CARTAO", "EMISSOR CENTRAL"], ["t-card-r11-multa", "MULTA CONTRATUAL", "EMISSOR CENTRAL"]] as const) card.run(id, text, raw, "DEBIT", null);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -553,6 +556,26 @@ describe("company_web_lookup", () => {
     for (const [id, name] of [["t-card-r10-presidente", "CAFE PRESIDENTE"], ["t-card-r10-setembro", "LOJA 7 DE SETEMBRO"], ["t-card-r10-parque", "PARQUE CAFE"], ["t-card-r9-marker-cut", "PADARIA"]]) {
       assert.equal((await run(id!)).searchedFor, name, id);
     }
+  });
+
+  /** One question whose model asks for a lookup of each id in one tool request: the names the sealed transport received,
+   * as the request's text, and the results the model was given. */
+  async function atTheBoundary(ids: readonly string[]) {
+    const { assistant, mains, sealedBodies } = harness([toolRequest(...ids.map((id, index) => lookup(id, `call_${index + 1}`))), answer("Done.")]);
+    const events = await ask(assistant, "What are these card charges?");
+    assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
+    return { sent: sealedBodies().map((body) => body.json.input[0].content as string), results: outputs(mains()[1]!.json) };
+  }
+  const businessName = (name: string) => `Business name: "${name}"\nWhat kind of business is this in Brazil?`;
+
+  it("round 11: never sends a card fee said with \"taxa\" or a penalty: no hosted request at all", async () => {
+    const ids = ["t-card-r11-taxa-raw", "t-card-r11-taxa", "t-card-r11-taxas", "t-card-r11-multa"];
+    const { sent, results } = await atTheBoundary(ids);
+    assert.deepEqual(sent, [], "no hosted request was made");
+    assert.deepEqual(results, ids.map((transactionId) => ({ transactionId, kind: "unknown" })));
+    // Purchases that only look alike are still searched, through the same boundary.
+    const controls = await atTheBoundary(["t-card-taxi", "t-card-r10-setembro"]);
+    assert.deepEqual(controls.sent, [businessName("TAXI CANARIO"), businessName("LOJA 7 DE SETEMBRO")]);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

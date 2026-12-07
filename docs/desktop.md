@@ -1029,8 +1029,9 @@ case), for a transfer: `pix`, `ted`, `doc`, `tef` as words, `transf`; a bill:
 `arrecada`, `cobranca`, `pagamento`, `pagto`, `pgto`, `payment`, `bill` and
 `tax` as words, `imposto`, `tribut`; a cash withdrawal or advance: `saque`,
 `withdraw`, `atm` as a word, `caixa eletronico`, `caixa 24`, `retirada`,
-`em especie`, `adiantamento`, `cash advance`, `avance` as a word; a fee: `fee` and `interest`
-and `iof` as words, `tarifa`, `anuidade`, `juros`, `encargo`; an investment:
+`em especie`, `adiantamento`, `cash advance`, `avance` as a word; a fee, interest or a
+penalty: `fee`, `taxa`, `interest`, `multa` (each also plural) and `iof` as words,
+`tarifa`, `anuidade`, `juros`, `encargo`; an investment:
 `invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund,
 reversal or cancellation, by the stem so every feminine and plural form counts:
 `refund`, `estorn`, `reembols`, `reimburs`, `devoluc`, `cancelad`,

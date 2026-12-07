@@ -460,8 +460,9 @@ so they never get web search. The lookup is sealed instead:
   an invoice, a monthly fee (`mensalidade`), a utility or tax collection, a
   payment or a settlement (and the words the app's categorization review reads
   as settling a card bill), a cash withdrawal or advance (`saque`, ATM, `caixa eletronico`,
-  `retirada`, `em especie`, `adiantamento`, `cash advance`), a bank fee or
-  interest, an investment, or a refund, reversal, chargeback, cashback or
+  `retirada`, `em especie`, `adiantamento`, `cash advance`), a bank fee,
+  interest or a penalty (`fee`, `tarifa`, `taxa`, `anuidade`, `juros`,
+  `interest`, `IOF`, `encargo`, `multa`), an investment, or a refund, reversal, chargeback, cashback or
   cancellation (`estorno`, `estornado`, `estornada`, `devoluções`,
   `cancelamento`, `cancelada`, in any form), in any accents or case. Every
   one of these words, and the card issuer's fees, is also read the cautious
