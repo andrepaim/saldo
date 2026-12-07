@@ -606,6 +606,15 @@ describe("company_web_lookup", () => {
     assert.ok(result.sources?.every((source) => Array.from(source.title).length <= 120));
   });
 
+  it("gives the model and the person the same sources when a citation's URL or title looks like a file path", async () => {
+    const search: WebSearch = async () => ({ ok: true, summary: "A bakery.", sources: [{ title: "Redirect", url: "https://example.test/redirect?next=/shops/bakery" },
+      { title: "Notes in /home/zorbina/notes", url: "https://notes.example/" }, { title: "Ok", url: "https://ok.example/page" }] });
+    const result = await createToolBridge(capabilities, read, { webLookup: search }).run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-card" }) });
+    assert.deepEqual(JSON.parse(result.output).sources, result.sources);
+    assert.ok(!JSON.stringify(result.sources).includes("[PATH]") && !JSON.stringify(result.sources).includes("/home/"), JSON.stringify(result.sources));
+    assert.ok(result.sources?.some((source) => source.url === "https://ok.example/page"));
+  });
+
   it("is a WebSearch the bridge can be given directly", async () => {
     const search: WebSearch = async () => ({ ok: true, summary: "A bakery.", sources: [{ title: "x", url: "http://not-https.example/" }, { title: "ok", url: "https://ok.example/" }] });
     const result = await createToolBridge(capabilities, read, { webLookup: search }).run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-card" }) });

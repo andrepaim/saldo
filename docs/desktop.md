@@ -1009,7 +1009,10 @@ never parsed out of the text, and never from a search action's
 for the live check's counts, and dropped). They are kept only when `https:`,
 with no credentials and at most 500 characters as serialized (`parsed.href`,
 the address opened), titles (else the host) cleaned and cut to 120 characters,
-at most five (`MAX_SOURCES`). `lookupCompanyOnWeb` checks whatever the search
+at most five (`MAX_SOURCES`). `sanitizeToolValue`'s path masking, which every
+tool result passes through on its way to the model, must leave a source
+unchanged: a URL it would mask is dropped and such a title gives way to the
+host, so the model and the page never get different sources. `lookupCompanyOnWeb` checks whatever the search
 returned once more with the same `webSource`, which leaves its own output
 unchanged, and gives that one list to the model and the bridge. The result is `{ transactionId, kind:
 "company", searchedFor, summary, sources, note }` or `{ transactionId, kind:

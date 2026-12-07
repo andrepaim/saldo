@@ -26,6 +26,7 @@ import { cleanMerchant } from "@saldo/core/analytics";
 import { containsCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
+import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import type { ResponsesProvider } from "./chatgpt/client.js";
 import {
   classifyStreamFailure, cleanCode, lookupName, MAX_LOOKUP_NAME, messageText, type OutputItem, type StreamEvent, urlCitations, webLookupRequest, webSearchAction,
@@ -94,14 +95,18 @@ export type WebSearch = (name: string, signal?: AbortSignal) => Promise<WebSearc
 
 /** A source that may be shown and opened: https, no credentials, its URL as serialized (the one opened) at most MAX_URL
  * characters, its title cleaned or else its host, at most MAX_TITLE characters, never cut inside a character. Applied
- * to its own result it changes nothing, so a second check keeps the same list. */
+ * to its own result it changes nothing, so a second check keeps the same list. Nothing in it is text the tool bridge's
+ * path masking would change, so the model reads the very list the person is shown: a URL that looks like it holds a
+ * file path is dropped, and such a title gives way to the host. */
 export function webSource(url: string, title: string | null): WebSource | null {
   if (url.length > MAX_URL) return null;
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname || parsed.href.length > MAX_URL) return null;
+  const unmasked = (text: string) => sanitizeToolValue(text) === text;
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname || parsed.href.length > MAX_URL || !unmasked(parsed.href)) return null;
   const bound = (text: string) => { let cut = text.slice(0, MAX_TITLE); if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); return cut.trim(); };
-  return { title: bound((title ? bound(lookupName(title)) : "") || parsed.hostname), url: parsed.href };
+  const named = title ? bound(lookupName(title)) : "", shown = bound(named && unmasked(named) ? named : parsed.hostname);
+  return unmasked(shown) ? { title: shown, url: parsed.href } : null;
 }
 
 /** The sources the model is given and the person is shown, one list: each checked by webSource, the same URL once, at

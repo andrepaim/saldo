@@ -490,7 +490,10 @@ so they never get web search. The lookup is sealed instead:
   addresses with no user name or password, at most 500 characters long as
   they will be opened, are kept, with titles (or, without one, the site's
   name) stripped of control characters and cut to 120 characters, at most five
-  a lookup; the model and the person get the same list, and one opens in the
+  a lookup. A source whose address looks like it holds a file path is
+  dropped, and such a title is replaced by the site's name, so the masking of
+  file paths in tool results never changes it: the model and the person get
+  the same list, and one opens in the
   system browser, never in the app window. The chat still renders no link or
   image the model writes. At most five lookups a question.
 - **When the plan refuses web search**, the lookup says so once and the app
