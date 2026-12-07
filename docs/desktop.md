@@ -447,7 +447,10 @@ name can belong to more than one business.
   searched: money going out on a credit card account, and not a transfer, a
   bill, a cash withdrawal, a fee, an investment or a refund by its category
   (the bank's own or the one you corrected it to), its payment data or its
-  wording. A PIX, transfer,
+  wording. Returns and cancellations are read cautiously: any word that
+  starts like one (such as `devolv`, `cancel`, `estorn`, `revers` or
+  `return`, so "VALOR DEVOLVIDO" or "CANCELLED PURCHASE") stops the search,
+  even in a merchant's name that happens to start that way. A PIX, transfer,
   boleto or other bill, a payment to a company's CNPJ (the registry answers
   that one instead) and a purchase on a bank account (a debit-card purchase
   cannot be told apart reliably) are not searched, so a description someone
@@ -464,7 +467,13 @@ name can belong to more than one business.
 - **People are not searched.** Saldo searches nothing for a payment to a CPF,
   for a name that is yours or that your ledger has seen paid to or from a CPF,
   or one that holds a CPF, whether in the whole name or in the part of it that
-  would be sent. The assistant is told only that it was a person, or that
+  would be sent, in any of the descriptions stored for the purchase. Both are
+  read cautiously: a known name also with any digits or signs glued to it
+  ("ORVELLA03/10"), and a CPF as any eleven digits in a row with a CPF's check
+  digits once every space, dot, dash or other sign is removed, however the
+  number was written. By chance, that also stops about one in a hundred
+  purchases whose name has eleven digits in it, and more with longer
+  numbers. The assistant is told only that it was a person, or that
   there was nothing to search, and asks you. A merchant's name can still be a
   person's own name (a small trader's, say) that Saldo has no way to
   recognize.
@@ -1007,7 +1016,14 @@ reviews as a possible reversal (`refundWords` in
 `packages/engine/src/classification-provider.ts`: `refund`, `refunds`,
 `reversal`, `reversed`, `chargeback`, `estorno`, `estornado`, `reembolso`,
 `devolucao`, `cancelamento`, as whole words only, which the engine's review
-keeps). Anything else is
+keeps). Returns and cancellations are also read the cautious way
+(`RETURN_STEMS`): in the text's words of letters alone (digits and signs set
+apart and dropped), any word that starts with `estorn`, `devolu`, `devolv`,
+`cancel`, `chargeback`, `revers`, `reembols`, `refund` or `return` makes it no
+purchase, a merchant whose name happens to start that way included, on
+purpose: the lookup is optional. All of these are applied again to the
+descriptor, the name without its marker and the cut name that would be sent.
+Anything else is
 `{ kind: "unknown" }`. The name
 is the bank's own card text, `description_raw`, else `description`, cleaned of
 control and format characters and without its instalment marker (core's
@@ -1030,9 +1046,16 @@ person named in the one not sent still stops the
 search; the descriptor as one line before the marker is removed;
 the name without it; and that name cut to 80 characters (`MAX_LOOKUP_NAME`),
 the one that would be sent, are all checked: a CPF in any of them
-(`containsCpf`, the registry text's rule), or a
+(`containsCpf`, the registry text's rule, or `mayHoldCpf` in
+`packages/core/src/company-registry.ts`, which removes every character that
+is neither a letter nor a digit, after NFKC, and takes any eleven digits in a
+row with valid CPF check digits, a digit other than 0-9 or more than 256
+digits in all; it needs no instalment metadata and refuses about one run of
+eleven digits in a hundred by chance), or a
 name equal to one of `readRedactionNames`'s `ownerNames` or `personNames`
-(accents, case and punctuation folded; person names come from
+(accents, compatibility forms, case and punctuation folded, and compared
+again as the text's words of letters alone, so `ORVELLA03/10` reads as
+`orvella`; person names come from
 `isPersonDocument`, the rule `company_lookup` uses), or holding a known name
 of two words or more as whole words, is `individual`; a cut name with no
 letters is `unknown`. Nothing else of the transaction is read. Every such

@@ -453,7 +453,14 @@ so they never get web search. The lookup is sealed instead:
   interest, an investment, or a refund, reversal, chargeback or cancellation
   (`estorno`, `estornado`, `estornada`, `devoluções`, `cancelamento`,
   `cancelada`, in any form), in any accents or case, also with an instalment
-  marker glued to the word (`CHARGEBACK03/10`). Anything that
+  marker glued to the word (`CHARGEBACK03/10`). Returns and cancellations are
+  read the cautious way: once digits and signs are set apart from letters,
+  any word that starts with `estorn`, `devolu`, `devolv`, `cancel`,
+  `chargeback`, `revers`, `reembols`, `refund` or `return` stops the search,
+  in a description, a category or the name that would be sent (`VALOR
+  DEVOLVIDO`, `COMPRA DEVOLVIDA`, `CANCELLED PURCHASE`, `03DEVOLVIDA`). A
+  merchant whose name happens to start that way is not searched either: the
+  lookup is optional, so that costs little. Anything that
   is not plainly a purchase is not searched. The name searched is the
   card description the bank stored for it (the raw description, else the
   description) without its instalment marker, as the Spending page groups
@@ -484,9 +491,21 @@ so they never get web search. The lookup is sealed instead:
   without the marker; and that name cut to 80 characters, the one that would be
   sent, are all checked, since a glued marker can hide a name or a CPF's check
   digits, removing the marker can leave a CPF too short to recognize, and a cut
-  can end on a known name or turn a longer number into a CPF. The marker is
-  taken after a space or a letter (`SOFA 4/6` or `SOFA4/6`, an accented letter
-  however it is encoded), and after a digit or a sign only when the purchase's
+  can end on a known name or turn a longer number into a CPF. Each of these
+  texts is also read two cautious ways that do not depend on finding the
+  marker. For a CPF: with every character that is neither a letter nor a digit
+  removed (spaces, dots, dashes of any kind, slashes, anything), any eleven
+  digits in a row with a CPF's valid check digits stop the search, however they
+  were grouped or glued (to an instalment marker, with or without the
+  purchase's instalment numbers, and with more text after it). Full-width
+  digits count as digits; any other digit than 0-9, or more than 256 digits
+  in one text, also stops it. About one run of eleven digits in a hundred
+  passes the check by chance, so a few purchases with long numbers are not
+  searched. For a known name: the text as its words of letters alone, digits
+  and signs dropped, so `ORVELLA03/10` reads as `ORVELLA`, compared by the
+  same rules (a one-word name only alone, a longer one also inside the text).
+  The marker is taken after a space or a letter (`SOFA 4/6` or `SOFA4/6`, an
+  accented letter however it is encoded), and after a digit or a sign only when the purchase's
   own instalment number and total are the ones it states (`…-2503/10` of the
   3rd of 10 instalments is `…-25` and `03/10`), never otherwise digits from
   inside a longer number.
