@@ -388,6 +388,13 @@ describe("company_web_lookup", () => {
     set("category_name = 'Cash withdrawal'", "t-rail-category-cash");
     set("category_name = 'Taxes'", "t-rail-category-tax");
     set("category_name = 'Bills'", "t-rail-category-bills");
+    // Refund wording the card path's lists know: a reimbursement or "ressarcimento" in the PIX message or a description,
+    // and a return said only by the operation type or the payment method. And a card purchase that says "ressarcimento".
+    insert.run("t-refund-ressarc", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { reason: "Ressarcimento do pagamento" }));
+    insert.run("t-refund-reimburs", "Reimbursement", null, "PIX", toPerson("Thessaly Brumwick"));
+    insert.run("t-refund-rail", "Pix enviado", null, "PIX_DEVOLUCAO", toPerson("Thessaly Brumwick"));
+    insert.run("t-refund-method", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { paymentMethod: "PIX_DEVOLUCAO" }));
+    card.run("t-card-ressarc", "RESSARCIMENTO", "LOJA CENTRAL", "DEBIT", null);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -799,6 +806,17 @@ describe("company_web_lookup", () => {
       }
       for (const id of ["t-rail-same-bank", "t-rail-doc", "t-rail-tef"]) assert.equal((await run(id)).searchedFor, "Thessaly Brumwick", id);
       assert.deepEqual(seen, [["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"], ["Thessaly Brumwick", "person"]]);
+    });
+
+    it("refuses a reimbursement or a return said in the PIX message, a description, the operation type or the payment method", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      const refused = ["t-refund-ressarc", "t-refund-reimburs", "t-refund-rail", "t-refund-method"];
+      for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(await run("t-card-ressarc"), { transactionId: "t-card-ressarc", kind: "unknown" });
+      assert.deepEqual(seen, [], "nothing was searched");
+      const { sent, results } = await atTheBoundary(refused);
+      assert.deepEqual(sent, [], "no hosted request was made");
+      assert.deepEqual(results, refused.map((transactionId) => ({ transactionId, kind: "individual" })));
     });
 
     it("a failed person search is that call's error, marked as a person's", async () => {
