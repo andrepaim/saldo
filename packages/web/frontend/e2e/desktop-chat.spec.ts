@@ -732,7 +732,8 @@ test.describe("desktop chat", () => {
         await expect(remembered).toContainText("including ones that arrive later");
         await expect(remembered).toContainText("Matches 2 transactions now; 1 will change. 1 is already changed above.");
         await expect(remembered.locator("tbody tr")).toHaveCount(2);
-        await expect(remembered.locator("tbody tr").nth(0)).toContainText("Category changed above");
+        await expect(remembered.locator("tbody tr").nth(0).locator(".chat-proposal-outcome")).toHaveText("Uncategorized → Invented Cleaning");
+        await expect(remembered.locator("tbody tr").nth(0).locator(".chat-proposal-credit")).toHaveText("Category changed above");
         await expect(remembered.locator("tbody tr").nth(1)).toContainText("Uncategorized → Invented Cleaning");
         expect(await categoryOf(page.request, "pix-out-2")).toBe("Uncategorized");
 
@@ -840,7 +841,8 @@ test.describe("desktop chat", () => {
         const card = page.getByRole("region", { name: rulesTitle });
         const remembered = card.getByRole("region", { name: "Remember for next time" });
         await expect(remembered).toContainText("Matches 2 transactions now; 2 will change.");
-        await expect(remembered.locator("tbody tr", { hasText: "R$250.00" })).toContainText("Uncategorized → Transfers; keeps its own type");
+        await expect(remembered.locator("tbody tr", { hasText: "R$250.00" }).locator(".chat-proposal-outcome")).toHaveText("Uncategorized → Transfers");
+        await expect(remembered.locator("tbody tr", { hasText: "R$250.00" }).locator(".chat-proposal-credit")).toHaveText("Keeps its own type");
         await expect(remembered.locator("tbody tr", { hasText: "R$250.00" })).not.toContainText("Internal transfer");
         await expect(remembered.locator("tbody tr", { hasText: "R$150.00" })).toContainText("Uncategorized → Transfers; Expense → Internal transfer; no longer counted as spending");
 
@@ -864,6 +866,35 @@ test.describe("desktop chat", () => {
         await page.request.fetch(controlUrl("/transactions"), { method: "DELETE", data: { id: later.id } });
         expect((await page.request.post(`/api/change-batches/${(await own.json()).batchId}/undo`, { headers: MARKER })).ok()).toBe(true);
       }
+    });
+
+    test("a rule's matches show every change Apply makes, also one each rule alone would make and neither is credited with", async ({ page }) => {
+      await acceptNotice(page);
+      // The reviewer's case: the type alone brings the bank's category back, and the other rule sets that category, so
+      // neither rule is credited with the category, yet Apply changes it.
+      const description = `PIX to ${seeded.payee}`, rulesTitle = "Invented: the payee is me, as transfers";
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle,
+        rules: [{ description, classification: "internal_transfer" }, { description, category: "Transfers" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string;
+      await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "Here it is.") }) } });
+      await page.goto("/#chat");
+      await ask(page, `${seeded.payee} is me.`);
+      const card = page.getByRole("region", { name: rulesTitle });
+      const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
+      const whole = "Uncategorized → Transfers; Expense → Internal transfer; no longer counted as spending";
+      for (const rule of [rules.nth(0), rules.nth(1)]) {
+        await expect(rule.locator("tbody tr")).toHaveCount(2);
+        for (const row of [rule.locator("tbody tr").nth(0), rule.locator("tbody tr").nth(1)]) {
+          await expect(row).not.toContainText("No change");
+          await expect(row).toContainText("Uncategorized → Transfers");
+          await expect(row.locator(".chat-proposal-outcome")).toHaveText(whole);
+        }
+      }
+      await expect(rules.nth(0).locator("tbody tr").first().locator(".chat-proposal-credit")).toHaveText("Its category changes without this rule too; this rule changes its type and counting as spending");
+      await expect(rules.nth(1).locator("tbody tr").first().locator(".chat-proposal-credit")).toHaveText("Its category, type and counting as spending change without this rule too");
+      await card.getByRole("button", { name: "Discard" }).click();
+      await expect(card).toContainText("Discarded. Nothing was changed.");
     });
 
     test("names as new only the categories the server says applying would create", async ({ page }) => {

@@ -361,8 +361,11 @@ Rules are listed under **Remember for next time**, each in plain words, such
 as **Always** "Pix enviado Example Person" → Health, with how many
 transactions it matches now and how many of those will change (one whose
 category you set yourself, or that the proposal itself changes, keeps that
-category), and the latest of them, folded, each with what applying changes
-field by field: its category, its type, and whether it counts as spending.
+category), and the latest of them, folded, each with what applying the
+proposal changes field by field: its category, its type, and whether it counts
+as spending. Below that, where it tells more, is the rule's own part: a change
+the proposal's other rules make without it, a category or type the transaction
+keeps, or a change the proposal itself lists above.
 
 - **Apply** makes the changes and adds the rules. If a transaction changed
   after the proposal was made, or Saldo got a rule for the same description
