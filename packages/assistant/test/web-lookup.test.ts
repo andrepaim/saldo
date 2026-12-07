@@ -415,6 +415,8 @@ describe("company_web_lookup", () => {
       assert.deepEqual(await run("LOJA CANARIO"), { ok: false, error: `The web lookup reported more than ${MAX_SEARCHES} searches, so its answer was left out.` });
       assert.equal(state.closed, true, "the stream was closed");
       assert.equal(reports[0]!.stopped, "searches");
+      // The report counts the searches that arrived before it stopped, not zero.
+      assert.equal(reports[0]!.searches, MAX_SEARCHES + 1);
       // A response that lists them only at the end is held to the same limit.
       const { provider: late } = fakeProvider([{ type: "completed", output: [search("a"), search("bb"), search("ccc"), search("dddd"), cited(SUMMARY)] as OutputItem[] }]);
       assert.equal((await searchFor(late).search("LOJA CANARIO")).ok, false);
@@ -438,6 +440,7 @@ describe("company_web_lookup", () => {
       const four = await reported(["ws_a", "ws_b", "ws_c", "ws_d"].flatMap(lifecycle));
       assert.deepEqual(await four.search("LOJA CANARIO"), { ok: false, error: `The web lookup reported more than ${MAX_SEARCHES} searches, so its answer was left out.` });
       assert.equal(four.reports[0]!.stopped, "searches");
+      assert.equal(four.reports[0]!.searches, 4);
       const sameThree = await reported([...["ws_a", "ws_b", "ws_c"].flatMap(lifecycle), itemDone({ ...search("a"), id: "ws_a" }, 0), itemDone({ ...search("a"), id: "ws_b" }, 1)]);
       assert.equal((await sameThree.search("LOJA CANARIO")).ok, true);
       assert.equal(sameThree.reports[0]!.searches, 3);

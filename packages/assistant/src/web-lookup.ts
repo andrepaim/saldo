@@ -184,8 +184,10 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
           case "search": case "item": case "call":
             // A search counts as soon as any event reports its id, by the same key its finished item has.
             if (event.type === "search") note({ type: "web_search_call", id: event.id }); else { streamed.push(event.item); note(event.item); }
+            // Counted as they arrive, so a response stopped here reports how many it had.
+            report.searches = searchCount();
             if (reported.size > MAX_ITEMS) { stop("size"); break read; }
-            if (searchCount() > MAX_SEARCHES) { stop("searches"); break read; }
+            if (report.searches > MAX_SEARCHES) { stop("searches"); break read; }
             break;
           case "completed": completed = event.output; break read;
           case "failed": {
