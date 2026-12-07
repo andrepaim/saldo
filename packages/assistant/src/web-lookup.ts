@@ -31,8 +31,9 @@
  * What the search says goes back to the chat's model as data, with the sources taken only from the response's own
  * citations, never from its text. Limits enforced here, on the stream: a response that reports more than three searches
  * is rejected (OpenAI runs the searches; Saldo cannot cap how many), and so is one over a byte or item budget, an answer
- * over its length or past a deadline, and a person's answer that reports no search that completed; the turn's Stop ends it. An
- * answer or a source that may hold a CPF is never returned. Anything unexpected is a lookup error, never a failure of
+ * over its length or past a deadline, and a person's answer that reports no search that completed; the turn's Stop ends it. Every
+ * run of nine digits or more in an answer is taken out, an answer that still may hold a CPF is never returned, and nor is
+ * a source whose title or URL holds such a run or a CPF. Anything unexpected is a lookup error, never a failure of
  * the turn.
  */
 import { z } from "zod";
@@ -205,38 +206,32 @@ function decodings(text: string): string[] {
   }
   return [...forms, ...forms.filter((form) => form.includes("+")).map((form) => form.replace(/\+/g, " "))];
 }
-/** A CPF's first nine digits as a part of a URL on their own, bare or grouped 3-3-3; and two digits on their own, as its
- * check digits ("dv") are given apart. */
-const CPF_BASE = /^\d{3}[.\s-]?\d{3}[.\s-]?\d{3}$/, CHECK_DIGITS = /^\d{2}$/;
-/** Whether a URL, as given or decoded (decodings), may hold a CPF: mayBeCpf reads one in it; or, past its scheme and
- * host, a path segment, a parameter's name or value or a part of its fragment is labelled CPF (its letters and digits
- * alone, lower case, hold "cpf": "cpf", "CPF", "c.p.f", "nr_cpf"), whatever its value; or one part is a CPF's nine first
- * digits (CPF_BASE) and another two digits alone (CHECK_DIGITS), as a CPF given in two parameters ("doc" and "dv"). */
-function urlMayHoldCpf(url: string): boolean {
-  return decodings(url).some((form) => {
-    if (mayBeCpf(form)) return true;
-    const parts = withAsciiDigits(form).replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split(/[/?&#;=]+/).map((part) => part.trim()).filter(Boolean);
-    return parts.some((part) => part.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase().includes("cpf"))
-      || (parts.some((part) => CPF_BASE.test(part)) && parts.some((part) => CHECK_DIGITS.test(part)));
-  });
-}
-/** Whether text the lookup returns may hold a CPF: any of its decodings (a CPF escaped once or more, "%2E" for its
- * dots) that mayBeCpf flags, or a URL written in any of them that urlMayHoldCpf flags. */
-const textMayHoldCpf = (text: string) => decodings(text).some((form) => mayBeCpf(form) || (form.match(/https?:\/\/[^\s<>"'()\[\]]+/gi) ?? []).some(urlMayHoldCpf));
+/** A run of nine digits or more, in any script, each apart from the next by nothing or by characters that are neither
+ * a letter nor a digit (dots, hyphens, slashes, spaces, any sign): a CPF's first nine digits are one, however written,
+ * and so is any longer number (a phone number, a CNPJ, a reference). Classes that never overlap, so it never
+ * backtracks far. */
+const LONG_NUMBER = String.raw`\p{N}(?:[^\p{L}\p{N}]*\p{N}){8,}`;
+const LONG_NUMBERS = new RegExp(LONG_NUMBER, "gu"), HOLDS_LONG_NUMBER = new RegExp(LONG_NUMBER, "u");
+/** What stands in a lookup's answer for each long number taken out of it. */
+export const NUMBER_LEFT_OUT = "[number left out]";
+/** Whether text the lookup returns may still hold a CPF: any of its decodings (as given, and percent-decoded, "%2E" for
+ * a dot, up to MAX_DECODINGS times) holds a run of nine digits or more (LONG_NUMBER) or anything mayBeCpf flags. The one
+ * check for an answer, once its long numbers are taken out, and for a source's title and URL. */
+const mayHoldNumber = (text: string) => decodings(text).some((form) => HOLDS_LONG_NUMBER.test(form) || mayBeCpf(form));
 export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
 
 /** A source that may be shown and opened: https, no credentials, its URL as serialized (the one opened) at most MAX_URL
  * characters, its title cleaned or else its host, at most MAX_TITLE characters, never cut inside a character. Applied
  * to its own result it changes nothing, so a second check keeps the same list. Nothing in it is text the tool bridge's
  * path masking would change, so the model reads the very list the person is shown: a URL that looks like it holds a
- * file path is dropped, and such a title gives way to the host. A source whose title (textMayHoldCpf) or URL, as given
- * or serialized (urlMayHoldCpf: percent-decoded up to three times, a part labelled CPF, a CPF given in two parts), may
- * hold a CPF is dropped too: a CPF never reaches the model or the person. */
+ * file path is dropped, and such a title gives way to the host. A source whose title or URL, as given or serialized,
+ * may hold a CPF (mayHoldNumber: a run of nine digits or more, or a CPF, as given or percent-decoded) is dropped too: a
+ * CPF never reaches the model or the person. */
 export function webSource(url: string, title: string | null): WebSource | null {
   if (url.length > MAX_URL) return null;
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
-  if ([url, parsed.href].some(urlMayHoldCpf) || (title !== null && textMayHoldCpf(title))) return null;
+  if ([url, parsed.href].some(mayHoldNumber) || (title !== null && mayHoldNumber(title))) return null;
   const unmasked = (text: string) => sanitizeToolValue(text) === text;
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname || parsed.href.length > MAX_URL || !unmasked(parsed.href)) return null;
   const bound = (text: string) => { let cut = text.slice(0, MAX_TITLE); if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); return cut.trim(); };
@@ -676,10 +671,11 @@ export async function lookupCompanyOnWeb(db: SqliteDatabase, args: z.infer<typeo
   // A lookup error is the call's result for the model, and a failed lookup for the person.
   const failed = (error: string) => ({ value: { transactionId, kind, searchedFor: searched.name, error }, sources: [], failed: true, ...marked });
   if (!outcome.ok) return failed(outcome.error);
-  // An answer that may hold a CPF, as given or percent-decoded, or a URL in it that may, is not used: the model and the
-  // person both get only this result.
-  if (typeof outcome.summary !== "string" || textMayHoldCpf(outcome.summary)) return failed(MAY_HOLD_CPF);
+  // Every long number in the answer is taken out (a CPF's first nine digits are one); an answer that still may hold a
+  // CPF, as given or percent-decoded, is not used. The model and the person both get only this result.
+  const summary = typeof outcome.summary === "string" ? outcome.summary.replace(LONG_NUMBERS, NUMBER_LEFT_OUT) : null;
+  if (summary === null || mayHoldNumber(summary)) return failed(MAY_HOLD_CPF);
   // Checked here whatever the search returned, so the model and the person get the same list, none of it holding a CPF.
   const sources = checkedSources(Array.isArray(outcome.sources) ? outcome.sources : []);
-  return { value: { transactionId, kind, searchedFor: searched.name, summary: outcome.summary, sources, note: person ? PERSON_NOTE : NOTE }, sources, ...marked };
+  return { value: { transactionId, kind, searchedFor: searched.name, summary, sources, note: person ? PERSON_NOTE : NOTE }, sources, ...marked };
 }

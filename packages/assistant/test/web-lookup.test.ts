@@ -1005,7 +1005,7 @@ describe("company_web_lookup", () => {
       assert.deepEqual(events.filter((event) => event.type === "tool"), [{ type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "started" }, { type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "failed", about: "person" }]);
     });
 
-    it("never returns a CPF: an answer that may hold one is a lookup error, and a source whose title, URL or encoded URL may hold one is dropped", async () => {
+    it("never returns a CPF: every long number in an answer is left out, one that still may hold a CPF is a lookup error, and a source whose title, URL or encoded URL may hold one is dropped", async () => {
       // Invented CPF-shaped values, built here: one with check digits, formatted and bare.
       const listed = cpf("102938475"), formatted = dottedCpf(listed);
       const encoded = formatted.replace(/\./g, "%2E").replace("-", "%2D");
@@ -1014,17 +1014,31 @@ describe("company_web_lookup", () => {
           .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) });
         return { output: JSON.parse(call.output), sources: call.sources, ok: call.ok };
       };
-      // The summary, formatted, bare, spaced or in full-width digits: the person's lookup and the card's alike.
+      const base = listed.slice(0, 9), check = listed.slice(9);
+      const leaks = (value: unknown) => [listed, base, formatted, formatted.slice(0, 11)].some((part) => JSON.stringify(value).includes(part));
+      // Person round 3: in the summary, every run of nine digits or more, apart by any sign or space, in any script, is
+      // left out (round 2 rejected these answers whole); the answer is used without it, the person's lookup and the card's
+      // alike. A CPF's base given apart from its check digits, in prose or in a URL, loses its base the same way.
       const wide = [...listed].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
-      for (const summary of [`A sole trader, CPF ${formatted}.`, `Registered under ${listed}.`, `Listed as ${listed.slice(0, 3)} ${listed.slice(3, 6)} ${listed.slice(6, 9)} ${listed.slice(9)}.`, `Documento ${wide}.`]) {
+      const arabic = [...listed].map((digit) => String.fromCharCode(0x0660 + Number(digit))).join("");
+      const LEFT = "[number left out]";
+      for (const [summary, kept] of [[`A sole trader, CPF ${formatted}.`, `A sole trader, CPF ${LEFT}.`], [`Registered under ${listed}.`, `Registered under ${LEFT}.`],
+        [`Listed as ${base.slice(0, 3)} ${base.slice(3, 6)} ${base.slice(6)} ${check}.`, `Listed as ${LEFT}.`], [`Listed as ${base.slice(0, 3)}/${base.slice(3, 6)}_${base.slice(6)}·${check}.`, `Listed as ${LEFT}.`],
+        [`CPF: ${base} (DV: ${check})`, `CPF: ${LEFT} (DV: ${check})`], [`See https://listing.example/q?doc=${base}&dv=${check}.`, `See https://listing.example/q?doc=${LEFT}&dv=${check}.`],
+        [`See https://listing.example/q?doc=${base}&dv=${check} for the listing.`, `See https://listing.example/q?doc=${LEFT}&dv=${check} for the listing.`],
+        [`Call (11) 91234-5678 or see the CNPJ ${BAKERY}.`, `Call (${LEFT} or see the CNPJ ${LEFT}.`]] as const) {
         for (const [id, kind, searchedFor] of [["t-trader", "individual", "Thessaly Brumwick"], ["t-card", "company", "LOJA CANARIO"]] as const) {
-          const { output, sources, ok } = await reply(summary, [{ title: "Invented", url: "https://bikes.example/tb" }])(id);
-          assert.deepEqual(output, { transactionId: id, kind, searchedFor, error: "The web lookup's answer held a number that may be a person's CPF, so it was left out." }, summary);
-          assert.equal(sources, undefined, "the person is shown no source");
-          assert.equal(ok, false, "a lookup error");
-          assert.ok(!JSON.stringify(output).includes(listed.slice(0, 9)));
+          const { output, ok } = await reply(summary, [{ title: "Invented", url: "https://bikes.example/tb" }])(id);
+          assert.equal(ok, true, summary);
+          assert.equal(output.summary, kept, summary);
+          assert.deepEqual([output.kind, output.searchedFor], [kind, searchedFor]);
+          assert.ok(!leaks(output), summary);
         }
       }
+      // A run in full-width or Arabic-Indic digits is left out too; what is left still holds no other digit, so it is used.
+      for (const summary of [`Documento ${wide}.`, `Documento ${arabic}.`]) assert.equal((await reply(summary)("t-trader")).output.summary, `Documento ${LEFT}.`, summary);
+      // Numbers shorter than nine digits stay: a year, a date, a short count.
+      assert.equal((await reply("Open since 2015, at 10/08/2026, with 12 staff.")("t-trader")).output.summary, "Open since 2015, at 10/08/2026, with 12 staff.");
       // Sources: the title, the URL, and the URL with its separators percent-encoded each hold the CPF; only the clean one stays.
       const cited = [
         { title: `Ficha CPF ${formatted}`, url: "https://listing.example/a" },
@@ -1039,12 +1053,10 @@ describe("company_web_lookup", () => {
         assert.deepEqual(sources, output.sources, "the person sees the list the model got");
         assert.ok(!JSON.stringify(output).includes(listed.slice(0, 9)) && !JSON.stringify(output).includes(encoded));
       }
-      // Person round 2: percent-escaped once or more, in the summary, a citation's title or its URL; a URL with a part
-      // labelled CPF, whatever its value; a CPF's nine first digits and its two check digits in two parts of a URL.
+      // Person round 2: percent-escaped once or more, in the summary, a citation's title or its URL: what is left, once
+      // decoded, still holds the CPF, so the answer is a lookup error and the source is dropped.
       const twice = encoded.replace(/%/g, "%25"), thrice = twice.replace(/%/g, "%25");
-      const base = listed.slice(0, 9), check = listed.slice(9);
-      for (const summary of [`Listed at https://listing.example/p/${encoded}.`, `Listed as ${encoded}.`, `Listed as ${twice}.`, `Listed as ${thrice}.`,
-        `See https://listing.example/q?doc=${base}&dv=${check} for the listing.`, `See https://listing.example/q?cpf=x for the listing.`, `Bad escape %E0%A4%A then ${encoded}.`]) {
+      for (const summary of [`Listed at https://listing.example/p/${encoded}.`, `Listed as ${encoded}.`, `Listed as ${twice}.`, `Listed as ${thrice}.`, `Bad escape %E0%A4%A then ${encoded}.`]) {
         for (const [id, kind, searchedFor] of [["t-trader", "individual", "Thessaly Brumwick"], ["t-card", "company", "LOJA CANARIO"]] as const) {
           const { output, sources, ok } = await reply(summary)(id);
           assert.deepEqual(output, { transactionId: id, kind, searchedFor, error: "The web lookup's answer held a number that may be a person's CPF, so it was left out." }, summary);
@@ -1052,6 +1064,8 @@ describe("company_web_lookup", () => {
           assert.equal(ok, false);
         }
       }
+      // Sources: a title or URL holding a run of nine digits or more, as given or decoded, is dropped; a CPF's base apart
+      // from its check digits included (round 3: whatever the parts are called).
       const decoded = [
         { title: `Ficha ${encoded}`, url: "https://listing.example/b" },
         { title: `Ficha ${twice}`, url: "https://listing.example/c" },
@@ -1060,20 +1074,24 @@ describe("company_web_lookup", () => {
         { title: "Listing", url: `https://listing.example/u?cpf=${base}&dv=${check}` },
         { title: "Listing", url: `https://listing.example/v?doc=${base}&dv=${check}` },
         { title: "Listing", url: `https://listing.example/w/${dottedCpf(listed).slice(0, 11)}/${check}` },
-        { title: "Listing", url: "https://listing.example/x?CPF=hidden" },
-        { title: "Listing", url: "https://listing.example/y?c.p.f=hidden" },
-        { title: "Listing", url: "https://listing.example/z?nr_cpf=hidden" },
-        { title: "Listing", url: "https://listing.example/cpf/hidden" },
-        { title: "Listing", url: "https://listing.example/C%2EP%2EF/hidden" },
-        { title: "Listing", url: "https://listing.example/aa#cpf=hidden" },
+        { title: `Base CPF: ${base}`, url: `https://listing.example/d?dv=${check}` },
+        { title: "Listing", url: `https://listing.example/e/${base.slice(0, 3)}%2E${base.slice(3, 6)}%2E${base.slice(6)}` },
+        { title: "Produto", url: "https://shop.example/produto/123456789?cor=42" },
         { title: "Bicycle repairs", url: "https://bikes.example/tb" },
       ];
       for (const id of ["t-trader", "t-card"]) {
         const { output, sources } = await reply("A sole trader who repairs bicycles, fairly sure.", decoded)(id);
         assert.deepEqual(output.sources, [{ title: "Bicycle repairs", url: "https://bikes.example/tb" }], id);
         assert.deepEqual(sources, output.sources);
+        assert.ok(!leaks(output) && !leaks(sources), id);
       }
       for (const { url, title } of decoded.slice(0, -1)) assert.equal(webSource(url, title), null, url);
+      // Round 3: a URL part that only says CPF, with no long number, is a source like any other (round 2 dropped it); so
+      // is a company's page whose name starts with those letters.
+      for (const url of ["https://listing.example/x?CPF=hidden", "https://listing.example/cpf/hidden", "https://listing.example/aa#cpf=hidden", "https://energia.example/empresa/cpfl-energia"]) {
+        assert.deepEqual(webSource(url, "Listing"), { title: "Listing", url }, url);
+      }
+      assert.equal((await reply("CPFL Energia is a power utility. See https://energia.example/empresa/cpfl-energia.")("t-card")).output.summary, "CPFL Energia is a power utility. See https://energia.example/empresa/cpfl-energia.");
       // A date and a short number in a URL, with no CPF's nine digits, stay.
       assert.deepEqual(webSource("https://news.example/2026/08/10/padaria", "News"), { title: "News", url: "https://news.example/2026/08/10/padaria" });
       // The same rule holds for a list checked on its own, as the search on the stream checks it.

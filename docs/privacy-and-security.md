@@ -672,17 +672,19 @@ so they never get web search. The lookup is sealed instead:
   a lookup. A source whose address looks like it holds a file path is
   dropped, and such a title is replaced by the site's name, so the masking of
   file paths in tool results never changes it: the model and the person get
-  the same list. No CPF comes back either, for a person or a card purchase: an
-  answer that may hold one (read as text, with full-width digits folded, and
-  as any eleven digits in a row with a CPF's check digits once every sign is
-  removed) is a lookup error ("The web lookup's answer held a number that may
-  be a person's CPF, so it was left out."), and a source whose title or
-  address may hold one is dropped. Both are read as given and percent-decoded
-  up to three times (`%2E` for a dot, `%252E` for one escaped twice), and a
-  web address in an answer is read as a source's is. A source is also dropped
-  when its address has a part labelled CPF (`?cpf=`, `/cpf/`, `c.p.f`,
-  `nr_cpf`), whatever its value, or a part of nine digits and another of two,
-  as a CPF given in two parameters (`doc` and `dv`) is. Near the end of a question's limit on tool results, a lookup
+  the same list. No CPF comes back either, for a person or a card purchase.
+  Every number of nine digits or more in an answer, its digits apart by any
+  sign or space or none, in any script, is left out and shown as `[number
+  left out]`: a CPF's first nine digits are such a number however they are
+  written, so no CPF survives it, even with its check digits given apart
+  (`doc=…&dv=…`, "DV: 25"). An answer that, once that is done, still may hold
+  a CPF (such a number once percent-decoded, a CPF read as text with
+  full-width digits folded, or any eleven digits in a row with a CPF's check
+  digits once every sign is removed) is a lookup error ("The web lookup's
+  answer held a number that may be a person's CPF, so it was left out."), and
+  a source whose title or address holds such a number or may hold a CPF is
+  dropped. Both are read as given and percent-decoded up to three times
+  (`%2E` for a dot, `%252E` for one escaped twice). Near the end of a question's limit on tool results, a lookup
   result that does not fit loses sources until it does, and the person is
   shown only those the model was given. A source opens in the
   system browser, never in the app window. The chat still renders no link or

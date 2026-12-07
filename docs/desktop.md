@@ -535,8 +535,10 @@ digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is
 - **Limits.** One question makes at most five web lookups. Saldo cannot limit
   how many searches ChatGPT runs for one; it rejects an answer that reports
   more than three, one larger than Saldo reads, one longer than about 1,500
-  characters, one that may hold a CPF (a source that may hold one is dropped
-  instead), or one that takes over 45 seconds, and Stop cancels it. A lookup
+  characters, one that may still hold a CPF once every number of nine digits
+  or more is left out of it (shown as `[number left out]`; a source whose
+  title or address holds such a number is dropped instead), or one that takes
+  over 45 seconds, and Stop cancels it. A lookup
   that fails is just that: the answer shows **Could not look on the web for
   what a company is** (for a person, **Could not search the web for the name of
   the person you paid**), and the assistant is told why and answers anyway.
@@ -1224,18 +1226,18 @@ status, still counts toward `MAX_SEARCHES`. `lookupCompanyOnWeb` then calls the
 search with subject `"person"` and returns `{ kind: "individual",
 searchedFor, summary, sources, note: PERSON_NOTE }` (many people share a name;
 ask the owner before categorizing on it), or the lookup's error. For a person
-and a card purchase alike, a summary is the error `MAY_HOLD_CPF` when
-`textMayHoldCpf` flags it: any of its `decodings` (as given and
-percent-decoded up to three times, stopping once stable and never throwing,
-each also with `+` read as a space) that `containsCpf` (NFKC) or `mayHoldCpf`
-flags, or a URL written in one that `urlMayHoldCpf` flags. `webSource` drops a
-citation whose title `textMayHoldCpf` flags or whose URL, as given or
-serialized, `urlMayHoldCpf` flags: any of its decodings that those two flag;
-past the scheme and host, a path segment, parameter name or value or fragment
-part whose letters and digits alone hold `cpf` (`cpf`, `CPF`, `c.p.f`,
-`nr_cpf`), whatever its value; or one part that is nine digits, bare or
-grouped 3-3-3 (`CPF_BASE`), and another of two digits alone
-(`CHECK_DIGITS`), as a CPF given in `doc` and `dv`; the bridge
+and a card purchase alike, `lookupCompanyOnWeb` replaces every run of nine
+digits or more in a summary (`LONG_NUMBER`: `\p{N}` digits, each apart from
+the next by nothing or by characters that are neither a letter nor a digit,
+so a CPF's first nine digits however written, and any longer number) with
+`NUMBER_LEFT_OUT` (`[number left out]`), and then gives the error
+`MAY_HOLD_CPF` when `mayHoldNumber` flags what is left: any of its `decodings`
+(as given and percent-decoded up to three times, stopping once stable and
+never throwing, each also with `+` read as a space) that still holds such a
+run, or that `containsCpf` (NFKC) or `mayHoldCpf` flags. `webSource` drops a
+citation whose title, or whose URL as given or serialized, `mayHoldNumber`
+flags; a URL part that only says `cpf`, with no long number, is a source like
+any other (`/empresa/cpfl-energia`). The bridge
 marks the result `person` and the turn's `tool` event carries `about:
 "person"`, which the page shows as "Searched the web for the name of the
 person you paid" (or "Could not search the web for the name of the person you
