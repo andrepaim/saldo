@@ -143,9 +143,20 @@ describe("company_web_lookup", () => {
     card.run("t-card-cpf-instalment", `Invented Shop ${PERSON.slice(0, 3)}.${PERSON.slice(3, 6)}.${PERSON.slice(6, 9)}/${PERSON.slice(9)}`, null, "DEBIT", null);
     card.run("t-card-cpf-marker", `Invented Shop ${PERSON.slice(0, 9)} ${PERSON.slice(9, 10)}/${PERSON.slice(10)}`, null, "DEBIT", null);
     card.run("t-card-cpf-spaced", `Invented Shop CPF ${PERSON.slice(0, 5)} ${PERSON.slice(5)}`, null, "DEBIT", null);
+    // Rows that say they are no purchase in the bank's own category, even once corrected to an expense, or in their text:
+    // a cash withdrawal, an invoice or monthly bill, a fee, a refund, a tax. A taxi is a purchase all the same.
+    card.run("t-card-bank-transfer", "LOJA CANARIO", null, "DEBIT", "Transfers");
+    card.run("t-card-atm", "SAQUE ATM 24H", null, "DEBIT", "Cash withdrawal");
+    card.run("t-card-atm-text", "Saque caixa eletrônico", null, "DEBIT", null);
+    card.run("t-card-withdrawal-text", "Cash withdrawal 24H", null, "DEBIT", null);
+    card.run("t-card-invoice", "Invoice 1942 school tuition", null, "DEBIT", null);
+    card.run("t-card-mensalidade", "Mensalidade escola inventada", null, "DEBIT", null);
+    for (const [id, category] of [["t-card-cash-category", "Cash withdrawal"], ["t-card-fee-category", "Bank fees"], ["t-card-refund-category", "Refunds"], ["t-card-tax-category", "Taxes"]]) card.run(id, "LOJA CANARIO", null, "DEBIT", category);
+    card.run("t-card-taxi", "TAXI CANARIO", null, "DEBIT", null);
     const overrides = db.prepare("INSERT INTO transaction_overrides (transaction_id, classification, category_name, updated_at) VALUES (?, ?, ?, '2026-08-20')");
     overrides.run("t-card-override-class", "internal_transfer", null);
     overrides.run("t-card-override-category", null, "Transfers");
+    overrides.run("t-card-bank-transfer", "expense", "Rent");
     const day = "2026-08-11";
     db.prepare("INSERT INTO enrichment_imports (id, source, file_name, file_hash, row_count, matched_count, review_count, unmatched_count, imported_at) VALUES ('import-1', 'magie', 'invented.xlsx', 'hash', 1, 1, 0, 0, '2026-08-20')").run();
     db.prepare(`INSERT INTO enrichment_rows (id, import_id, sheet_name, row_number, occurred_at, amount, direction, enriched_description, counterparty, status, transaction_id, confidence, match_reason, sanitized_row_json, created_at, updated_at)
@@ -301,6 +312,7 @@ describe("company_web_lookup", () => {
     assert.equal((await run("t-card-raw")).searchedFor, "LOJA CANARIO");
     assert.equal((await run("t-card-enriched")).searchedFor, "LOJA CANARIO");
     assert.equal((await run("t-card-pagamento")).searchedFor, "LOJA CANARIO");
+    assert.equal((await run("t-card-taxi")).searchedFor, "TAXI CANARIO");
     // A payment to a company's CNPJ: the name stored beside it can be anything, so company_lookup answers it instead.
     for (const id of ["t-pix-company", "t-boleto-company", "t-pix-method-memo", "t-pix-sole-trader"]) assert.deepEqual(await run(id), { transactionId: id, kind: "company", note: USE_COMPANY_LOOKUP }, id);
     // A bank-account text (a debit-card purchase cannot be told apart reliably), a transfer known by any field, a boleto,
@@ -308,10 +320,11 @@ describe("company_web_lookup", () => {
     // a bill, in any accents or case, a payer or receiver, money coming in or of no stated direction, or a category or
     // classification of a transfer or a bill payment.
     for (const id of ["t-bank-text", "t-pix-method-person", "t-transfer-same-bank", "t-boleto", "t-card-pix", "t-card-pix-text", "t-card-ted", "t-card-boleto", "t-card-party",
-      "t-card-boleto-text", "t-card-incoming", "t-card-untyped-direction", "t-card-accents", "t-card-bill-words", "t-card-bill-category", "t-card-override-class", "t-card-override-category", "t-card-pagamento-fatura"]) {
+      "t-card-boleto-text", "t-card-incoming", "t-card-untyped-direction", "t-card-accents", "t-card-bill-words", "t-card-bill-category", "t-card-override-class", "t-card-override-category", "t-card-pagamento-fatura",
+      "t-card-bank-transfer", "t-card-atm", "t-card-atm-text", "t-card-withdrawal-text", "t-card-invoice", "t-card-mensalidade", "t-card-cash-category", "t-card-fee-category", "t-card-refund-category", "t-card-tax-category"]) {
       assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     }
-    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO"]);
+    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO"]);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

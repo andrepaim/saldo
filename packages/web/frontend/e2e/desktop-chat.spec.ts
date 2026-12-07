@@ -3,7 +3,7 @@ import { connectedAccount, type HostMock, MODELS, mockDesktopHost, signedOut, ss
 import { controlUrl } from "./control.mjs";
 import { daysAgo, seeded } from "./fixture.mjs";
 
-const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "9"));
+const acceptNotice = (page: Page) => page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "10"));
 const ask = async (page: Page, question: string) => {
   await page.getByLabel("Your question").fill(question);
   await page.getByLabel("Your question").press("Enter");
@@ -31,7 +31,7 @@ test.describe("desktop chat", () => {
     await expect(notice).toContainText("The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.");
     await expect(notice).toContainText("Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.");
     await expect(notice).toContainText("To find out what a company is, Saldo may look up its CNPJ in a public company registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a person's CPF, a name or an amount.");
-    await expect(notice).toContainText("To find out what a business is, Saldo may also ask ChatGPT to search the web for one name, and only for a credit card purchase: the merchant's name as your card statement shows it, without an instalment number. The card network or the merchant writes that name, and Saldo does not check it. Only that name is sent in the search, never an amount, a date or anything else from your ledger. A transfer, a bill, or a payment Saldo can tell went to a person is never searched.");
+    await expect(notice).toContainText("To find out what a business is, Saldo may also ask ChatGPT to search the web for one name, and only for a credit card purchase: the merchant's name as your card statement writes it, without an instalment number. The card network or the merchant writes that name and Saldo does not check it, so it is sent as written, with anything they put in it, such as a number, a date or an amount. Apart from that name, nothing is sent in the search: not the amount, date, account or category Saldo keeps for the purchase, nor anything else from your ledger. A transfer, a bill, a cash withdrawal, a fee, a refund, or a payment Saldo can tell went to a person is never searched.");
     await expect(notice).not.toContainText("masked by an automatic filter");
     await expect(notice).not.toContainText("If you ask about a name");
     await expect(notice).not.toContainText("before anything leaves this computer");
@@ -51,8 +51,9 @@ test.describe("desktop chat", () => {
     // "accepted" is the first version; "2" the one that said only a name the user asked about is searched; "3" the one
     // that said the assistant can only read; "4" the one that said names were masked; "5" the one that did not mention
     // the company registry; "6" the one that did not mention the web lookup; "7" the one that did not mention rules; "8"
-    // the one that said a company's name stored with its CNPJ could be searched.
-    for (const version of ["accepted", "2", "3", "4", "5", "6", "7", "8"]) {
+    // the one that said a company's name stored with its CNPJ could be searched; "9" the one that said no amount or date
+    // was ever sent, though the card's own text can hold them.
+    for (const version of ["accepted", "2", "3", "4", "5", "6", "7", "8", "9"]) {
       await page.evaluate((value) => localStorage.setItem("saldo-chat-notice", value), version);
       await page.goto("/#chat"); await page.reload();
       await expect(page.getByRole("heading", { name: "Before your first question" })).toBeVisible();

@@ -27,8 +27,8 @@ allow. Redaction rules are in
   nothing: names of people and companies, descriptions and amounts are sent
   as the ledger stores them ([below](#what-the-chat-sends)). A web lookup is a
   separate request to OpenAI that carries one name, a credit card purchase's
-  merchant as the card statement gives it, and OpenAI's web search, and
-  nothing else from the ledger ([below](#the-web-lookup)); OpenAI's search
+  merchant as the card statement writes it (with whatever that text holds),
+  and OpenAI's web search, and nothing else from the ledger ([below](#the-web-lookup)); OpenAI's search
   service sees that name.
 - **Minha Receita, only when the desktop app's chat looks up a company.**
   When the assistant asks what company is behind a transaction (the
@@ -384,11 +384,13 @@ short:
 >
 > To find out what a business is, Saldo may also ask ChatGPT to search the web
 > for one name, and only for a credit card purchase: the merchant's name as
-> your card statement shows it, without an instalment number. The card network
-> or the merchant writes that name, and Saldo does not check it. Only that name
-> is sent in the search, never an amount, a date or anything else from your
-> ledger. A transfer, a bill, or a payment Saldo can tell went to a person is
-> never searched.
+> your card statement writes it, without an instalment number. The card
+> network or the merchant writes that name and Saldo does not check it, so it
+> is sent as written, with anything they put in it, such as a number, a date
+> or an amount. Apart from that name, nothing is sent in the search: not the
+> amount, date, account or category Saldo keeps for the purchase, nor anything
+> else from your ledger. A transfer, a bill, a cash withdrawal, a fee, a
+> refund, or a payment Saldo can tell went to a person is never searched.
 >
 > Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
 > never given to the assistant.
@@ -420,18 +422,25 @@ so they never get web search. The lookup is sealed instead:
   searches only when every field agrees it is a purchase on a credit card: a
   credit-card account; money going out by the ledger's own rule (a card
   account's debit, which the ledger counts as an expense; a refund or a bill
-  payment comes in as a credit); classified as an expense and not categorized
-  as a transfer or a bill payment, your own corrections included; no payment
-  method, payer or receiver in the payment data; no operation type but a
-  card's or a plain `PAGAMENTO` (never `PAGAMENTO_FATURA`, a bill payment);
-  and no description, the bank's or an imported enrichment's, that
-  names PIX, TED, DOC, TEF, a transfer, a boleto, an invoice, a utility or tax
-  collection or a payment, in any accents or case. The name searched is the
+  payment comes in as a credit); classified as an expense both as imported
+  and now; categorized, neither by the bank nor now (your own corrections
+  included), as a transfer, a bill, a cash withdrawal, a fee, an investment, a
+  refund or a payment, so correcting a row the bank called a transfer does not
+  make it searchable; no payment method, payer or receiver in the payment
+  data; no operation type but a card's or a plain `PAGAMENTO` (never
+  `PAGAMENTO_FATURA`, a bill payment); and no description, the bank's or an
+  imported enrichment's, that names PIX, TED, DOC, TEF, a transfer, a boleto,
+  an invoice, a monthly fee (`mensalidade`), a utility or tax collection, a
+  payment, a cash withdrawal (`saque`, ATM, `caixa eletronico`), a bank fee or
+  interest, an investment or a refund, in any accents or case. Anything that
+  is not plainly a purchase is not searched. The name searched is the
   card description the bank stored for it (the raw description, else the
   description) without its instalment marker, as the Spending page groups
   instalments. A card network or the merchant writes that text; Saldo does
-  not verify it. Never a counterparty name, an enrichment, or the PIX message,
-  amount, date, account or category.
+  not verify it, and sends it as written, so whatever the merchant put in it,
+  a number, a date or an amount included, goes too. Never a counterparty
+  name, an enrichment, the PIX message, or any of Saldo's own fields for the
+  purchase: its amount, date, account or category.
 
   A payment to a company's CNPJ is not searched: the name stored beside a CNPJ
   can be anything whoever made the payment wrote, so the model is told to use
@@ -496,7 +505,9 @@ What this does not protect against:
 - **The name is itself card text.** It is what the card network or the
   merchant wrote, which Saldo does not verify, so someone who controls a
   merchant's name on a card statement controls those 80 characters of the
-  query, and can try to steer the lookup's model. That model has nothing from
+  query, and can try to steer the lookup's model. Whatever that text holds,
+  such as a number, a date or an amount, is sent with it: the promise that no
+  amount or date is sent is about Saldo's own fields, not the card's text. That model has nothing from
   the ledger to give away, its answer is bounded, and the chat's model is told
   it is data.
 - **The query reaches OpenAI's search.** The name goes to OpenAI and to the

@@ -252,11 +252,13 @@ chatting**. It says:
   person's CPF, a name or an amount.
 - To find out what a business is, Saldo may also ask ChatGPT to search the web
   for one name, and only for a credit card purchase: the merchant's name as
-  your card statement shows it, without an instalment number. The card network
-  or the merchant writes that name, and Saldo does not check it. Only that name
-  is sent in the search, never an amount, a date or anything else from your
-  ledger. A transfer, a bill, or a payment Saldo can tell went to a person is
-  never searched.
+  your card statement writes it, without an instalment number. The card
+  network or the merchant writes that name and Saldo does not check it, so it
+  is sent as written, with anything they put in it, such as a number, a date
+  or an amount. Apart from that name, nothing is sent in the search: not the
+  amount, date, account or category Saldo keeps for the purchase, nor anything
+  else from your ledger. A transfer, a bill, a cash withdrawal, a fee, a
+  refund, or a payment Saldo can tell went to a person is never searched.
 - Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
   never given to the assistant.
 - The assistant cannot change anything by itself. It can propose category
@@ -430,15 +432,19 @@ name can belong to more than one business.
   wrote: the description your card statement gives for a credit card
   purchase, as your bank stored it, without an instalment marker such as
   "03/10". The card network or the merchant writes that description, and
-  Saldo does not check it. Only a plain card purchase is searched: money going
-  out on a credit card account, not a refund, not a transfer or a bill
-  payment by its category, its payment data or its wording. A PIX, transfer,
+  Saldo does not check it: it is sent as written, so a number, a date or an
+  amount the merchant put in it goes too. Only a plain card purchase is
+  searched: money going out on a credit card account, and not a transfer, a
+  bill, a cash withdrawal, a fee, an investment or a refund by its category
+  (the bank's own or the one you corrected it to), its payment data or its
+  wording. A PIX, transfer,
   boleto or other bill, a payment to a company's CNPJ (the registry answers
   that one instead) and a purchase on a bank account (a debit-card purchase
   cannot be told apart reliably) are not searched, so a description someone
   else wrote, such as a PIX message, never is. The name is cut to 80
-  characters. Nothing else from your ledger goes with it: no amount, date,
-  account, category, PIX message, payee name, imported enrichment or other
+  characters. Nothing else from your ledger goes with it: none of the fields
+  Saldo keeps for the purchase, such as its amount, date, account or
+  category, and no PIX message, payee name, imported enrichment or other
   transaction, and not the conversation. The assistant cannot choose what is
   searched: it names one transaction, and Saldo reads the name. When Saldo
   will not search that transaction, the answer shows **Did not search the web:
@@ -924,16 +930,24 @@ the name stored beside a CNPJ can be anything the payer wrote. Otherwise only a
 card purchase is searched (`cardPurchase`, every field agreeing): account type
 `CREDIT`; `transaction_type` `DEBIT`, the view's own direction for a card
 account (a refund or bill payment is a `CREDIT`, and a row with no type is
-not taken); effective `classification` `expense`; an `effective_category`,
-overrides included, with no transfer or bill word; payment data that is
+not taken); `classification` and `inferred_classification` both `expense`;
+neither the bank's own `category_name` nor `effective_category` (overrides
+included) with a word below, so a correction cannot make a row the bank called
+a transfer searchable; payment data that is
 absent or an object with no `paymentMethod`, `payer` or `receiver`; an
 `operation_type` that is empty, a card's (`CARTAO...`) or exactly `PAGAMENTO`
 (not `PAGAMENTO_FATURA`, the bill's, nor anything else); and no
-`description`, `description_raw` or `effective_description` with a transfer or
-bill word. The words (`NOT_A_PURCHASE`) are compared folded (no accents, lower
-case): `pix`, `ted`, `doc`, `tef` as words, and `transf`, `boleto`,
-`bloqueto`, `fatura`, `convenio`, `arrecada`, `cobranca`, `pagamento`, `pagto`,
-`pgto`, `payment`, `invest`. Anything else is `{ kind: "unknown" }`. The name
+`description`, `description_raw` or `effective_description` with such a
+word. The words (`NOT_A_PURCHASE`) are compared folded (no accents, lower
+case), for a transfer: `pix`, `ted`, `doc`, `tef` as words, `transf`; a bill:
+`boleto`, `bloqueto`, `fatura`, `invoice`, `mensalidade`, `convenio`,
+`arrecada`, `cobranca`, `pagamento`, `pagto`, `pgto`, `payment`, `bill` and
+`tax` as words, `imposto`, `tribut`; a cash withdrawal: `saque`, `withdraw`,
+`atm` as a word, `caixa eletronico`, `caixa 24`; a fee: `fee` and `interest`
+and `iof` as words, `tarifa`, `anuidade`, `juros`, `encargo`; an investment:
+`invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund:
+`refund`, `estorno`, `reembols`, `reimburs`, `devolucao`. Anything else is
+`{ kind: "unknown" }`. The name
 is the bank's own card text, `description_raw`, else `description`, cleaned of
 control and format characters and without its instalment marker (core's
 `cleanMerchant`, `packages/core/src/analytics.ts`, the rule the Spending page
