@@ -419,7 +419,7 @@ describe("canary: no sensitive field reaches any read surface", () => {
     const created = await send("POST", "/api/categories", { name: "Invented Hobbies" });
     assert.ok(created.name === "Invented Hobbies" && created.source === "user");
     assert.ok((await read("/api/categories")).some((row: { name: string }) => row.name === "Invented Hobbies"));
-    deleteCategory(appDb, "Invented Hobbies");
+    deleteCategory(appDb, "Invented Hobbies", [engineMigrations]);
   });
 
   covering("HTTP mutations: classification job, review and undo", async () => {
