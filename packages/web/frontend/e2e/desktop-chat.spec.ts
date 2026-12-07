@@ -765,6 +765,34 @@ test.describe("desktop chat", () => {
       }
     });
 
+    test("a rule deleted before Undo is told to the model as already deleted, not as removed by Undo", async ({ page }) => {
+      await acceptNotice(page);
+      const description = `PIX to ${seeded.payee}`, rulesTitle = "Invented: the payee's transfers";
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle, rules: [{ description, classification: "internal_transfer" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string;
+      let reply = proposing(id, "Here it is.");
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      await page.goto("/#chat");
+      await ask(page, `${seeded.payee} is me.`);
+      const card = page.getByRole("region", { name: rulesTitle });
+      await card.getByRole("button", { name: "Apply" }).click();
+      await expect(card).toContainText("Applied. You can undo it.");
+      // The server's word when the rule was deleted elsewhere before this Undo, as from the command line.
+      await page.route(`**/api/change-batches/${id}/undo`, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        body.rules[0].undo = "deleted";
+        await route.fulfill({ response, json: body });
+      });
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(card).toContainText("It had already been deleted.");
+      reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+      await ask(page, "And now?");
+      await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
+      expect(lastHistory(mock)[1].text).toMatch(/: applied, then undone by the user\. Its rule had already been deleted: “PIX to .+” → counted as Internal transfer\]$/);
+      expect(await statusOf(page.request, id)).toBe("undone");
+    });
+
     test("a draft whose rule Saldo would refuse says so before Apply, and the drafting tool refuses a description no transaction has", async ({ page }) => {
       await acceptNotice(page);
       const refused = await page.request.post(controlUrl("/proposals"), { data: { title: "Invented: planted", rules: [{ description: "Invented text never seen", category: "Transport" }] } });

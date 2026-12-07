@@ -78,9 +78,15 @@ function rulesText({ rules }: ProposalState, outcome: string) {
   const one = rules.length === 1, listed = rules.map((rule) => rule.text).join("; ");
   if (outcome === OUTCOMES.applied) return `. It added ${one ? "a rule that also applies" : `${rules.length} rules that also apply`} to future transactions: ${listed}`;
   if (outcome === OUTCOMES.undone) {
-    const left = rules.filter((rule) => rule.undo === "changed").map((rule) => rule.text), removed = rules.filter((rule) => rule.undo !== "changed").map((rule) => rule.text);
-    return left.length ? `. Undo left ${left.length === 1 ? "a rule" : `${left.length} rules`} the user had changed: ${left.join("; ")}${removed.length ? `; and removed: ${removed.join("; ")}` : ""}`
-      : `. Undo removed ${one ? "its rule" : `its ${rules.length} rules`}: ${listed}`;
+    // A rule deleted before Undo is not one Undo removed: it is told apart, as the card does.
+    const texts = (kept: (rule: ProposalState["rules"][number]) => boolean) => rules.filter(kept).map((rule) => rule.text);
+    const left = texts((rule) => rule.undo === "changed"), deleted = texts((rule) => rule.undo === "deleted");
+    const removed = texts((rule) => rule.undo !== "changed" && rule.undo !== "deleted");
+    const undo = left.length ? `Undo left ${left.length === 1 ? "a rule" : `${left.length} rules`} the user had changed: ${left.join("; ")}${removed.length ? `; and removed: ${removed.join("; ")}` : ""}`
+      : !removed.length ? "" : removed.length === rules.length ? `Undo removed ${one ? "its rule" : `its ${rules.length} rules`}: ${listed}`
+      : `Undo removed ${removed.length === 1 ? "a rule" : `${removed.length} rules`}: ${removed.join("; ")}`;
+    const gone = !deleted.length ? "" : `${one ? "Its rule" : deleted.length === 1 ? "A rule" : `${deleted.length} rules`} had already been deleted: ${deleted.join("; ")}`;
+    return `. ${[undo, gone].filter(Boolean).join(". ")}`;
   }
   if (outcome === OUTCOMES.draft) return `. Applying it would add ${one ? "a rule" : `${rules.length} rules`} for future transactions: ${listed}`;
   return `. ${one ? "Its rule was" : `Its ${rules.length} rules were`} not added`;
