@@ -476,8 +476,9 @@ function cardPurchase(row: LookupRow): boolean {
  * - The name, in those three forms, is not the owner's nor another person's the ledger knows, matched as the card path
  *   matches them (knownPersonTest, folded and as its letters alone): transfers to oneself or to people the owner pays as
  *   a household are not searched. The ledger's person names (readRedactionNames' personNames) are every name paid to or
- *   from a CPF, so they always hold the receiver's own name: that name, in any of its forms, is left out of the list, or
- *   no person could ever be searched; every other one counts.
+ *   from a CPF, so they always hold the receiver's own name: that whole name (as stored and as one line, folded and as
+ *   its letters alone, never its cut form) is left out of the list, or no person could ever be searched; every other one
+ *   counts, against the cut name too (a cut can end on another person's whole name).
  * - No description (the bank's, its raw one and the effective one), category (the bank's and the effective one), PIX
  *   message, operation type or payment method reads as a refund, a return or a reversal (readsAsReturn: "PIX_DEVOLUCAO",
  *   "Ressarcimento", "Reimbursement"). */
@@ -500,7 +501,8 @@ function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   const line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];
   if (!/\p{L}/u.test(name)) return refused;
   if (forms.some((text) => /\p{N}/u.test(text) || containsCpf(text) || mayHoldCpf(text))) return refused;
-  const names = readRedactionNames(db), own = new Set(forms.flatMap((text) => [fold(text), letters(text)]));
+  // Only the whole name is the receiver's own: the cut one may be another person's whole name, which still counts.
+  const names = readRedactionNames(db), own = new Set([stored, line].flatMap((text) => [fold(text), letters(text)]));
   const others = (names.personNames ?? []).filter((person) => !own.has(fold(person)) && !own.has(letters(person)));
   const isKnownPerson = knownPersonTest([...names.ownerNames, ...others]);
   if (forms.some((text) => isKnownPerson(fold(text)) || isKnownPerson(letters(text)))) return refused;

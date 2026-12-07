@@ -395,6 +395,11 @@ describe("company_web_lookup", () => {
     insert.run("t-refund-rail", "Pix enviado", null, "PIX_DEVOLUCAO", toPerson("Thessaly Brumwick"));
     insert.run("t-refund-method", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick", TRADER, { paymentMethod: "PIX_DEVOLUCAO" }));
     card.run("t-card-ressarc", "RESSARCIMENTO", "LOJA CENTRAL", "DEBIT", null);
+    // A name exactly as long as a lookup sends under one CPF, and the same name and " Junior" under another: the second's
+    // cut name is the first person's whole name.
+    const fullLength = `Ilvane ${"Q".repeat(MAX_LOOKUP_NAME - 16)} Doristow`;
+    insert.run("t-trunc-first", "Pix enviado", null, "PIX", toPerson(fullLength, cpf("369258147")));
+    insert.run("t-trunc-junior", "Pix enviado", null, "PIX", toPerson(`${fullLength} Junior`, cpf("147258369")));
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -817,6 +822,17 @@ describe("company_web_lookup", () => {
       const { sent, results } = await atTheBoundary(refused);
       assert.deepEqual(sent, [], "no hosted request was made");
       assert.deepEqual(results, refused.map((transactionId) => ({ transactionId, kind: "individual" })));
+    });
+
+    it("exempts only the receiver's whole name from the people it knows: a cut name that is another person's is refused", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      const fullLength = `Ilvane ${"Q".repeat(MAX_LOOKUP_NAME - 16)} Doristow`;
+      assert.equal(fullLength.length, MAX_LOOKUP_NAME);
+      assert.deepEqual(await run("t-trunc-junior"), { transactionId: "t-trunc-junior", kind: "individual" });
+      assert.deepEqual(seen, [], "the first person's name was not sent for the second");
+      // The first is still searched by its own whole name.
+      assert.equal((await run("t-trunc-first")).searchedFor, fullLength);
+      assert.deepEqual(seen, [[fullLength, "person"]]);
     });
 
     it("a failed person search is that call's error, marked as a person's", async () => {
