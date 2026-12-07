@@ -492,8 +492,9 @@ so they never get web search. The lookup is sealed instead:
   description, the one sent or another, writes an instalment out: a word
   starting with `parc`, `prest`, `instal` or `cuota` (`PARCELA`, `PARC`,
   `PRESTACAO`, `INSTALMENT`, `INSTALLMENT`, `CUOTA`), or numbers apart by
-  `de` or `of`, an ordinal after the first or not (`03 DE 10`, `3 OF 10`,
-  `3ª DE 10`, `3º DE 10`, `3RD OF 10`). So an instalment
+  `de` or `of`, an ordinal after the first or not, glued, spaced or dotted
+  (`03 DE 10`, `3 OF 10`, `3ª DE 10`, `3º DE 10`, `3.ª DE 10`, `3 º DE 10`,
+  `3RD OF 10`). So an instalment
   number is never sent; a merchant whose name starts that way is not
   searched either. Never a counterparty
   name, an enrichment, the PIX message, or any of Saldo's own fields for the

@@ -310,6 +310,11 @@ describe("company_web_lookup", () => {
     for (const [id, text] of eleventh) card.run(id, text, null, "DEBIT", null);
     const stated = db.prepare("UPDATE transactions SET raw_json = ? WHERE id = ?");
     for (const [id] of eleventh) stated.run(JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }), id);
+    // Round 12: the ordinal written dotted or spaced, which folding sets apart from its digits, the metadata stating 3 of 10.
+    const twelfth = [["t-card-r12-dotted-a", "PADARIA 3.ª DE 10"], ["t-card-r12-dotted-o", "LOJA 3.º DE 10"], ["t-card-r12-spaced-a", "PADARIA 3 ª DE 10"],
+      ["t-card-r12-spaced-en", "PADARIA 3. RD OF 10"]] as const;
+    for (const [id, text] of twelfth) card.run(id, text, null, "DEBIT", null);
+    for (const [id] of twelfth) stated.run(JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }), id);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -585,10 +590,12 @@ describe("company_web_lookup", () => {
     assert.deepEqual(controls.sent, [businessName("TAXI CANARIO"), businessName("LOJA 7 DE SETEMBRO")]);
   });
 
-  it("round 11: never sends an instalment number written with an ordinal or after an instalment word: no hosted request at all", async () => {
-    const ids = ["t-card-r11-ordinal", "t-card-r11-ordinal-o", "t-card-r11-ordinal-en", "t-card-r11-installment", "t-card-r11-instalment", "t-card-r11-cuota"];
+  it("rounds 11 and 12: never sends an instalment number written with an ordinal, dotted or spaced, or after an instalment word: no hosted request at all", async () => {
+    const ids = ["t-card-r11-ordinal", "t-card-r11-ordinal-o", "t-card-r11-ordinal-en", "t-card-r11-installment", "t-card-r11-instalment", "t-card-r11-cuota",
+      // Round 12: the ordinal dotted ("3.ª", "3.º") or spaced from its digits.
+      "t-card-r12-dotted-a", "t-card-r12-dotted-o", "t-card-r12-spaced-a", "t-card-r12-spaced-en"];
     // Five lookups a question at most: two questions.
-    for (const group of [ids.slice(0, 3), ids.slice(3)]) {
+    for (const group of [ids.slice(0, 5), ids.slice(5)]) {
       const { sent, results } = await atTheBoundary(group);
       assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
       assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "unknown" })));

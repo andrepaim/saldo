@@ -450,8 +450,8 @@ name can belong to more than one business.
   numbers apart by a slash after the marker is removed (such as
   "PADARIA03/10 BR", or a date like "10/08/2026"), before or after it is cut
   to length, is not searched, nor is a purchase whose description writes an
-  instalment out ("PARCELA 03 DE 10", "3 OF 10", "3ª DE 10", "INSTALLMENT
-  03"), so an instalment number
+  instalment out ("PARCELA 03 DE 10", "3 OF 10", "3ª DE 10", "3.º DE 10",
+  "INSTALLMENT 03"), so an instalment number
   never goes. Only a plain card purchase is
   searched: money going out on a credit card account, and not a transfer, a
   bill, a cash withdrawal, a fee, an investment or a refund by its category
@@ -1105,9 +1105,10 @@ them, is `unknown`; so is a row any of whose descriptions writes an instalment
 out (`writtenInstalment`: a word of letters starting `parc`, `prest`, `instal`
 or `cuota`, so `INSTALMENT` and `INSTALLMENT` count, or digits, an ordinal
 indicator after them or not (`ª`, `º` and `°`, which folding makes `a`, `o` and
-a space, and English `st`, `nd`, `rd`, `th`), followed by `de` or `of` and
-digits, folded, as in `PARCELA 03 DE 10`, `03DE10`, `3 OF 10`, `3ª DE 10` or
-`3RD OF 10`), the one sent or not.
+a space, and English `st`, `nd`, `rd`, `th`), glued to the digits or apart from
+them by the space folding leaves for a dot or any other sign, followed by `de` or
+`of` and digits, folded, as in `PARCELA 03 DE 10`, `03DE10`, `3 OF 10`,
+`3ª DE 10`, `3.ª DE 10`, `3 º DE 10` or `3RD OF 10`), the one sent or not.
 The Spending page's grouping (`cleanMerchant`) is unchanged. Nothing else of the transaction is read. Every such
 result is marked declined: the turn reports the call as `declined`, which the
 page shows as "Did not search the web: Saldo only searches a card purchase's
