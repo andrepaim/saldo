@@ -1197,6 +1197,29 @@ describe("company_web_lookup", () => {
       assert.deepEqual(kept.sources, [{ title: "Bicycle repairs, 90% sure", url: "https://bikes.example/tb?q=90%" }]);
     });
 
+    it("round 4: takes every masked CPF out of an answer and a source's title, so two masked fields never give a whole one", async () => {
+      const LEFT = "[number left out]", reply = (summary: string, sources: Array<{ title: string; url: string }>) => async (transactionId: string) => {
+        const call = await createToolBridge(capabilities, read, { webLookup: async () => ({ ok: true, summary, sources }) })
+          .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) });
+        return { output: JSON.parse(call.output), sources: call.sources };
+      };
+      // Codex's pair: each field shows the digits the other hides.
+      const front = `***.${PERSON.slice(3, 6)}.${PERSON.slice(6, 9)}-**`, back = `${PERSON.slice(0, 3)}.***.***-${PERSON.slice(9)}`;
+      for (const id of ["t-trader", "t-card"]) {
+        const { output, sources } = await reply(`Cadastro CPF ${front}.`, [{ title: `Ficha CPF ${back}`, url: "https://listing.example/a" }])(id);
+        assert.equal(output.summary, `Cadastro CPF ${LEFT}.`, id);
+        assert.deepEqual(output.sources, [{ title: `Ficha CPF ${LEFT}`, url: "https://listing.example/a" }], id);
+        assert.deepEqual(sources, output.sources);
+      }
+      // Other masks and groupings, and a URL that holds one, dropped; text near the shape that is no CPF stays.
+      for (const masked of [`XXX.${PERSON.slice(3, 6)}.${PERSON.slice(6, 9)}-XX`, `•••.${PERSON.slice(3, 9)}-••`, `${PERSON.slice(0, 3)}######${PERSON.slice(9)}`, `___ ${PERSON.slice(3, 6)} ${PERSON.slice(6, 9)} __`]) {
+        assert.equal((await reply(`Listed as ${masked}.`, [])("t-trader")).output.summary, `Listed as ${LEFT}.`, masked);
+        assert.deepEqual(webSource("https://listing.example/b", `Ficha ${masked}`), { title: `Ficha ${LEFT}`, url: "https://listing.example/b" }, masked);
+      }
+      assert.equal(webSource(`https://listing.example/c/${back}`, "Listing"), null);
+      assert.equal((await reply("Rated *** of 5, open 24/7 at 10/08/2026.", [])("t-trader")).output.summary, "Rated *** of 5, open 24/7 at 10/08/2026.");
+    });
+
     it("tells the model, in the tool's description, that a person may be searched by name and never by CPF", () => {
       const tool = createToolBridge(capabilities, read, { webLookup: async () => ({ ok: false, error: "unused" }) }).tools.find((item) => item.name === COMPANY_WEB_LOOKUP_TOOL)!;
       assert.match(tool.description, /a person paid by PIX or transfer/);

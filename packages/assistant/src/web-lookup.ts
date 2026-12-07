@@ -232,13 +232,26 @@ const LONG_NUMBER = String.raw`\p{N}(?:[^\p{L}\p{N}]*\p{N}){8,}`;
 const LONG_NUMBERS = new RegExp(LONG_NUMBER, "gu"), HOLDS_LONG_NUMBER = new RegExp(LONG_NUMBER, "u");
 /** What stands in a lookup's answer for each long number taken out of it. */
 export const NUMBER_LEFT_OUT = "[number left out]";
+/** A CPF's shape, its groups of three, three, three and two, each place a digit of any script or a mask character (an
+ * asterisk, an x, a bullet, a hash, an underscore), with or without a CPF's separators, as a token of its own:
+ * "***.982.247-**", "529.***.***-25". Two masked fields can each show the digits the other hides, so every such value
+ * is taken out, of an answer and a source's title, before anything else is checked, and a URL that holds one is
+ * dropped. */
+const MASK_PLACE = String.raw`[\p{Nd}*xX•#_]`, MASK_EDGE = String.raw`[\p{L}\p{N}*•#_]`;
+const MASKED_CPF = String.raw`(?<!${MASK_EDGE})${MASK_PLACE}{3}[.\s]?${MASK_PLACE}{3}[.\s]?${MASK_PLACE}{3}[.\s\p{Pd}−]?${MASK_PLACE}{2}(?!${MASK_EDGE})`;
+const MASKED_CPFS = new RegExp(MASKED_CPF, "gu"), HOLDS_MASKED_CPF = new RegExp(MASKED_CPF, "u");
+/** Text with every value of a CPF's shape that hides a digit (MASKED_CPF, a mask character in it) taken out. One of
+ * digits alone is left to the checks for a long number and a CPF, as before. */
+const withoutMaskedCpfs = (text: string) => text.replace(MASKED_CPFS, (value) => /[*xX•#_]/.test(value) ? NUMBER_LEFT_OUT : value);
+/** Text with every masked CPF taken out (withoutMaskedCpfs), and then every long number (LONG_NUMBER). */
+const withoutNumbers = (text: string) => withoutMaskedCpfs(text).replace(LONG_NUMBERS, NUMBER_LEFT_OUT);
 /** Whether text the lookup returns may still hold a CPF: any of its decodings (as given, and percent-decoded, "%2E" for
  * a dot, up to MAX_DECODINGS times) holds a run of nine digits or more (LONG_NUMBER) or anything mayBeCpf flags, or it
  * still changes after the last decoding read (escaped more times than Saldo reads). The one check for an answer, once
  * its long numbers are taken out, and for a source's title and URL. */
 const mayHoldNumber = (text: string) => {
   const { forms, exhausted } = decodings(text);
-  return exhausted || forms.some((form) => HOLDS_LONG_NUMBER.test(form) || mayBeCpf(form));
+  return exhausted || forms.some((form) => HOLDS_LONG_NUMBER.test(form) || HOLDS_MASKED_CPF.test(form) || mayBeCpf(form));
 };
 export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
 
@@ -246,13 +259,15 @@ export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a
  * characters, its title cleaned or else its host, at most MAX_TITLE characters, never cut inside a character. Applied
  * to its own result it changes nothing, so a second check keeps the same list. Nothing in it is text the tool bridge's
  * path masking would change, so the model reads the very list the person is shown: a URL that looks like it holds a
- * file path is dropped, and such a title gives way to the host. A source whose title or URL, as given or serialized,
+ * file path is dropped, and such a title gives way to the host. A masked CPF in its title (MASKED_CPF) is taken out
+ * first. A source whose title or URL, as given or serialized,
  * may hold a CPF (mayHoldNumber: a run of nine digits or more, or a CPF, as given or percent-decoded) is dropped too: a
  * CPF never reaches the model or the person. */
-export function webSource(url: string, title: string | null): WebSource | null {
+export function webSource(url: string, given: string | null): WebSource | null {
   if (url.length > MAX_URL) return null;
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
+  const title = given === null ? null : withoutMaskedCpfs(given);
   if ([url, parsed.href].some(mayHoldNumber) || (title !== null && mayHoldNumber(title))) return null;
   const unmasked = (text: string) => sanitizeToolValue(text) === text;
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || !parsed.hostname || parsed.href.length > MAX_URL || !unmasked(parsed.href)) return null;
@@ -724,9 +739,10 @@ export async function lookupCompanyOnWeb(db: SqliteDatabase, args: z.infer<typeo
   // A lookup error is the call's result for the model, and a failed lookup for the person.
   const failed = (error: string) => ({ value: { transactionId, kind, searchedFor: searched.name, error }, sources: [], failed: true, ...marked });
   if (!outcome.ok) return failed(outcome.error);
-  // Every long number in the answer is taken out (a CPF's first nine digits are one); an answer that still may hold a
-  // CPF, as given or percent-decoded, is not used. The model and the person both get only this result.
-  const summary = typeof outcome.summary === "string" ? outcome.summary.replace(LONG_NUMBERS, NUMBER_LEFT_OUT) : null;
+  // Every masked CPF and then every long number in the answer is taken out (a CPF's first nine digits are one); an
+  // answer that still may hold a CPF, as given or percent-decoded, is not used. The model and the person both get only
+  // this result.
+  const summary = typeof outcome.summary === "string" ? withoutNumbers(outcome.summary) : null;
   if (summary === null || mayHoldNumber(summary)) return failed(MAY_HOLD_CPF);
   // Checked here whatever the search returned, so the model and the person get the same list, none of it holding a CPF.
   const sources = checkedSources(Array.isArray(outcome.sources) ? outcome.sources : []);
