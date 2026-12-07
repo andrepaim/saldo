@@ -356,6 +356,23 @@ describe("company_web_lookup", () => {
     set("transaction_type = 'CREDIT'", "t-person-incoming");
     set("account_id = 'card'", "t-person-card");
     overrides.run("t-person-own-transfer", "internal_transfer", null);
+    // Self-transfers the view counts as an expense: an abbreviated owner name the name check misses, to the payer's own
+    // CPF, to the owner's identity document with no payer document, or to the card account's holder tax number (set
+    // apart from the identity's here, so each source is tested); and a category or description that says a transfer
+    // between the owner's own accounts, to someone else's CPF.
+    db.prepare("UPDATE identities SET tax_number = ? WHERE id = 'identity-1'").run(dottedCpf(cpf("111444777")));
+    db.prepare("UPDATE accounts SET tax_number = ? WHERE id = 'card'").run(cpf("246802468"));
+    const abbreviated = (document: string, withPayer = true) => JSON.stringify({ ...(withPayer ? { payer: me } : { payer: { name: "Quillon Zebedee Vantorp" } }),
+      receiver: { name: "QUILLON Z VANTORP", documentNumber: { type: "CPF", value: document } }, paymentMethod: "PIX" });
+    insert.run("t-self-payer", "Pix enviado", null, "PIX", abbreviated(cpf("111444777")));
+    insert.run("t-self-identity", "Pix enviado", null, "PIX", abbreviated(cpf("111444777"), false));
+    insert.run("t-self-account", "Pix enviado", null, "PIX", abbreviated(cpf("246802468"), false));
+    insert.run("t-self-all", "Pix enviado", null, "PIX", abbreviated(dottedCpf(cpf("111444777"))));
+    insert.run("t-self-category", "Pix enviado", null, "PIX", toPerson("Thessaly Brumwick"));
+    insert.run("t-self-text", "Transferência entre contas", null, "PIX", toPerson("Thessaly Brumwick"));
+    insert.run("t-self-titularidade", "PIX MESMA TITULARIDADE", null, "PIX", toPerson("Thessaly Brumwick"));
+    set("category_name = 'Same person transfer'", "t-self-category");
+    set("category_name = 'Same person transfer'", "t-self-all");
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -736,6 +753,18 @@ describe("company_web_lookup", () => {
       assert.deepEqual(seen, [], "nothing was searched");
       // Through the whole turn: no hosted request at all, and the person sees each declined.
       for (const group of [refused.slice(0, 5), refused.slice(5, 10), refused.slice(10, 15), refused.slice(15)]) {
+        const { sent, results } = await atTheBoundary(group);
+        assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
+        assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
+      }
+    });
+
+    it("refuses a transfer to the owner's own CPF or one that says it is between the owner's own accounts, whatever the name", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      const refused = ["t-self-payer", "t-self-identity", "t-self-account", "t-self-all", "t-self-category", "t-self-text", "t-self-titularidade"];
+      for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(seen, [], "nothing was searched");
+      for (const group of [refused.slice(0, 4), refused.slice(4)]) {
         const { sent, results } = await atTheBoundary(group);
         assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));

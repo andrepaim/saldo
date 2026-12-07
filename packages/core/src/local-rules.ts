@@ -173,6 +173,19 @@ export function ownerNameKeys(db: SqliteDatabase): string[] {
   return db.prepare("SELECT name FROM owner_names ORDER BY name").pluck().all() as string[];
 }
 
+/** Words a bank writes for a transfer between one owner's own accounts, lower case and without accents: the `Same
+ * person transfer` category the classification view reads, and the phrase Brazilian banks use for it. Enrichment reads
+ * them as a generic transfer leg; Chat's web lookup never searches a payment that says them. */
+export const SAME_OWNER_TRANSFER_PHRASES = ["same person", "mesma titularidade"] as const;
+
+/** Every identity document Saldo stores for the account owner (each Item's identity tax number and document, and each
+ * account's holder tax number), as their digits alone (compatibility forms folded, so full-width digits count). */
+export function ownerDocumentDigits(db: SqliteDatabase): string[] {
+  const values = db.prepare("SELECT tax_number FROM identities UNION ALL SELECT document FROM identities UNION ALL SELECT tax_number FROM accounts").pluck().all() as unknown[];
+  const digits = values.flatMap((value) => typeof value === "string" || typeof value === "number" ? [String(value).normalize("NFKC").replace(/[^0-9]/g, "")] : []);
+  return [...new Set(digits.filter(Boolean))];
+}
+
 function aliasName(value: string) {
   const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
   if (!name) throw validationError("Owner alias cannot be empty.");

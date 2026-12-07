@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import ExcelJS from "exceljs";
 import type { SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
-import { ownerNameKeys } from "./local-rules.js";
+import { ownerNameKeys, SAME_OWNER_TRANSFER_PHRASES } from "./local-rules.js";
 
 type Direction = "debit" | "credit";
 type MatchStatus = "matched" | "review" | "unmatched" | "dismissed";
@@ -60,7 +60,7 @@ type CandidateRow = {
 };
 
 const MAX_WORKBOOK_BYTES = 10 * 1024 * 1024;
-const genericTransferPhrases = ["same person","mesma titularidade", "transferencia", "transferência"];
+const genericTransferPhrases = [...SAME_OWNER_TRANSFER_PHRASES, "transferencia", "transferência"];
 
 function normalized(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().replace(/[^a-z0-9]+/g, " ").trim();

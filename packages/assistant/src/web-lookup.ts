@@ -36,6 +36,7 @@ import { CARD_FEE_PATTERN, cleanMerchant, detachInstalment, type Instalment, isC
 import { containsCpf, mayHoldCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
+import { ownerDocumentDigits, SAME_OWNER_TRANSFER_PHRASES } from "@saldo/core/local-rules";
 import { jsonCountSql } from "@saldo/core/provider-json";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { refundWords, settlementWords } from "@saldo/engine/classification-provider";
@@ -391,6 +392,18 @@ const readsAsReturn = (text: string) => {
     .some((form) => refundWords.test(form) || form.split(" ").some((word) => RETURN_STEMS.some((stem) => word.startsWith(stem))));
 };
 
+/** Phrases that say a transfer between the owner's own accounts: core's SAME_OWNER_TRANSFER_PHRASES (the view's `Same
+ * person transfer` category, "mesma titularidade") and other ways a bank or the owner writes it. Each matches from the
+ * start of a word, its words apart or joined ("MESMATITULARIDADE"), in folded text or its words of letters alone. */
+const OWN_TRANSFER = new RegExp(String.raw`\b(?:${[...SAME_OWNER_TRANSFER_PHRASES, "mesmo titular", "entre contas", "conta propria", "contas proprias", "own account"]
+  .map((phrase) => phrase.replace(/ /g, String.raw`\s*`)).join("|")})`);
+const readsAsOwnTransfer = (text: string) => [fold(text), letters(text)].some((form) => OWN_TRANSFER.test(form));
+/** A payment-data document's digits alone, compatibility forms folded: "" when there is none. */
+const documentDigits = (party: unknown) => {
+  const value = party && typeof party === "object" ? (party as { documentNumber?: { value?: unknown } | null }).documentNumber?.value : undefined;
+  return typeof value === "string" || typeof value === "number" ? String(value).normalize("NFKC").replace(/[^0-9]/g, "") : "";
+};
+
 type LookupRow = {
   transaction_type: string | null; amount: number | null; payment_data_json: string | null; operation_type: string | null; account_type: string | null;
   description: string | null; description_raw: string | null; effective_description: string | null; classification: string | null; inferred_classification: string | null;
@@ -430,6 +443,10 @@ function cardPurchase(row: LookupRow): boolean {
  * - Money goes out (moneyGoesOut, the rule counterpartyDocument reads the receiver by). Money coming in from a person is
  *   not searched.
  * - A PIX or a transfer: not on a credit-card account, and no boleto in the operation type or the payment method.
+ * - Not to the owner: the receiver's document, as its digits alone, is neither the payer's nor any identity document
+ *   Saldo stores for the owner (core's ownerDocumentDigits), and no description, category (the bank's and the effective
+ *   one), operation type or payment method reads as a transfer between the owner's own accounts (OWN_TRANSFER). The
+ *   name check below still holds for a record with no document.
  * - Its effective classification (the owner's correction, else the view's) is `expense`. The view's classifications
  *   are expense, income, internal_transfer, investment, debt_payment and other (core's CLASSIFICATIONS): only an
  *   expense can pay for something a business sold, so a transfer between the owner's own accounts (internal_transfer),
@@ -451,8 +468,13 @@ function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   let data: unknown;
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return refused; }
   if (!data || typeof data !== "object" || Array.isArray(data)) return refused;
-  const { receiver, paymentMethod, reason } = data as { receiver?: unknown; paymentMethod?: unknown; reason?: unknown };
+  const { payer, receiver, paymentMethod, reason } = data as { payer?: unknown; receiver?: unknown; paymentMethod?: unknown; reason?: unknown };
   if ([row.operation_type, paymentMethod].some((rail) => typeof rail === "string" && /boleto|bloqueto/.test(fold(rail)))) return refused;
+  // Money to the owner's own CPF: the payer's, or any identity document Saldo stores for the owner.
+  const document = documentDigits(receiver);
+  if (document && [documentDigits(payer), ...ownerDocumentDigits(db)].includes(document)) return refused;
+  const fields = [row.description, row.description_raw, row.effective_description, row.category_name, row.effective_category, row.operation_type, paymentMethod];
+  if (fields.some((text) => typeof text === "string" && readsAsOwnTransfer(text))) return refused;
   const stored = receiver && typeof receiver === "object" && typeof (receiver as { name?: unknown }).name === "string" ? (receiver as { name: string }).name : "";
   const line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];
   if (!/\p{L}/u.test(name)) return refused;
