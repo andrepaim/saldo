@@ -242,19 +242,27 @@ export const NUMBER_LEFT_OUT = "[number left out]";
 const MASK_PLACE = String.raw`[\p{Nd}*xX•#_]`, MASK_EDGE = String.raw`[\p{L}\p{N}*•#_]`;
 const MASKED_CPF = String.raw`(?<!${MASK_EDGE})${MASK_PLACE}{3}[.\s]?${MASK_PLACE}{3}[.\s]?${MASK_PLACE}{3}[.\s\p{Pd}−]?${MASK_PLACE}{2}(?!${MASK_EDGE})`;
 const MASKED_CPFS = new RegExp(MASKED_CPF, "gu"), HOLDS_MASKED_CPF = new RegExp(MASKED_CPF, "u");
+/** The label CPF in folded text, its letters together or apart by any spacing or sign ("CPF", "C.P.F.", "c p f"), with
+ * no letter right before or after it: "nr_cpf", "CPF_529" and "cpf123" say it, "cpfl-energia" does not. A name that
+ * says it may go on to spell a CPF out in words; a lookup's answer or source that says it may give one in a form no
+ * other check reads, so it is not used. */
+const CPF_LABEL = /(?<!\p{L})c ?p ?f(?!\p{L})/u;
+const saysCpf = (text: string) => CPF_LABEL.test(fold(text));
+/** Whether any of text's decodings passes `test`, or it still changes after the last decoding read (escaped more times
+ * than Saldo reads, so what it holds is not known). */
+const anyDecoding = (text: string, test: (form: string) => boolean) => { const { forms, exhausted } = decodings(text); return exhausted || forms.some(test); };
+/** A run of nine digits or more (LONG_NUMBER), or the label CPF (saysCpf). */
+const longNumberOrCpf = (form: string) => HOLDS_LONG_NUMBER.test(form) || saysCpf(form);
 /** Text with every value of a CPF's shape that hides a digit (MASKED_CPF, a mask character in it) taken out. One of
  * digits alone is left to the checks for a long number and a CPF, as before. */
 const withoutMaskedCpfs = (text: string) => text.replace(MASKED_CPFS, (value) => /[*xX•#_]/.test(value) ? NUMBER_LEFT_OUT : value);
 /** Text with every masked CPF taken out (withoutMaskedCpfs), and then every long number (LONG_NUMBER). */
 const withoutNumbers = (text: string) => withoutMaskedCpfs(text).replace(LONG_NUMBERS, NUMBER_LEFT_OUT);
 /** Whether text the lookup returns may still hold a CPF: any of its decodings (as given, and percent-decoded, "%2E" for
- * a dot, up to MAX_DECODINGS times) holds a run of nine digits or more (LONG_NUMBER) or anything mayBeCpf flags, or it
- * still changes after the last decoding read (escaped more times than Saldo reads). The one check for an answer, once
- * its long numbers are taken out, and for a source's title and URL. */
-const mayHoldNumber = (text: string) => {
-  const { forms, exhausted } = decodings(text);
-  return exhausted || forms.some((form) => HOLDS_LONG_NUMBER.test(form) || HOLDS_MASKED_CPF.test(form) || mayBeCpf(form));
-};
+ * a dot, up to MAX_DECODINGS times) holds a run of nine digits or more (LONG_NUMBER), the label CPF (saysCpf), a masked
+ * CPF or anything mayBeCpf flags, or it still changes after the last decoding read (escaped more times than Saldo
+ * reads). The one check for an answer, once its long numbers are taken out, and for a source's title and URL. */
+const mayHoldNumber = (text: string) => anyDecoding(text, (form) => longNumberOrCpf(form) || HOLDS_MASKED_CPF.test(form) || mayBeCpf(form));
 export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
 
 /** A source that may be shown and opened: https, no credentials, its URL as serialized (the one opened) at most MAX_URL
@@ -262,9 +270,9 @@ export const MAY_HOLD_CPF = "The web lookup's answer held a number that may be a
  * to its own result it changes nothing, so a second check keeps the same list. Nothing in it is text the tool bridge's
  * path masking would change, so the model reads the very list the person is shown: a URL that looks like it holds a
  * file path is dropped, and such a title gives way to the host. A masked CPF in its title (MASKED_CPF) is taken out
- * first. A source whose title or URL, as given or serialized,
- * may hold a CPF (mayHoldNumber: a run of nine digits or more, or a CPF, as given or percent-decoded) is dropped too: a
- * CPF never reaches the model or the person. */
+ * first. A source whose title or URL, as given or serialized, may hold a
+ * CPF (mayHoldNumber: a run of nine digits or more, the label CPF, or a CPF, as given or percent-decoded) is dropped
+ * too: a CPF never reaches the model or the person. */
 export function webSource(url: string, given: string | null): WebSource | null {
   if (url.length > MAX_URL) return null;
   let parsed: URL;
@@ -570,9 +578,6 @@ const mayBeOwners = (documents: string[], digits: string) => documents.some((doc
   return /^[0-9]{11,}$/.test(bare) ? bare === digits : compatible(bare, digits);
 });
 
-/** The label CPF as a word of its own in folded text, its letters together or apart by any spacing or sign ("CPF",
- * "C.P.F.", "c p f"): a name that says it may go on to spell a CPF out in words. */
-const CPF_LABEL = /(?<![\p{L}\p{N}])c ?p ?f(?![\p{L}\p{N}])/u;
 /** The words for the digits zero to nine in Portuguese and English, folded ("três" reads "tres"): a name with three or
  * more of them (spellsDigits, counted among its words of letters alone) may spell a number out, a CPF among them. */
 const NUMBER_WORDS = new Set(["zero", "um", "uma", "dois", "duas", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove",
@@ -671,7 +676,7 @@ function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   if (fields.some((text) => typeof text === "string" && (readsAsOwnTransfer(text) || readsAsNoTransfer(text) || readsAsReturn(text)))) return refused;
   const stored = receiver.name, line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];
   if (!/\p{L}/u.test(name)) return refused;
-  if (forms.some((text) => /\p{N}/u.test(text) || containsCpf(text) || mayHoldCpf(text) || CPF_LABEL.test(fold(text)) || spellsDigits(text))) return refused;
+  if (forms.some((text) => /\p{N}/u.test(text) || containsCpf(text) || mayHoldCpf(text) || saysCpf(text) || spellsDigits(text))) return refused;
   // Only the whole name is the receiver's own: the cut one may be another person's whole name, which still counts. A
   // name on the owner's side of any payment is never left out, and it and the owner's own names count as whole words.
   const names = readRedactionNames(db), own = new Set([stored, line].flatMap((text) => [fold(text), letters(text)]));
@@ -750,11 +755,12 @@ export async function lookupCompanyOnWeb(db: SqliteDatabase, args: z.infer<typeo
   // A lookup error is the call's result for the model, and a failed lookup for the person.
   const failed = (error: string) => ({ value: { transactionId, kind, searchedFor: searched.name, error }, sources: [], failed: true, ...marked });
   if (!outcome.ok) return failed(outcome.error);
-  // Every masked CPF and then every long number in the answer is taken out (a CPF's first nine digits are one); an
-  // answer that still may hold a CPF, as given or percent-decoded, is not used. The model and the person both get only
-  // this result.
-  const summary = typeof outcome.summary === "string" ? withoutNumbers(outcome.summary) : null;
-  if (summary === null || mayHoldNumber(summary)) return failed(MAY_HOLD_CPF);
+  // An answer that says CPF, as given or percent-decoded, is not used. Every masked CPF and then every long number in
+  // the rest is taken out (a CPF's first nine digits are one); an answer that still may hold a CPF is not used. The
+  // model and the person both get only this result.
+  if (typeof outcome.summary !== "string" || anyDecoding(outcome.summary, saysCpf)) return failed(MAY_HOLD_CPF);
+  const summary = withoutNumbers(outcome.summary);
+  if (mayHoldNumber(summary)) return failed(MAY_HOLD_CPF);
   // Checked here whatever the search returned, so the model and the person get the same list, none of it holding a CPF.
   const sources = checkedSources(Array.isArray(outcome.sources) ? outcome.sources : []);
   return { value: { transactionId, kind, searchedFor: searched.name, summary, sources, note: person ? PERSON_NOTE : NOTE }, sources, ...marked };

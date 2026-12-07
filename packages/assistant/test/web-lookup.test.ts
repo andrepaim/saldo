@@ -1141,9 +1141,10 @@ describe("company_web_lookup", () => {
       const wide = [...listed].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
       const arabic = [...listed].map((digit) => String.fromCharCode(0x0660 + Number(digit))).join("");
       const LEFT = "[number left out]";
-      for (const [summary, kept] of [[`A sole trader, CPF ${formatted}.`, `A sole trader, CPF ${LEFT}.`], [`Registered under ${listed}.`, `Registered under ${LEFT}.`],
+      // (Round 5: an answer that says CPF is now a lookup error whole; two such answers moved to the round 5 test.)
+      for (const [summary, kept] of [[`A sole trader, ${formatted}.`, `A sole trader, ${LEFT}.`], [`Registered under ${listed}.`, `Registered under ${LEFT}.`],
         [`Listed as ${base.slice(0, 3)} ${base.slice(3, 6)} ${base.slice(6)} ${check}.`, `Listed as ${LEFT}.`], [`Listed as ${base.slice(0, 3)}/${base.slice(3, 6)}_${base.slice(6)}·${check}.`, `Listed as ${LEFT}.`],
-        [`CPF: ${base} (DV: ${check})`, `CPF: ${LEFT} (DV: ${check})`], [`See https://listing.example/q?doc=${base}&dv=${check}.`, `See https://listing.example/q?doc=${LEFT}&dv=${check}.`],
+        [`Doc: ${base} (DV: ${check})`, `Doc: ${LEFT} (DV: ${check})`], [`See https://listing.example/q?doc=${base}&dv=${check}.`, `See https://listing.example/q?doc=${LEFT}&dv=${check}.`],
         [`See https://listing.example/q?doc=${base}&dv=${check} for the listing.`, `See https://listing.example/q?doc=${LEFT}&dv=${check} for the listing.`],
         // Round 4: a run joins digits through one sign at most, so the area code before ") " stays (it was left out with
         // the number in round 3).
@@ -1213,11 +1214,10 @@ describe("company_web_lookup", () => {
         assert.ok(!leaks(output) && !leaks(sources), id);
       }
       for (const { url, title } of decoded.slice(0, -1)) assert.equal(webSource(url, title), null, url);
-      // Round 3: a URL part that only says CPF, with no long number, is a source like any other (round 2 dropped it); so
-      // is a company's page whose name starts with those letters.
-      for (const url of ["https://listing.example/x?CPF=hidden", "https://listing.example/cpf/hidden", "https://listing.example/aa#cpf=hidden", "https://energia.example/empresa/cpfl-energia"]) {
-        assert.deepEqual(webSource(url, "Listing"), { title: "Listing", url }, url);
-      }
+      // Round 5: a URL part that says CPF, with no long number, is dropped again (round 3 kept it); a company's page whose
+      // name starts with those letters is a source like any other.
+      for (const url of ["https://listing.example/x?CPF=hidden", "https://listing.example/cpf/hidden", "https://listing.example/aa#cpf=hidden"]) assert.equal(webSource(url, "Listing"), null, url);
+      assert.deepEqual(webSource("https://energia.example/empresa/cpfl-energia", "Listing"), { title: "Listing", url: "https://energia.example/empresa/cpfl-energia" });
       assert.equal((await reply("CPFL Energia is a power utility. See https://energia.example/empresa/cpfl-energia.")("t-card")).output.summary, "CPFL Energia is a power utility. See https://energia.example/empresa/cpfl-energia.");
       // A date and a short number in a URL, with no CPF's nine digits, stay.
       assert.deepEqual(webSource("https://news.example/2026/08/10/padaria", "News"), { title: "News", url: "https://news.example/2026/08/10/padaria" });
@@ -1262,9 +1262,10 @@ describe("company_web_lookup", () => {
       // Codex's pair: each field shows the digits the other hides.
       const front = `***.${PERSON.slice(3, 6)}.${PERSON.slice(6, 9)}-**`, back = `${PERSON.slice(0, 3)}.***.***-${PERSON.slice(9)}`;
       for (const id of ["t-trader", "t-card"]) {
-        const { output, sources } = await reply(`Cadastro CPF ${front}.`, [{ title: `Ficha CPF ${back}`, url: "https://listing.example/a" }])(id);
-        assert.equal(output.summary, `Cadastro CPF ${LEFT}.`, id);
-        assert.deepEqual(output.sources, [{ title: `Ficha CPF ${LEFT}`, url: "https://listing.example/a" }], id);
+        // (Round 5: without the label CPF, which now makes an answer a lookup error and drops a source.)
+        const { output, sources } = await reply(`Cadastro ${front}.`, [{ title: `Ficha ${back}`, url: "https://listing.example/a" }])(id);
+        assert.equal(output.summary, `Cadastro ${LEFT}.`, id);
+        assert.deepEqual(output.sources, [{ title: `Ficha ${LEFT}`, url: "https://listing.example/a" }], id);
         assert.deepEqual(sources, output.sources);
       }
       // Other masks and groupings, and a URL that holds one, dropped; text near the shape that is no CPF stays.
@@ -1274,6 +1275,43 @@ describe("company_web_lookup", () => {
       }
       assert.equal(webSource(`https://listing.example/c/${back}`, "Listing"), null);
       assert.equal((await reply("Rated *** of 5, open 24/7 at 10/08/2026.", [])("t-trader")).output.summary, "Rated *** of 5, open 24/7 at 10/08/2026.");
+    });
+
+    it("round 5: never uses an answer or a source that says CPF, in any spelling or decoded form", async () => {
+      const MAY_HOLD = "The web lookup's answer held a number that may be a person's CPF, so it was left out.";
+      const reply = (summary: string, sources: Array<{ title: string; url: string }> = []) => async (transactionId: string) => {
+        const call = await createToolBridge(capabilities, read, { webLookup: async () => ({ ok: true, summary, sources }) })
+          .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) });
+        return { output: JSON.parse(call.output), sources: call.sources };
+      };
+      const both = [["t-trader", "individual", "Thessaly Brumwick"], ["t-card", "company", "LOJA CANARIO"]] as const;
+      // Codex's two answers, built here from an invented CPF: its base and check digits apart by a space and a "DV"
+      // label, and complementary masks inside Markdown emphasis and after a filename's underscore.
+      const groups = [PERSON.slice(0, 3), PERSON.slice(3, 6), PERSON.slice(6, 9), PERSON.slice(9)];
+      const spaced = `Cadastro CPF: ${groups[0]}.${groups[1]}. ${groups[2]} (DV: ${groups[3]}).`, emphasis = `CPF **XXX.${groups[1]}.${groups[2]}-XX**`;
+      const file = `https://listing.example/fichas/CPF_${groups[0]}.XXX.XXX-${groups[3]}.pdf`;
+      // The label in any spelling, in an identifier, escaped, or in full width; an answer that says it is not used at all.
+      for (const summary of [spaced, emphasis, "Listed by cpf.", "Its C.P.F. is public.", "Its c p f is public.", "See nr_cpf in the record.", "Field CPF_number.", "Field cpf123.",
+        "See %43%50%46 there.", "See %2563pf there.", "Its \uFF23\uFF30\uFF26 is public."]) {
+        for (const [id, kind, searchedFor] of both) {
+          assert.deepEqual((await reply(summary, [{ title: "Bicycle repairs", url: "https://bikes.example/tb" }])(id)).output, { transactionId: id, kind, searchedFor, error: MAY_HOLD }, `${id}: ${summary}`);
+        }
+      }
+      // A source whose title or URL says it, as given or decoded, is dropped; a word that only starts with the letters stays.
+      const sources = [
+        { title: "Listing", url: file },
+        { title: "Ficha cpf", url: "https://listing.example/a" },
+        { title: "Listing", url: "https://listing.example/b?nr_cpf=hidden" },
+        { title: "Listing", url: "https://listing.example/c/%43%50%46/hidden" },
+        { title: "Ficha C.P.F.", url: "https://listing.example/d" },
+        { title: "CPFL Energia", url: "https://energia.example/empresa/cpfl-energia" },
+      ];
+      for (const { url, title } of sources.slice(0, -1)) assert.equal(webSource(url, title), null, `${title} ${url}`);
+      for (const [id] of both) {
+        const { output } = await reply("CPFL Energia is a power utility.", sources)(id);
+        assert.equal(output.summary, "CPFL Energia is a power utility.", id);
+        assert.deepEqual(output.sources, [{ title: "CPFL Energia", url: "https://energia.example/empresa/cpfl-energia" }], id);
+      }
     });
 
     it("tells the model, in the tool's description, that a person may be searched by name and never by CPF", () => {
