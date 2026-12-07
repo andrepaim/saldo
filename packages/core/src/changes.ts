@@ -6,7 +6,7 @@ import { SaldoError, validationError } from "./errors.js";
 import { fingerprint, LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
 import { getLocalRule, localRuleKey, localRuleMatches, overlappingLocalRule, type LocalRule, type LocalRuleKey } from "./local-rules.js";
-import { viewsPath } from "./migrations.js";
+import { recordedOwners, viewsPath, type MigrationSet } from "./migrations.js";
 import { countsAsSpendingSql } from "./analytics.js";
 
 export const CLASSIFICATIONS = ["expense", "income", "internal_transfer", "investment", "debt_payment", "other"] as const;
@@ -114,8 +114,8 @@ export type ChangeBatch = {
    * none. What a person approving the draft is shown. */
   pendingCategories: string[];
   /** For an undone batch, the categories it created that undo left and that are still there (see `undoChangeBatch`):
-   * one still in use, or every one of a batch applied before categories had a `uid`. Each can be deleted if not
-   * needed. Otherwise none. */
+   * one still in use (by another owner's tables too, or any while they could not be checked), or every one of a batch
+   * applied before categories had a `uid`. Each can be deleted if not needed. Otherwise none. */
   keptCategories: string[];
   sessionId: string | null;
   assistantMessageId: number | null;
@@ -614,8 +614,8 @@ function createdCategoryUids(db: SqliteDatabase, id: string) {
   return parseJson<Record<string, string> | null>(db.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(id) ?? "null");
 }
 
-/** Of the categories an undone batch created, those undo left and that are still there: each still in use then, or
- * every one of a batch applied before categories had a `uid`. */
+/** Of the categories an undone batch created, those undo left and that are still there: each still in use then (see
+ * `undoChangeBatch`), or every one of a batch applied before categories had a `uid`. */
 function keptCategories(db: SqliteDatabase, id: string, created: string[]) {
   const uids = createdCategoryUids(db, id);
   return created.filter((name) => uids ? typeof uids[name] === "string" && db.prepare("SELECT 1 FROM categories WHERE uid = ?").get(uids[name]) !== undefined : findCategory(db, name) !== undefined);
@@ -733,6 +733,9 @@ export type UndoChangeBatchOptions = {
   /** The guard owner the caller undoes on behalf of. Its own guard does not
    * block the undo and is released with it; every other guard still does. */
   owner?: string;
+  /** The further owners whose tables may refer to a category the batch created (see `categoryInUse`), such as the
+   * engine's plan. Undo keeps every category it created in a ledger another owner has migrated without its check here. */
+  migrations?: MigrationSet[];
 };
 
 export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoChangeBatchOptions = {}) {
@@ -762,9 +765,12 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
     // Only categories this batch created, each only while it is the very one created (by its uid) and nothing else
     // refers to it. A batch applied before categories had one keeps them all: nothing tells a category it created from
     // one deleted and created again under the same name since. `keptCategories` reports what stays.
+    // Likewise in a ledger whose other owner's tables may refer to it and cannot be checked here.
+    const owners = options.migrations ?? [];
+    const unchecked = recordedOwners(db).some((owner) => owner !== "core" && !owners.some((set) => set.owner === owner && set.categoryInUse));
     const uids = createdCategoryUids(db, id);
-    if (uids) for (const category of batch.createdCategories) {
-      if (typeof uids[category] === "string" && !categoryInUse(db, category)) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE AND uid = ?").run(category, uids[category]);
+    if (uids && !unchecked) for (const category of batch.createdCategories) {
+      if (typeof uids[category] === "string" && !categoryInUse(db, category, owners)) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE AND uid = ?").run(category, uids[category]);
     }
     if (db.prepare("UPDATE change_batches SET status='undone', undone_at=?, rules_json=? WHERE id=? AND status='applied'").run(undoneAt, JSON.stringify(rules), id).changes !== 1) {
       throw new SaldoError("CONFLICT", `Only applied batches can be undone; this batch is ${requireBatch(db, id).status}.`);

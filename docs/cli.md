@@ -303,7 +303,14 @@ deleted it since), it creates that category again, as sync would.
 
 Categories: `category create <name>` adds one; `category delete <name> --yes`
 refuses imported categories and categories still in use: by a transaction's
-own category, the bank's, or a rule. To rename a category,
+own category, the bank's, a rule, or, in the full `saldo` with the engine, a
+plan line or recurring item naming it as its budget or in a match rule. It
+checks and deletes in one write transaction, and `rule add` finds its category
+in the write transaction that adds the rule, so neither can slip in between the
+other's check and write. Undo keeps a category the plan names in the same way;
+`saldo batch undo` from the core-only program, and MCP's `batch_undo`, cannot
+check the plan, so on a ledger the engine has migrated they keep every
+category the batch created. To rename a category,
 move its transactions with a batch, then delete the old name.
 
 ## Local rules and owner names
