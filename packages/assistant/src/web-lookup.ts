@@ -28,7 +28,8 @@
  * What the search says goes back to the chat's model as data, with the sources taken only from the response's own
  * citations, never from its text. Limits enforced here, on the stream: a response that reports more than three searches
  * is rejected (OpenAI runs the searches; Saldo cannot cap how many), and so is one over a byte or item budget, an answer
- * over its length or past a deadline; the turn's Stop ends it. Anything unexpected is a lookup error, never a failure of
+ * over its length or past a deadline, and a person's answer that reports no search at all; the turn's Stop ends it. An
+ * answer or a source that may hold a CPF is never returned. Anything unexpected is a lookup error, never a failure of
  * the turn.
  */
 import { z } from "zod";
@@ -233,6 +234,7 @@ const MESSAGES = {
   deadline: "The web lookup took too long and was stopped.",
   length: "The web lookup's answer was longer than Saldo uses, so it was left out.",
   cut: "The web lookup's answer was cut off.",
+  unsearched: "The web lookup answered without searching the web, so its answer was left out.",
 } as const;
 
 /** Whether a failure says the plan does not offer web search: the capability refused (`param` names what), a policy
@@ -310,6 +312,9 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
       report.actionTypes = output.filter((item) => item.type === "web_search_call").map((item) => webSearchAction(item).action);
       report.searches = searchCount();
       if (report.searches > MAX_SEARCHES) { stopped = "searches"; return finish(fail(MESSAGES.searches)); }
+      // A person's answer that reports no search is not from the web: the person is never told one ran. (A merchant's
+      // answer is used as before.)
+      if (subject === "person" && report.searches === 0) return finish(fail(MESSAGES.unsearched));
       // A function call cannot come from a request that offers none: whatever it is, it is not used.
       if (output.some((item) => item.type === "function_call")) return finish(fail(MESSAGES.unexpected));
       const messages = output.filter((item) => item.type === "message");

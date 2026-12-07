@@ -1023,6 +1023,25 @@ describe("company_web_lookup", () => {
       assert.ok(pulled <= MAX_RESPONSE_BYTES + 64 * 1024, `read ${pulled} bytes`);
     });
 
+    it("does not use a person's answer that reports no web search; a merchant's is used as before", async () => {
+      const unsearched = () => fakeProvider([{ type: "text", delta: "Unknown." }, { type: "completed", output: [cited("Unknown.")] as OutputItem[] }]).provider;
+      const { search: run, reports } = searchFor(unsearched());
+      assert.deepEqual(await run("Thessaly Brumwick", undefined, "person"), { ok: false, error: "The web lookup answered without searching the web, so its answer was left out." });
+      assert.equal(reports[0]!.searches, 0);
+      assert.deepEqual(await searchFor(unsearched()).search("LOJA CANARIO"), { ok: true, summary: "Unknown.", sources: [] });
+      // With a search reported, the person's answer is used.
+      const { provider } = fakeProvider(await parsed(sealedEvents()));
+      assert.equal((await searchFor(provider).search("Thessaly Brumwick", undefined, "person")).ok, true);
+      // Through the whole turn, the person sees a failed lookup, never a search.
+      const { assistant, mains } = harness([toolRequest(lookup("t-trader")), answer("I could not tell.")], () => sseResponse([
+        { type: "response.created", response: { id: "resp_web", status: "in_progress" } }, textDelta("Unknown."), itemDone(cited("Unknown."), 0), completed([cited("Unknown.")]),
+      ], 23));
+      const events = await ask(assistant, "Who is Thessaly?");
+      assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
+      assert.deepEqual(outputs(mains()[1]!.json), [{ transactionId: "t-trader", kind: "individual", searchedFor: "Thessaly Brumwick", error: "The web lookup answered without searching the web, so its answer was left out." }]);
+      assert.deepEqual(events.filter((event) => event.type === "tool"), [{ type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "started" }, { type: "tool", name: COMPANY_WEB_LOOKUP_TOOL, status: "failed", about: "person" }]);
+    });
+
     it("gives up at its deadline, on an answer over the length limit, and when the answer is stopped", async () => {
       const hanging = (signal: AbortSignal) => (async function* () {
         yield { type: "item", item: search() as OutputItem } as StreamEvent;
