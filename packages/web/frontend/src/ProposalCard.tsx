@@ -201,9 +201,13 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
     } finally { setBusy(null); }
   };
 
+  // A proposal that cannot be read (its rules cannot be previewed on this ledger, say) can still be discarded by its ID,
+  // as the server's message may ask.
   if (!batch) return <section className="chat-proposal" aria-label="Proposed corrections" aria-busy={!loadError}>
     {loadError
-      ? <div className="chat-error" role="alert"><p>Couldn’t load this proposal: {loadError}</p><button type="button" className="secondary" onClick={load}>Try again</button></div>
+      ? <div className="chat-error" role="alert"><p>Couldn’t load this proposal: {loadError}</p>{error && <p>{error}</p>}
+        <button type="button" className="secondary" onClick={load} disabled={busy !== null}>Try again</button>
+        {!closed && <button type="button" className="secondary" onClick={() => act("discard")} disabled={busy !== null}>{busy === "discard" ? "Discarding…" : "Discard"}</button>}</div>
       : <p className="chat-thinking">Loading the proposal…</p>}
   </section>;
 

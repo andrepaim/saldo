@@ -790,6 +790,25 @@ test.describe("desktop chat", () => {
       await expect(card).toContainText("Nothing was remembered.");
     });
 
+    test("a draft whose rules cannot be read can still be discarded from its card", async ({ page }) => {
+      await acceptNotice(page);
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: "Invented: unreadable", rules: [{ description: "Cloud Backup", category: "Subscriptions" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string;
+      // The server's refusal when the ledger's classification view is not the one Saldo ships.
+      const refusal = "This ledger's classification view is not the one this version of Saldo ships, so a proposal's rules cannot be shown or applied. Nothing was changed. Discard the proposal.";
+      await page.route(`**/api/change-batches/${id}`, (route) => route.fulfill({ status: 400, json: { error: refusal } }));
+      await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "One rule.") }) } });
+      await page.goto("/#chat");
+      await ask(page, "Remember this?");
+      const card = page.getByRole("region", { name: "Proposed corrections" });
+      await expect(card.getByRole("alert")).toContainText(`Couldn’t load this proposal: ${refusal}`);
+      await expect(card.getByRole("button", { name: "Try again" })).toBeVisible();
+      await card.getByRole("button", { name: "Discard" }).click();
+      await expect(page.getByRole("region", { name: "Invented: unreadable" })).toContainText("Discarded. Nothing was changed.");
+      expect(await statusOf(page.request, id)).toBe("discarded");
+    });
+
     test("a rule's matches show each field Apply moves, and Apply refuses rules that would now reach more than the card showed", async ({ page }) => {
       await acceptNotice(page);
       const description = `PIX to ${seeded.payee}`, rulesTitle = "Invented: count the payee as my own";
