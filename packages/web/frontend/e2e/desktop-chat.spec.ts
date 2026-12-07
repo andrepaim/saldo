@@ -754,7 +754,9 @@ test.describe("desktop chat", () => {
 
         await card.getByRole("button", { name: "Undo" }).click();
         await expect(card).toContainText("Undone. These transactions are back as they were.");
-        await expect(remembered).toContainText("Removed. Saldo no longer does this for new transactions.");
+        // The note ends at "Removed.": another rule may still do the same for new transactions.
+        await expect(remembered.locator(".chat-proposal-rules-note")).toHaveText("Removed.");
+        await expect(card).not.toContainText("new transactions");
         for (const transaction of ["pix-out-1", "pix-out-2", later.id]) expect(await categoryOf(page.request, transaction)).toBe("Uncategorized");
         expect((await (await page.request.get("/api/categories")).json()).map((item: { name: string }) => item.name)).not.toContain("Invented Cleaning");
         await ask(page, "And now?");

@@ -385,7 +385,8 @@ keeps, or a change the proposal itself lists above.
   one that set it back to what the proposal set, Saldo refuses and names that
   change: undo it first. A rule
   that was changed since (from the command line) is left as it is, and the
-  card says so.
+  card says so. For a rule it removed, the card says only "Removed.": another
+  rule may still give new transactions the same category.
 
 Other pages show the change as soon as you apply or undo it. Your next
 question tells the assistant what you decided. When Saldo is started in read-only mode (`SALDO_READ_ONLY=1`) the

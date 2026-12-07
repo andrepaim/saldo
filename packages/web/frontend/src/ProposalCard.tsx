@@ -128,10 +128,9 @@ const creditOf = (match: RuleMatch) => {
 // What undo did to a rule it did not remove.
 const LEFT: Record<Exclude<RuleUndo, "removed">, string> = { changed: "Left as it is.", deleted: "It had already been deleted." };
 // What undo did to the rules: of `total`, `left` changed meanwhile and so not removed, and `deleted` already deleted.
-// Only rules this Undo removed are said to stop applying to new transactions: one deleted before it may have been
-// replaced by another rule that still does the same.
+// No note claims anything about new transactions: another rule, added before or after, may still do the same.
 const undoneNote = (left: number, deleted: number, total: number) => {
-  if (!left && !deleted) return "Removed. Saldo no longer does this for new transactions.";
+  if (!left && !deleted) return "Removed.";
   if (left === total) return `Not removed: ${total === 1 ? "it was" : "they were"} changed after this proposal was applied, so ${total === 1 ? "it stays as it is" : "they stay as they are"}.`;
   if (deleted === total) return `Nothing to remove: ${total === 1 ? "it" : "they"} had already been deleted.`;
   const kept = left ? `${left === 1 ? "one that was" : `${left} that were`} changed after this proposal was applied, which ${left === 1 ? "stays as it is" : "stay as they are"}` : "";
