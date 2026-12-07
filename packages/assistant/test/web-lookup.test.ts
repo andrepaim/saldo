@@ -251,6 +251,17 @@ describe("company_web_lookup", () => {
     card.run("t-card-r8-returns-category", "LOJA CENTRAL", null, "DEBIT", "Purchase returns");
     card.run("t-card-r8-canela", "CANELA CAFE", null, "DEBIT", null);
     card.run("t-card-r8-retro", "RETRO MODA", null, "DEBIT", null);
+    // Round 9: a word that says no purchase glued to digits, with a token after an instalment marker the metadata states,
+    // or a compound split by a sign or a space, beside a neutral raw merchant or in the category; and purchases whose
+    // words only touch digits or look alike, which must still be searched.
+    card.run("t-card-r9-pix-country", "PIX03/10 BR", "EXAMPLE BENEFICIARY", "DEBIT", null);
+    db.prepare("UPDATE transactions SET raw_json = ? WHERE id = 't-card-r9-pix-country'").run(JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }));
+    card.run("t-card-r9-atm", "ATM000174 LONDON", null, "DEBIT", null);
+    for (const [id, text] of [["t-card-r9-charge-dash", "CHARGE-BACK"], ["t-card-r9-charge-space", "CHARGE BACK"], ["t-card-r9-cash-back", "CASH BACK"], ["t-card-r9-iof", "IOF2026"],
+      ["t-card-r9-mora", "MORA03 BR"], ["t-card-r9-ted", "TED1 RECEBIDA"]] as const) card.run(id, text, "LOJA CENTRAL", "DEBIT", null);
+    card.run("t-card-r9-category", "LOJA CENTRAL", null, "DEBIT", "PIX2");
+    card.run("t-card-r9-store-digits", "LOJA2000 CENTRAL", null, "DEBIT", null);
+    card.run("t-card-r9-charger", "CHARGER STORE", null, "DEBIT", null);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -454,6 +465,16 @@ describe("company_web_lookup", () => {
       "t-card-r8-reverso", "t-card-r8-refunded", "t-card-r8-raw-devolvido", "t-card-r8-returns-category"]) assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     assert.deepEqual(names, [], "nothing was searched");
     for (const [id, name] of [["t-card-r8-canela", "CANELA CAFE"], ["t-card-r8-retro", "RETRO MODA"]]) assert.equal((await run(id!)).searchedFor, name, id);
+  });
+
+  it("round 9: never searches a row whose words say no purchase once digits and signs are set apart, or once two words are read as one", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r9-pix-country", "t-card-r9-atm", "t-card-r9-charge-dash", "t-card-r9-charge-space", "t-card-r9-cash-back", "t-card-r9-iof", "t-card-r9-mora", "t-card-r9-ted",
+      "t-card-r9-category"]) assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
+    assert.deepEqual(names, [], "nothing was searched");
+    for (const [id, name] of [["t-card-r9-store-digits", "LOJA2000 CENTRAL"], ["t-card-r9-charger", "CHARGER STORE"], ["t-card-r8-canela", "CANELA CAFE"], ["t-card-taxi", "TAXI CANARIO"]]) {
+      assert.equal((await run(id!)).searchedFor, name, id);
+    }
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

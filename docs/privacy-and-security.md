@@ -450,16 +450,20 @@ so they never get web search. The lookup is sealed instead:
   an invoice, a monthly fee (`mensalidade`), a utility or tax collection, a
   payment, a cash withdrawal or advance (`saque`, ATM, `caixa eletronico`,
   `retirada`, `em especie`, `adiantamento`, `cash advance`), a bank fee or
-  interest, an investment, or a refund, reversal, chargeback or cancellation
-  (`estorno`, `estornado`, `estornada`, `devoluções`, `cancelamento`,
-  `cancelada`, in any form), in any accents or case, also with an instalment
-  marker glued to the word (`CHARGEBACK03/10`). Returns and cancellations are
-  read the cautious way: once digits and signs are set apart from letters,
-  any word that starts with `estorn`, `devolu`, `devolv`, `cancel`,
-  `chargeback`, `revers`, `reembols`, `refund` or `return` stops the search,
-  in a description, a category or the name that would be sent (`VALOR
+  interest, an investment, or a refund, reversal, chargeback, cashback or
+  cancellation (`estorno`, `estornado`, `estornada`, `devoluções`,
+  `cancelamento`, `cancelada`, in any form), in any accents or case. Every
+  one of these words, and the card issuer's fees, is also read the cautious
+  way, in a description, a category or the name that would be sent: with
+  digits and signs set apart from letters, so a word glued to an instalment
+  marker or a number still counts (`CHARGEBACK03/10`, `PIX03/10 BR`,
+  `ATM000174 LONDON`), and with each two words in a row read as one, so a
+  compound split by a sign or a space counts (`CHARGE-BACK`, `CHARGE BACK`,
+  `CASH BACK`). Returns and cancellations are read more cautiously still: any
+  word that starts with `estorn`, `devolu`, `devolv`, `cancel`, `chargeback`,
+  `revers`, `reembols`, `refund` or `return` stops the search (`VALOR
   DEVOLVIDO`, `COMPRA DEVOLVIDA`, `CANCELLED PURCHASE`, `03DEVOLVIDA`). A
-  merchant whose name happens to start that way is not searched either: the
+  merchant whose name happens to read that way is not searched either: the
   lookup is optional, so that costs little. Anything that
   is not plainly a purchase is not searched. The name searched is the
   card description the bank stored for it (the raw description, else the

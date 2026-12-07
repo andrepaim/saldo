@@ -447,7 +447,9 @@ name can belong to more than one business.
   searched: money going out on a credit card account, and not a transfer, a
   bill, a cash withdrawal, a fee, an investment or a refund by its category
   (the bank's own or the one you corrected it to), its payment data or its
-  wording. Returns and cancellations are read cautiously: any word that
+  wording, read also with digits and signs set apart from its letters
+  ("PIX03/10 BR", "ATM000174") and with two words in a row read as one
+  ("CHARGE-BACK", "CASH BACK"). Returns and cancellations are read cautiously: any word that
   starts like one (such as `devolv`, `cancel`, `estorn`, `revers` or
   `return`, so "VALOR DEVOLVIDO" or "CANCELLED PURCHASE") stops the search,
   even in a merchant's name that happens to start that way. A PIX, transfer,
@@ -1010,13 +1012,19 @@ and `iof` as words, `tarifa`, `anuidade`, `juros`, `encargo`; an investment:
 `invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund,
 reversal or cancellation, by the stem so every feminine and plural form counts:
 `refund`, `estorn`, `reembols`, `reimburs`, `devoluc`, `cancelad`,
-`cancelament`, `chargeback`, and `reversal`, `reversals`, `reversed`,
+`cancelament`, `chargeback`, `cashback`, and `reversal`, `reversals`, `reversed`,
 `reversao`, `reversoes` as words; and the words the classification engine
 reviews as a possible reversal (`refundWords` in
 `packages/engine/src/classification-provider.ts`: `refund`, `refunds`,
 `reversal`, `reversed`, `chargeback`, `estorno`, `estornado`, `reembolso`,
 `devolucao`, `cancelamento`, as whole words only, which the engine's review
-keeps). Returns and cancellations are also read the cautious way
+keeps). Every one of these, and `isCardIssuerCharge`'s descriptions, is
+applied to three forms of each description, category and name (`notPurchase`):
+folded; its words of letters alone, digits and signs set apart and dropped, so
+`PIX03/10 BR` reads `pix br` and `ATM000174 LONDON` reads `atm london`; and
+those words with each two in a row joined, so `CHARGE-BACK`, `CHARGE BACK` and
+`CASH BACK` read `chargeback` and `cashback`. Joining can make a merchant's name
+no purchase too, on purpose. Returns and cancellations are also read the cautious way
 (`RETURN_STEMS`): in the text's words of letters alone (digits and signs set
 apart and dropped), any word that starts with `estorn`, `devolu`, `devolv`,
 `cancel`, `chargeback`, `revers`, `reembols`, `refund` or `return` makes it no
