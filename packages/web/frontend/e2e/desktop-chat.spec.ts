@@ -794,7 +794,8 @@ test.describe("desktop chat", () => {
       await expect(rules.nth(0)).toContainText("Matches 2 transactions now; none will change.");
       await expect(rules.nth(0).locator("tbody tr")).toHaveCount(2);
       await expect(rules.nth(0).locator("tbody tr").first()).toContainText("No change");
-      await expect(rules.nth(1)).toContainText("Matches 12 transactions now; none will change.");
+      // The card sees only the latest few, and the other rule may change the rest.
+      await expect(rules.nth(1)).toContainText("Matches 12 transactions now; this rule adds no change beyond the rest of this proposal.");
       await expect(rules.nth(1)).toContainText("Apply will be refused. Saldo already has this rule");
       await expect(rules.nth(1).locator("tbody tr")).toHaveCount(3);
       await rules.nth(1).getByRole("button", { name: "Show the latest 5" }).click();
@@ -883,6 +884,10 @@ test.describe("desktop chat", () => {
       const card = page.getByRole("region", { name: rulesTitle });
       const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
       const whole = "Uncategorized → Transfers; Expense → Internal transfer; no longer counted as spending";
+      await expect(rules.nth(0)).toContainText("Matches 2 transactions now; 2 will change.");
+      // The category rule is credited with nothing, yet its matches change: the count says so rather than "none will change".
+      await expect(rules.nth(1)).toContainText("Matches 2 transactions now; this rule adds no change beyond the rest of this proposal.");
+      await expect(rules.nth(1)).not.toContainText("none will change");
       for (const rule of [rules.nth(0), rules.nth(1)]) {
         await expect(rule.locator("tbody tr")).toHaveCount(2);
         for (const row of [rule.locator("tbody tr").nth(0), rule.locator("tbody tr").nth(1)]) {

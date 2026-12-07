@@ -84,8 +84,13 @@ const targetOf = (rule: Rule) => {
 };
 /** The rule as the model is told of it later: description, scope and what it sets. */
 const ruleText = (rule: Rule) => `“${rule.description}”${scopeOf(rule) ? ` (${scopeOf(rule)})` : ""} → ${targetOf(rule)}`;
-const matchCount = ({ count, changes, own, proposal }: NonNullable<Rule["preview"]>) => [
-  count ? `Matches ${plural(count, "transaction")} now${changes ? `; ${changes} will change` : count === own + proposal ? "" : "; none will change"}.` : "Matches no transaction now.",
+// `changes` counts only what this rule itself changes; the rest of the proposal can change a match it leaves. "None will
+// change" only when nothing else can (`alone`: the proposal is this rule and nothing more), or when the sample holds
+// every match and none of those this rule leaves moves.
+const matchCount = ({ count, changes, own, proposal, sample }: NonNullable<Rule["preview"]>, alone: boolean) => [
+  count ? `Matches ${plural(count, "transaction")} now${changes ? `; ${changes} will change` : count === own + proposal ? ""
+    : !alone && (sample.length < count || sample.some((match) => match.outcome === "same" && movedOf(match).length > 0)) ? "; this rule adds no change beyond the rest of this proposal"
+    : "; none will change"}.` : "Matches no transaction now.",
   own ? `${own === 1 ? "1 keeps the category or type set for it" : `${own} keep the category or type set for them`}.` : "",
   proposal ? `${proposal === 1 ? "1 is" : `${proposal} are`} already changed above.` : "",
 ].filter(Boolean).join(" ");
@@ -105,12 +110,13 @@ const fieldList = (fields: MatchField[]) => {
   const names = fields.map((field) => FIELD_NAMES[field]);
   return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 };
-const outcomeOf = (match: RuleMatch) => capital(MATCH_FIELDS.filter((field) => match[field] !== match.after[field]).map((field) => MOVES[field](match)).join("; ")) || "No change";
+const movedOf = (match: RuleMatch) => MATCH_FIELDS.filter((field) => match[field] !== match.after[field]);
+const outcomeOf = (match: RuleMatch) => capital(movedOf(match).map((field) => MOVES[field](match)).join("; ")) || "No change";
 // This rule's part in it, said apart from the outcome, and only where the outcome alone does not tell it: a field the
 // proposal's other rules move anyway (so this one is not credited with it), what the transaction keeps of its own, and
 // what the proposal's own change (in the table above) sets.
 const creditOf = (match: RuleMatch) => {
-  const moved = MATCH_FIELDS.filter((field) => match[field] !== match.after[field]);
+  const moved = movedOf(match);
   const others = moved.filter((field) => !match.fields?.[field]), mine = moved.filter((field) => match.fields?.[field] === "change");
   return capital([
     others.length ? `its ${fieldList(others)} change${others.length === 1 ? "s" : ""} without this rule too` : "",
@@ -125,7 +131,7 @@ const undoneNote = (left: number, total: number) => !left ? "Removed. Saldo no l
   : left === total ? `Not removed: ${total === 1 ? "it was" : "they were"} changed after this proposal was applied, so ${total === 1 ? "it stays as it is" : "they stay as they are"}.`
   : `Removed, except ${left === 1 ? "one that was" : `${left} that were`} changed after this proposal was applied, which ${left === 1 ? "stays as it is" : "stay as they are"}.`;
 
-function RuleRow({ rule, open }: { rule: Rule; open: boolean }) {
+function RuleRow({ rule, open, alone }: { rule: Rule; open: boolean; alone: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const preview = open ? rule.preview : undefined;
   const sample = preview?.sample ?? [];
@@ -134,7 +140,7 @@ function RuleRow({ rule, open }: { rule: Rule; open: boolean }) {
     <p className="chat-proposal-rule-text"><strong>Always</strong> “{rule.description}”{scopeOf(rule) && <span className="chat-proposal-field"> ({scopeOf(rule)})</span>}
       {" "}<span aria-hidden="true">→</span><span className="sr-only"> goes to </span> <strong>{targetOf(rule)}</strong></p>
     {rule.undo && rule.undo !== "removed" && <p className="chat-proposal-rule-count">{LEFT[rule.undo]}</p>}
-    {preview && <p className="chat-proposal-rule-count">{matchCount(preview)}</p>}
+    {preview && <p className="chat-proposal-rule-count">{matchCount(preview, alone)}</p>}
     {preview?.conflict && <p className="chat-proposal-rule-conflict">Apply will be refused. {preview.conflict}</p>}
     {rows.length > 0 && <div className="chat-proposal-items chat-proposal-matches">
       <table>
@@ -272,7 +278,7 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
         : batch.status === "applied" ? `Added. Saldo now does ${rules.length === 1 ? "this" : "these"} for every transaction with the same description, including ones that arrive later.`
         : batch.status === "undone" ? undoneNote(left, rules.length)
         : "Nothing was remembered."}</p>
-      <ul>{rules.map((rule, index) => <RuleRow key={index} rule={rule} open={open} />)}</ul>
+      <ul>{rules.map((rule, index) => <RuleRow key={index} rule={rule} open={open} alone={rules.length === 1 && !batch.items.length} />)}</ul>
     </section>}
     {error && <div className="chat-error" role="alert"><p>{error}</p></div>}
     <div className="chat-proposal-actions">
