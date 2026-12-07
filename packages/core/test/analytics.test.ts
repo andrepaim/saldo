@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type Database from "better-sqlite3";
-import { getActivity, getCardDetail, getCards, getCardSpending, getOverview, getPayments, getPortfolio, getSpendingAudit } from "../src/analytics.js";
+import { cleanMerchant, getActivity, getCardDetail, getCards, getCardSpending, getOverview, getPayments, getPortfolio, getSpendingAudit } from "../src/analytics.js";
 import { openDatabase } from "../src/database.js";
 import { addLocalRule, addOwnerAlias } from "../src/local-rules.js";
 
@@ -79,6 +79,14 @@ describe("classification-aware financial analytics", () => {
     assert.notEqual((first.rows[0] as { id: string }).id, (second.rows[0] as { id: string }).id);
   });
 
+});
+
+describe("a card merchant's name without its instalment marker", () => {
+  it("drops a trailing instalment marker only when it stands on its own, never digits from inside a longer number", () => {
+    for (const [text, merchant] of [["LOJA CANARIO 03/10", "LOJA CANARIO"], ["LOJA CANARIO 3/9", "LOJA CANARIO"], ["LOJA CANARIO\t01/12  ", "LOJA CANARIO"], ["LOJA CANARIO", "LOJA CANARIO"],
+      ["Invented Shop 529.982.247/25", "Invented Shop 529.982.247/25"], ["Invented Shop 12345/67", "Invented Shop 12345/67"], ["Invented Shop A01/03", "Invented Shop A01/03"],
+      ["Invented Shop 2026/01/03", "Invented Shop 2026/01/03"], ["03/10", "03/10"]]) assert.equal(cleanMerchant(text), merchant, text);
+  });
 });
 
 describe("credit-card deep-dive", () => {

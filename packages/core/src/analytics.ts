@@ -353,10 +353,11 @@ function shapeCard(row: CardSummaryRow) {
   };
 }
 
-/** A merchant string minus a trailing installment marker like " 03/10", so installments group together. Chat's web
- * lookup strips a card purchase's name with it too. */
+/** A merchant string minus a trailing installment marker like " 03/10", so installments group together. The marker is
+ * a word of its own, so digits inside a longer number ("529.982.247/25") are never taken for one. Chat's web lookup
+ * strips a card purchase's name with it too, after checking the whole name for a person. */
 export const cleanMerchant = (description: string) =>
-  description.replace(/\s*\d{1,2}\/\d{1,2}\s*$/, "").trim() || description;
+  description.replace(/(?<!\S)\d{1,2}\/\d{1,2}\s*$/, "").trim() || description;
 
 export function getCards(db: SqliteDatabase) {
   const rows = db.prepare(`

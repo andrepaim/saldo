@@ -260,8 +260,9 @@ function cardPurchase(row: LookupRow): boolean {
 /** What may be searched for one transaction, read in one query before anything is sent. `null`: there is no such
  * transaction. Only a card purchase's own text: the bank's raw description, else its description, without the
  * instalment marker (core's cleanMerchant, as Spending groups instalments), never an enrichment or a counterparty. A
- * payment to a company's CNPJ is `cnpj`: company_lookup answers it. Then neither the whole name nor the one cut to the
- * longest a lookup sends may be or hold a person's: a cut can end on a known name or turn a longer number into a CPF. */
+ * payment to a company's CNPJ is `cnpj`: company_lookup answers it. Then neither the descriptor as stored (one clean
+ * line, its instalment marker kept), nor the name without the marker, nor that cut to the longest a lookup sends may be or
+ * hold a person's: a removal can hide a CPF's last digits, and a cut can end on a known name or turn a longer number into a CPF. */
 export function searchedName(db: SqliteDatabase, transactionId: string): Searched | null {
   const row = db.prepare(`SELECT transaction_type, amount, payment_data_json, operation_type, account_type, description, description_raw, effective_description, classification, effective_category
     FROM classified_transactions WHERE id = ?`).get(transactionId) as LookupRow | undefined;
@@ -270,8 +271,8 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
   if (party.kind === "individual") return { kind: "individual" };
   if (party.kind === "company") return { kind: "cnpj" };
   if (!cardPurchase(row)) return { kind: "unknown" };
-  // The name as one clean line, and that line cut never inside a character.
-  const line = cleanMerchant(lookupName(row.description_raw?.trim() ? row.description_raw : row.description ?? ""));
+  // The descriptor as one clean line, that line without its instalment marker, and that cut never inside a character.
+  const original = lookupName(row.description_raw?.trim() ? row.description_raw : row.description ?? ""), line = cleanMerchant(original);
   const name = lookupName(line.slice(0, /[\uD800-\uDBFF]/.test(line.charAt(MAX_LOOKUP_NAME - 1)) ? MAX_LOOKUP_NAME - 1 : MAX_LOOKUP_NAME));
   if (!/\p{L}/u.test(line)) return { kind: "unknown" };
   const names = readRedactionNames(db), known = [...names.ownerNames, ...(names.personNames ?? [])].map(fold).filter(Boolean);
@@ -282,7 +283,8 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
     const folded = fold(text);
     return known.some((person) => folded === person || (person.includes(" ") && ` ${folded} `.includes(` ${person} `)));
   };
-  if (personal(line) || personal(name)) return { kind: "individual" };
+  // The whole descriptor first, before the marker is removed: removing it can leave too few digits to read as a CPF.
+  if (personal(original) || personal(line) || personal(name)) return { kind: "individual" };
   return /\p{L}/u.test(name) ? { kind: "company", name } : { kind: "unknown" };
 }
 

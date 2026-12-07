@@ -442,12 +442,15 @@ so they never get web search. The lookup is sealed instead:
   debit-card purchase but cannot be told apart reliably. The name has control
   and format characters stripped and is cut to 80 characters.
 - **People are refused before any request.** A counterparty whose document is
-  a CPF (typed so in any case, or 11 digits by the registry lookup's rule), a
-  name that holds a CPF-shaped number, and a name equal to the owner's or to
+  a CPF (typed so in any case, or holding one by the registry lookup's rule),
+  a name that holds a CPF, and a name equal to the owner's or to
   one the ledger has seen paid to or from a CPF, or holding such a name of two
-  words or more, get `individual` and no request. Both the whole name and the
-  name cut to 80 characters, the one that would be sent, are checked, since a
-  cut can end on a known name or turn a longer number into a CPF-shaped one.
+  words or more, get `individual` and no request. The card text as stored,
+  before its instalment marker is removed, the name without the marker, and
+  that name cut to 80 characters, the one that would be sent, are all checked,
+  since removing the marker can leave a CPF too short to recognize, and a cut
+  can end on a known name or turn a longer number into a CPF. The marker is
+  only ever a word of its own, never digits from inside a longer number.
 - **A separate request that holds nothing else.** The search goes to the same
   OpenAI endpoint, on the same ChatGPT plan, as its own request:
   fixed instructions written by Saldo (answer in at most three short sentences,

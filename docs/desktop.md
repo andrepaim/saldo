@@ -937,10 +937,12 @@ case): `pix`, `ted`, `doc`, `tef` as words, and `transf`, `boleto`,
 is the bank's own card text, `description_raw`, else `description`, cleaned of
 control and format characters and without its instalment marker (core's
 `cleanMerchant`, `packages/core/src/analytics.ts`, the rule the Spending page
-groups instalments by); never a counterparty, an enrichment or the effective
-description. The whole name and the name cut to 80 characters
-(`MAX_LOOKUP_NAME`), the one that would be sent, are both checked: a
-CPF-shaped number in either (`containsCpf`, the registry text's rule), or a
+groups instalments by, which takes the marker only as a word of its own, never
+digits inside a longer number); never a counterparty, an enrichment or the
+effective description. The descriptor as one line before the marker is removed,
+the name without it, and that name cut to 80 characters (`MAX_LOOKUP_NAME`),
+the one that would be sent, are all checked: a CPF in any of them
+(`containsCpf`, the registry text's rule), or a
 name equal to one of `readRedactionNames`'s `ownerNames` or `personNames`
 (accents, case and punctuation folded; person names come from
 `isPersonDocument`, the rule `company_lookup` uses), or holding a known name
