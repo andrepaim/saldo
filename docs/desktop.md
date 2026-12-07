@@ -265,7 +265,8 @@ chatting**. It says:
   bill, a cash withdrawal, a fee or a refund. Apart from that one name, nothing
   is sent in the search: not the amount, date, account, category or description
   Saldo keeps for the payment, nor anything else from your ledger. Any number
-  in the answer long enough to be a CPF is left out, so no CPF comes back.
+  in the answer long enough to be a CPF is left out, and an answer or source
+  that mentions the word CPF is not used, so no CPF comes back.
 - Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are
   never given to the assistant.
 - The assistant cannot change anything by itself. It can propose category
@@ -542,7 +543,10 @@ digits (`cinco dois nove`, `one two three`, so a CPF spelled out never goes), is
   more than three, one larger than Saldo reads, one longer than about 1,500
   characters, one that may still hold a CPF once every number of nine digits
   or more is left out of it (shown as `[number left out]`; a source whose
-  title or address holds such a number is dropped instead), or one that takes
+  title or address holds such a number is dropped instead), one that mentions
+  the word CPF in any spelling (a source that does is dropped), one whose long
+  number is glued to a word ("2024–2025 3D printing", which taking it out
+  would split), or one that takes
   over 45 seconds, and Stop cancels it. A lookup
   that fails is just that: the answer shows **Could not look on the web for
   what a company is** (for a person, **Could not search the web for the name of
@@ -1252,23 +1256,31 @@ search with subject `"person"` and returns `{ kind: "individual",
 searchedFor, summary, sources, note: PERSON_NOTE }` (many people share a name;
 ask the owner before categorizing on it), or the lookup's error. For a person
 and a card purchase alike, `lookupCompanyOnWeb` replaces every masked CPF in
+a summary that `saysCpf` in any of its `decodings` (`CPF_LABEL` in folded
+text: `c ?p ?f` with no letter right before or after it, so `nr_cpf`,
+`CPF_529`, `C.P.F.` count and `cpfl-energia` does not) is the error
+`MAY_HOLD_CPF` first. Otherwise it replaces every masked CPF in
 a summary (`MASKED_CPF`: a CPF's 3-3-3-2 shape whose places are digits or the
 mask characters `*`, `x`, `X`, `•`, `#`, `_`, hiding at least one digit, such
 as `***.982.247-**`), and then every run of nine digits or more
 (`LONG_NUMBER`: `\p{N}` digits, each apart from the next by nothing or by one
 character that is neither a letter nor a digit, so a CPF's first nine digits
 as written, and any longer number; a longer gap such as `, ` ends the run)
-with `NUMBER_LEFT_OUT` (`[number left out]`), and then gives the error
+with `NUMBER_LEFT_OUT` (`[number left out]`) (when a run has a letter or a
+digit right before or after it, `withoutNumbers` returns null and the
+answer is the error `GLUED_NUMBER` instead), and then gives the error
 `MAY_HOLD_CPF` when `mayHoldNumber` flags what is left: any of its `decodings`
 (as given and percent-decoded up to three times, each run of valid escapes
 decoded on its own so a stray `%` changes nothing, stopping once stable and
 never throwing, each also with `+` read as a space) that still holds such a
-run or a masked CPF, or that `containsCpf` (NFKC) or `mayHoldCpf` flags, and
-any text that still changes after the third decoding. `webSource` takes the
-masked CPFs out of a citation's title first, then drops a
+run, the label (`saysCpf`) or a masked CPF, or that `containsCpf` (NFKC) or
+`mayHoldCpf` flags, and any text that still changes after the third
+decoding. `webSource` first drops a citation whose title, as given or
+decoded, holds such a run or the label (`longNumberOrCpf`), then takes the
+masked CPFs out of the title, then drops a
 citation whose title, or whose URL as given or serialized, `mayHoldNumber`
-flags; a URL part that only says `cpf`, with no long number, is a source like
-any other (`/empresa/cpfl-energia`). The bridge
+flags; a URL part that says `cpf` is dropped too, but not one where a letter
+follows (`/empresa/cpfl-energia`). The bridge
 marks the result `person` and the turn's `tool` event carries `about:
 "person"`, which the page shows as "Searched the web for the name of the
 person you paid" (or "Could not search the web for the name of the person you
@@ -1278,8 +1290,9 @@ stems (`REFUND_WORDS`) now include `ressarc`, so a card row that says
 the person path only, so "INSTITUTO RESTITUIR" is searched as before); the
 result-side rule above applies to a card purchase's lookup as to a person's
 (every run of nine digits or more in a summary left out as `[number left
-out]`, `MAY_HOLD_CPF` for a summary that still may hold a CPF, `webSource`
-dropping a source whose title or URL holds such a run); and core's better CPF
+out]`, `MAY_HOLD_CPF` for a summary that still may hold a CPF or says the
+label, `GLUED_NUMBER` for one whose run is glued to a word, `webSource`
+dropping a source whose title or URL holds such a run or the label); and core's better CPF
 recognition (`isPersonDocument` reading a value typed `CNPJ` that says the
 label `CPF` and then a CPF-shaped value as a person's, and the label read
 with its letters apart by any sign, `C-P-F` or `C/P/F`, there and in free
