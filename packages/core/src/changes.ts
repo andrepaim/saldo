@@ -7,6 +7,7 @@ import { fingerprint, LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffe
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
 import { getLocalRule, localRuleKey, localRuleMatches, overlappingLocalRule, type LocalRule, type LocalRuleKey } from "./local-rules.js";
 import { viewsPath } from "./migrations.js";
+import { countsAsSpendingSql } from "./analytics.js";
 
 export const CLASSIFICATIONS = ["expense", "income", "internal_transfer", "investment", "debt_payment", "other"] as const;
 export type Classification = typeof CLASSIFICATIONS[number];
@@ -62,14 +63,16 @@ export type BatchRule = LocalRuleKey & {
   undo?: "removed" | "changed" | "deleted";
 };
 
-/** What a transaction shows: its effective category and classification, and whether it is left out of spending. */
+/** What a transaction shows: its effective category and classification, and whether it is left out of spending, as
+ * every spending figure counts it (analytics' `countsAsSpendingSql`: anything but an expense is left out too). */
 type Shown = { category: string; classification: Classification; excludedFromSpending: boolean };
 const SHOWN_FIELDS = ["category", "classification", "excludedFromSpending"] as const;
 
 /** One transaction a draft's rule matches now: `category`, `classification` and `excludedFromSpending`, what it shows
  * now; `after`, what it shows once the whole draft is applied. `fields`, field by field, what there is to say: change,
- * the rule moves it (it shows otherwise than with the draft's own changes alone; a classification can move the
- * category and whether it counts as spending); own, the rule sets it but the transaction's own value wins; proposal,
+ * the rule moves it (it shows otherwise than with the draft's own changes alone, and otherwise than with the rest of
+ * the draft without this rule, unless it is the value this rule sets; a classification can move the category and
+ * whether it counts as spending); own, the rule sets it but the transaction's own value wins; proposal,
  * the draft's own change to the transaction sets or moves it. `outcome`, the rule's effect on the whole: change, it
  * moves a field; otherwise, of the fields the rule sets, proposal or own if one is so, else same. */
 export type RuleMatch = {
@@ -340,20 +343,20 @@ function overlaidView(db: SqliteDatabase) {
       UNION ALL SELECT json_extract(value, '$.transactionId'), json_extract(value, '$.classification'), json_extract(value, '$.category'),
         json_extract(value, '$.excludeFromSpending'), json_extract(value, '$.note'), '' FROM json_each(@overrides) WHERE json_extract(value, '$.exists')
     )
-    SELECT id, effective_category AS category, classification, excluded_from_spending AS excludedFromSpending FROM (${shipped.body}
+    SELECT id, effective_category AS category, classification, NOT (${countsAsSpendingSql()}) AS excludedFromSpending FROM (${shipped.body}
     ) WHERE id IN (SELECT value FROM json_each(@ids))`;
 }
 
 /** What each of a draft's rules does if the draft is applied now, read from the view itself (see `overlaidView`): what
- * each matched transaction shows with the draft's own changes alone, with this rule added to them, and with the whole
- * draft. */
+ * each matched transaction shows with the draft's own changes alone, with the whole draft but this rule, and with the
+ * whole draft. */
 function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, pending, missing }: ResolvedCategories): { rules: Array<BatchRule & { preview: RulePreview }>; revision: string | null } {
   if (!rules.length) return { rules: [], revision: null };
   const matched = rules.map((rule) => localRuleMatches(db, rule)), all = [...new Set(matched.flat())];
   const rows = new Map((db.prepare(`
     SELECT ct.id, substr(ct.transaction_date, 1, 10) AS date, ct.effective_description AS description, ROUND(ABS(ct.amount), 2) AS amount,
       COALESCE(NULLIF(ct.currency_code, ''), NULLIF((SELECT a.currency_code FROM accounts a WHERE a.id = ct.account_id), ''), 'BRL') AS currency,
-      ct.effective_category AS category, ct.classification, ct.excluded_from_spending AS excludedFromSpending, o.category_name AS overrideCategory, o.classification AS overrideClassification
+      ct.effective_category AS category, ct.classification, NOT (${countsAsSpendingSql("ct")}) AS excludedFromSpending, o.category_name AS overrideCategory, o.classification AS overrideClassification
     FROM classified_transactions ct LEFT JOIN transaction_overrides o ON o.transaction_id = ct.id
     WHERE ct.id IN (SELECT value FROM json_each(?))
   `).all(JSON.stringify(all)) as MatchRow[]).map((row) => [row.id, row]));
@@ -364,20 +367,23 @@ function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, 
   for (const id of matched.flat()) shared.set(id, (shared.get(id) ?? 0) + 1);
   const changed = new Map(items.map((item) => [item.transactionId, item]));
   const previews = rules.map((rule, index) => {
-    // This rule alone over the draft's own changes, so what another of the draft's rules changes is not counted as its.
-    // A draft rule reaches only the transactions it matches, so where no other draft rule matches any of this one's,
-    // that is the whole draft's answer, already read.
-    const alone = matched[index].every((id) => shared.get(id) === 1) ? applied : shown([rule], matched[index]);
+    // The whole draft but this rule, so a rule is not credited with what the rest of the draft does anyway. A draft rule
+    // reaches only the transactions it matches, so where no other draft rule matches any of this one's, that is the
+    // draft's own changes alone, already read.
+    const others = matched[index].every((id) => shared.get(id) === 1) ? withItems : shown(rules.filter((_rule, other) => other !== index), matched[index]);
     const matches = matched[index].flatMap((id): RuleMatch[] => {
-      const row = rows.get(id), base = withItems.get(id), mine = alone.get(id), after = applied.get(id);
-      if (!row || !base || !mine || !after) return [];
+      const row = rows.get(id), base = withItems.get(id), without = others.get(id), after = applied.get(id);
+      if (!row || !base || !without || !after) return [];
       const item = changed.get(id), now: Shown = { category: row.category, classification: row.classification, excludedFromSpending: Boolean(row.excludedFromSpending) };
       const own = item ? item.after : { category: row.overrideCategory, classification: row.overrideClassification };
       // Field by field: the draft's own change sets a field the rule sets when it changes the transaction's own value.
       const fields: RuleMatch["fields"] = {};
       for (const field of SHOWN_FIELDS) {
         const sets = field !== "excludedFromSpending" && rule[field] !== null;
-        const said = mine[field] !== base[field] ? "change" : sets && item && item.after[field] != null && item.after[field] !== item.before[field] ? "proposal"
+        // It moves the field, and this rule is why: without it the rest of the draft shows otherwise, or it is the value
+        // this rule sets (another of the draft's rules may give the same, as a type can bring the bank's category back).
+        const moves = after[field] !== base[field] && (after[field] !== without[field] || (sets && after[field] === rule[field as "category"]));
+        const said = moves ? "change" : sets && item && item.after[field] != null && item.after[field] !== item.before[field] ? "proposal"
           : sets && own[field as "category"] != null ? "own" : base[field] !== now[field] ? "proposal" : null;
         if (said) fields[field] = said;
       }
@@ -389,7 +395,7 @@ function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, 
   });
   // Over every match, not only the sample: a transaction synced since the preview was read changes it. And over the
   // categories Apply creates and the spelling of each rule's, which a category created or deleted since changes.
-  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 2, rules, previews, pending }), rules: rules.map((rule, index) => {
+  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 3, rules, previews, pending }), rules: rules.map((rule, index) => {
     const { matches, conflict } = previews[index], count = (outcome: RuleMatch["outcome"]) => matches.filter((match) => match.outcome === outcome).length;
     return { ...rule, preview: { count: matches.length, changes: count("change"), own: count("own"), proposal: count("proposal"), sample: matches.slice(0, RULE_SAMPLE), conflict } };
   }) };

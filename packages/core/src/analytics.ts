@@ -54,13 +54,20 @@ function previousPeriod(from: string, to: string) {
 const pctChange = (current: number, previous: number) =>
   previous > 0 ? Number((((current - previous) / previous) * 100).toFixed(0)) : null;
 
+/** SQL condition: a `classified_transactions` row counts as spending (an expense not left out of spending). The spending
+ * totals use it, and so does a rule preview's `excludedFromSpending` (see changes.ts). `alias`: the row's table alias. */
+export function countsAsSpendingSql(alias?: string) {
+  const column = (name: string) => alias ? `${alias}.${name}` : name;
+  return `${column("classification")} = 'expense' AND ${column("excluded_from_spending")} = 0`;
+}
+
 export function getOverview(db: SqliteDatabase, filters: Filters = {}) {
   const period = periodWhere(filters);
   const totals = db.prepare(`
     SELECT
-      COALESCE(SUM(CASE WHEN classification = 'expense' AND excluded_from_spending = 0 THEN ABS(amount) END), 0) AS spending,
+      COALESCE(SUM(CASE WHEN ${countsAsSpendingSql()} THEN ABS(amount) END), 0) AS spending,
       COALESCE(SUM(CASE WHEN classification = 'income' THEN ABS(amount) END), 0) AS income,
-      COUNT(CASE WHEN classification = 'expense' AND excluded_from_spending = 0 THEN 1 END) AS expense_count
+      COUNT(CASE WHEN ${countsAsSpendingSql()} THEN 1 END) AS expense_count
     FROM classified_transactions ct WHERE ${period.sql}
   `).get(period.params) as Record<string, number>;
 

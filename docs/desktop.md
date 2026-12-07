@@ -825,7 +825,10 @@ and Apply refuses, and it can only be discarded): the transactions the rule
 matches now, how many would change, how many keep their own override or the
 draft's own change, a sample of the latest with what each shows now and
 `after` Apply, for its category, classification and whether it counts as
-spending, `fields` saying per field whether the rule moves it, the transaction
+spending (by the predicate every spending total uses: an expense not left out
+of spending), `fields` saying per field whether the rule moves it (the rest of
+the draft without this rule would show otherwise, or it is the value the rule
+sets), the transaction
 keeps its own value, or the draft's own change sets it, and whether Apply would
 refuse the rule (`conflict`). Core resolves the draft's categories once per
 read (the declared ones applying would create, and each rule's category in its
