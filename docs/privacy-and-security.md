@@ -323,17 +323,20 @@ ledger already names, and draft a proposal, which changes nothing:
   in, and only a CNPJ with valid check digits is sent, to the one fixed host
   above. So no tool argument can make the app send text of the model's choosing
   anywhere: a CNPJ in a description, a name or the model's own words is never
-  sent. A document the bank marks as a CPF (in any case), or one of 11 digits
-  once spaces, dots, slashes and dashes are dropped, is answered `individual`
+  sent. A document the bank marks as a CPF (in any case), or one holding a
+  CPF by the rule below, is answered `individual`
   with no request and the number is not returned. The registry's
   answer is read strictly: partners, addresses and contacts are dropped, and
   what is kept (names, main and up to five secondary activities, city, state,
   status) is cleaned of control characters and cut to a fixed length. A sole
   trader's company (MEI) is registered under the owner's name followed by
-  their CPF, so any CPF-shaped number (bare, or with dots, dashes, slashes or
-  spaces between its groups) is dropped from that text too, and the text is
-  checked again once cut to length; a longer number, such as a CNPJ, is kept
-  whole. A cached answer is cleaned the same way each time it is served, so
+  their CPF, so any CPF is dropped from that text too, and the text is
+  checked again once cut to length. One rule says what a CPF is, for a
+  document, for text and for removal alike: 11 digits apart by spaces, dots,
+  slashes or dashes in any mix and anywhere, even inside a group of digits,
+  whether they make a whole run of digits or one space-delimited word beside
+  another number (a date, an amount); a longer number, such as a CNPJ, a card
+  number or 12 digits or more however spaced, is kept whole. A cached answer is cleaned the same way each time it is served, so
   one saved by an earlier version of Saldo cannot return a CPF either.
   Requests use HTTPS, follow no redirect, time out after 8 seconds and accept
   at most 1 MiB, and each is sent at least 150 ms after the one before it,

@@ -71,6 +71,34 @@ describe("a person's document", () => {
     assert.equal(isPersonDocument({ type: " cpf ", value: "anything" }), true);
     for (const value of [NUMERIC, punctuated(NUMERIC), person.slice(0, 10), `${person}0`]) assert.equal(isPersonDocument({ value }), false, value);
   });
+
+  it("is one recognizer for a document, for text and for stripping: separators in any mix and anywhere, a longer number left whole", async () => {
+    const person = "31415926535", at = (...cuts: Array<[number, string]>) => { let text = "", from = 0; for (const [cut, separator] of cuts) { text += person.slice(from, cut) + separator; from = cut; } return text + person.slice(from); };
+    // A whitespace inside a digit group ("52998 224725"), mixed separators, and a space beside a punctuation mark.
+    const documents = [at([5, " "]), at([2, " "], [7, "."]), at([3, "."], [4, " "], [6, "."], [9, "-"]), at([3, " "], [8, "\t"]), at([3, " . / "], [6, "–"]), at([1, " "], [10, " "])];
+    // Where the number sits in text beside another number, said with whitespace: a date, an amount, an instalment.
+    const inText = [`10/08 ${at([3, "."], [6, "."], [9, "-"])}`, `R$ 34,90 ${person}`, `${person} 03/10`, `12 ${person}`];
+    for (const value of documents) {
+      assert.equal(isPersonDocument({ value }), true, value);
+      assert.equal(containsCpf(`NAME ${value}`), true, value);
+    }
+    for (const value of [...documents, ...inText]) {
+      assert.equal(containsCpf(`LOJA ${value} FIM`), true, value);
+      const result = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `LOJA ${value} FIM` }))).fetch }).lookup(NUMERIC);
+      const name = result.status === "found" ? result.record.legalName : "";
+      assert.ok(name.startsWith("LOJA") && name.endsWith("FIM") && !containsCpf(name) && !name.replace(/\D/g, "").includes(person.slice(0, 5)), `${value} -> ${name}`);
+    }
+    // Longer numbers are whole however they are spaced: a CNPJ, 12 digits or more joined by separators, card numbers,
+    // money with a decimal comma.
+    const card = (groups: string[]) => groups.join(" ");
+    for (const longer of [NUMERIC, punctuated(NUMERIC), `${person}0`, `0 ${at([5, " "])}`, at([5, " "]) + " 7", card(["4111", "1111", "1111", "1111"]), card(["4111", "1111", "1111", "1111"]).replace(/ /g, ""),
+      card(["3400", "123456", "78901"]), card(["4111", "1111", "1111", "1111"]).replace(/ /g, "-"), `R$ ${at([3, "."], [6, "."], [9, ","])}`]) {
+      assert.equal(isPersonDocument({ value: longer }), false, longer);
+      assert.equal(containsCpf(`LOJA ${longer} FIM`), false, longer);
+      const kept = await createCompanyRegistryClient({ fetch: fakeFetch(() => json(answer(NUMERIC, { razao_social: `LOJA ${longer} FIM` }))).fetch }).lookup(NUMERIC);
+      assert.equal(kept.status === "found" && kept.record.legalName, `LOJA ${longer} FIM`.replace(/\s+/g, " "));
+    }
+  });
 });
 
 describe("company registry client", () => {
@@ -288,7 +316,7 @@ describe("company registry cache", () => {
     try {
       const old = (fetchedAt: string) => {
         const entry = found(NUMERIC, fetchedAt, `ZORBINA QUUXWELL CPF-${dotted}`);
-        if (entry.status === "found") entry.record = { ...entry.record, tradeName: `LOJA ${person.slice(0, 3)}   ${person.slice(3, 6)}   ${person.slice(6, 9)}   ${person.slice(9)}`, city: `CIDADE ${person}` };
+        if (entry.status === "found") entry.record = { ...entry.record, tradeName: `LOJA ${person.slice(0, 3)}   ${person.slice(3, 6)}   ${person.slice(6, 9)}   ${person.slice(9)}`, city: `CIDADE ${person.slice(0, 5)} ${person.slice(5)}` };
         writeCompanyCache(db, [entry]);
         return readCompanyCache(db, [NUMERIC]);
       };

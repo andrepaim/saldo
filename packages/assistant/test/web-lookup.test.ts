@@ -138,6 +138,8 @@ describe("company_web_lookup", () => {
     const slashed = cpf("314159265"), grouped = `${slashed.slice(0, 3)}/${slashed.slice(3, 6)}/${slashed.slice(6, 9)}/${slashed.slice(9)}`;
     insert.run("t-pix-slashed", "Pix enviado Ulmer", null, "PIX", pix({ name: "Ulmer Grastow", documentNumber: { value: grouped } }));
     card.run("t-card-slashed", "ULMER GRASTOW", null, "DEBIT", null);
+    // A CPF with a whitespace inside a digit group, which a document and text must both call a CPF.
+    card.run("t-card-cpf-spaced", `Invented Shop CPF ${PERSON.slice(0, 5)} ${PERSON.slice(5)}`, null, "DEBIT", null);
     const overrides = db.prepare("INSERT INTO transaction_overrides (transaction_id, classification, category_name, updated_at) VALUES (?, ?, ?, '2026-08-20')");
     overrides.run("t-card-override-class", "internal_transfer", null);
     overrides.run("t-card-override-category", null, "Transfers");
@@ -280,7 +282,7 @@ describe("company_web_lookup", () => {
     assert.deepEqual(await run("t-blank"), { transactionId: "t-blank", kind: "unknown" });
     // The known-person list takes a CPF as company_lookup does; the whole name is compared, before it is cut to 80.
     // The name that would be sent is checked too, once cut; and a document's CPF separators are the ones text has.
-    for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner", "t-card-cut-owner", "t-card-cut-digits", "t-pix-slashed", "t-card-slashed"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+    for (const id of ["t-pix-lower", "t-pix-untyped", "t-card-lower", "t-card-untyped", "t-card-long-owner", "t-card-cut-owner", "t-card-cut-digits", "t-pix-slashed", "t-card-slashed", "t-card-cpf-spaced"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
     const again = createToolBridge(capabilities, read, { webLookup: async () => { searched++; return { ok: true, summary: "x", sources: [] }; } });
     assert.deepEqual(JSON.parse((await again.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId: "t-nowhere" }) })).output),
       { transactionId: "t-nowhere", kind: "unknown", error: "There is no transaction with this id." });

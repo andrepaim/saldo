@@ -884,11 +884,15 @@ company), 5xx, network failures and timeouts, each as a plain sentence. The
 answer is parsed with zod into Saldo's own record (partners, addresses and
 contacts are dropped) and its text is stripped of control and format
 characters and of CPF-shaped numbers (a sole trader's company, an MEI, is
-registered under the owner's name and CPF: 3, 3, 3 and 2 digits, apart by
-nothing or a dot, slash or dash with spaces allowed, and not part of a longer
-number by digit boundaries; whitespace is collapsed first, removal repeats
+registered under the owner's name and CPF). One recognizer in
+`company-registry.ts` decides what a CPF is for `isPersonDocument`,
+`containsCpf` and the removal alike: 11 digits apart by any mix of whitespace,
+dots, slashes and dashes, inside a group too, that are either a whole
+separator-joined run or one whitespace-delimited, punctuation-joined token
+inside a longer run; a CNPJ, a run of 12 digits or more, a card number and an
+amount with a decimal comma stay whole. Removal repeats
 until `containsCpf` finds none, and the text is checked again once cut to its
-fixed length). `lookupCompanies` cleans every cached record the same way
+fixed length. `lookupCompanies` cleans every cached record the same way
 before it serves it, fresh or stale, so a row an earlier build saved cannot
 return what today's cleaning drops; this needs no migration. The bridge's abort signal reaches the
 requests, so a stopped answer cancels them; everything the tool needs from the
