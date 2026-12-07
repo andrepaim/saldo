@@ -253,7 +253,7 @@ test.describe("spending and income", () => {
 
 test.describe("spending in the desktop app", () => {
   test("hands uncategorized spending to Chat, which asks about it in a new conversation", async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "10"));
+    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "11"));
     const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "text", delta: "Let us look." }, { type: "done" }]) }) } });
     const questions = () => mock.sent("POST", "/api/assistant/turns").map((turn) => turn.body as { history: unknown[]; question: string });
     await page.goto("/#spending");
@@ -288,7 +288,7 @@ test.describe("spending in the desktop app", () => {
   });
 
   test("a long merchant shows its label and Chat is asked about its whole name", async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "10"));
+    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "11"));
     const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "done" }]) }) } });
     // The fixture has no name past the limit, so the answer stands in for one: a key, a cut label and the whole name.
     const name = "Invented Long Shop ".repeat(12).trim();
@@ -310,7 +310,7 @@ test.describe("spending in the desktop app", () => {
   });
 
   test("a request made before ChatGPT is connected is dropped when the person leaves Chat", async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "10"));
+    await page.addInitScript(() => localStorage.setItem("saldo-chat-notice", "11"));
     const mock = await mockDesktopHost(page, { on: { "POST /api/assistant/turns": () => ({ sse: sse([{ type: "done" }]) }) } });
     await page.goto("/#spending");
     await page.locator(".flow-uncategorized").getByRole("button", { name: "Categorize in chat" }).click();

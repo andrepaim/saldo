@@ -8,7 +8,7 @@ import { ProposalCard, type ProposalState, type ProposalStatus } from "./Proposa
 
 const NOTICE_KEY = "saldo-chat-notice";
 // The version of the notice that was accepted. A change to what the notice means gets a new one, so it is shown again.
-const NOTICE_VERSION = "10";
+const NOTICE_VERSION = "11";
 // The server resends history to the model on every turn, so only the most recent exchanges travel with a question.
 const HISTORY_MESSAGES = 12;
 const HISTORY_CHARS = 24_000;
@@ -22,7 +22,8 @@ const SUGGESTIONS = [
   "Help me categorize my uncategorized transactions from last month.",
 ];
 
-type Activity = { subject: string; status: "started" | "done" | "failed" | "declined" };
+/** `person`: a web lookup that searched the name of a person the user paid, not a card purchase's merchant. */
+type Activity = { subject: string; status: "started" | "done" | "failed" | "declined"; person?: boolean };
 type Source = { title: string; url: string };
 // `proposals`: the change batches the assistant drafted in this answer, by ID, in the order it drafted them. `sources`:
 // the pages its web lookups cited, as the host sent them and this page checked them.
@@ -47,8 +48,10 @@ const toolSubject = (name: string) => /propos/i.test(name) ? PROPOSING : /web/i.
 const activityText = (item: Activity) => item.subject === PROPOSING
   ? item.status === "started" ? "Preparing a proposal…" : item.status === "done" ? "Prepared a proposal" : "Could not prepare a proposal"
   : item.subject === WEB
-    ? item.status === "started" ? "Looking on the web for what a company is…" : item.status === "done" ? "Looked on the web for what a company is"
-      : item.status === "declined" ? "Did not search the web: Saldo only searches a card purchase's merchant" : "Could not look on the web for what a company is"
+    ? item.status === "started" ? "Looking on the web for what a company is…"
+      : item.status === "declined" ? "Did not search the web: Saldo does not search this transaction"
+      : item.person ? item.status === "done" ? "Searched the web for the name of the person you paid" : "Could not search the web for the name of the person you paid"
+      : item.status === "done" ? "Looked on the web for what a company is" : "Could not look on the web for what a company is"
     : item.status === "started" ? `Looking at ${item.subject}…` : item.status === "done" || item.status === "declined" ? `Looked at ${item.subject}` : `Could not read ${item.subject}`;
 
 // The most sources one answer lists: five lookups of five sources each.
@@ -317,9 +320,11 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
             // A result closes the latest call of its kind still open. The host runs calls one after another, so a web
             // lookup's start always opens a line of its own: a later lookup never takes over an earlier one's result.
             // Other repeated lookups share one line.
-            if (event.status !== "started" && open >= 0) activity[open] = { subject, status: event.status };
+            // Only a web lookup's result may say it searched a person's name; anything else in the event is ignored.
+            const person = subject === WEB && event.status !== "started" && event.about === "person";
+            if (event.status !== "started" && open >= 0) activity[open] = { subject, status: event.status, ...(person ? { person } : {}) };
             else if (event.status === "started" && subject !== WEB && activity.at(-1)?.subject === subject && activity.at(-1)?.status !== "started") activity[activity.length - 1] = { subject, status: "started" };
-            else activity.push({ subject, status: event.status });
+            else activity.push({ subject, status: event.status, ...(person ? { person } : {}) });
             return { ...entry, activity };
           });
         } else if (event.type === "proposal") {
@@ -407,7 +412,7 @@ export function ChatPage({ active, onSettings }: { active: boolean; onSettings: 
       <li>To answer, Saldo sends the relevant transactions to ChatGPT as they are stored, including the names of people and companies, descriptions and amounts. Nothing is hidden or replaced: whatever your bank wrote in a description, such as a document number or a PIX key, is sent too.</li>
       <li>The assistant chooses which of Saldo's read-only lookups to use, so it can read transactions you did not ask about, and the names of your accounts and categories.</li>
       <li>To find out what a company is, Saldo may look up its CNPJ in a public company registry (Minha Receita, at minhareceita.org). Only the CNPJ is sent, never a person's CPF, a name or an amount.</li>
-      <li>To find out what a business is, Saldo may also ask ChatGPT to search the web for one name, and only for a credit card purchase: the merchant's name as your card statement writes it, without an instalment number. The card network or the merchant writes that name and Saldo does not check it, so it is sent as written, with anything they put in it, such as a number, a date or an amount. Apart from that name, nothing is sent in the search: not the amount, date, account or category Saldo keeps for the purchase, nor anything else from your ledger. A transfer, a bill, a cash withdrawal, a fee, a refund, or a payment Saldo can tell went to a person is never searched.</li>
+      <li>To find out what a business is, Saldo may also ask ChatGPT to search the web for one name. For a credit card purchase, that is the merchant's name as your card statement writes it, without an instalment number. The card network or the merchant writes that name and Saldo does not check it, so it is sent as written, with anything they put in it, such as a number, a date or an amount. Saldo may also send the name of a person you paid by PIX or transfer, as your bank wrote it, to find out whether a business trades under that name: never their CPF, never a name with a digit in it, and never your own name or another name Saldo knows as yours. Many people share a name, so that answer may be about someone else, and the assistant should ask you before categorizing on it. Apart from that one name, nothing is sent in the search: not the amount, date, account, category or description Saldo keeps for the payment, nor anything else from your ledger. A transfer between your own accounts, a bill, a cash withdrawal, a fee, a refund or money you received is never searched.</li>
       <li>Your Pluggy keys, your ChatGPT sign-in and the raw records from your bank are never given to the assistant.</li>
       <li>The assistant cannot change anything by itself. It can propose category corrections, which appear in the chat: nothing changes until you press Apply, and an applied proposal can be undone. Applying a proposal can also save a rule that categorizes matching transactions from then on, new ones included. Nothing at your bank ever changes.</li>
       <li>Chats are not saved. Quitting Saldo or starting a new chat clears them.</li>
