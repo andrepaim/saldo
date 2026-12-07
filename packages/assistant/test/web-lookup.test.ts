@@ -269,6 +269,13 @@ describe("company_web_lookup", () => {
     insert.run("t-pix-r9-wide", "Pix enviado Corvan", null, "PIX", pix({ name: "Corvan Ellishaw", documentNumber: { value: wideNinth } }));
     card.run("t-card-r9-known-middle-dot", "BRISK HALLOWMERE", null, "DEBIT", null);
     card.run("t-card-r9-known-wide", "Corvan Ellishaw", null, "DEBIT", null);
+    // Round 9: an instalment marker the metadata states, or any other pair of numbers apart by a slash, still in the name
+    // that would be sent; and a name whose marker comes off, still searched.
+    card.run("t-card-r9-marker-country", "PADARIA03/10 BR", null, "DEBIT", null);
+    card.run("t-card-r9-marker-spaced", "PADARIA 03 / 10 BR", null, "DEBIT", null);
+    card.run("t-card-r9-marker-wide", "PADARIA ０３／１０ BR", null, "DEBIT", null);
+    card.run("t-card-r9-marker-cut", "PADARIA03/10", null, "DEBIT", null);
+    db.prepare("UPDATE transactions SET raw_json = ? WHERE id IN ('t-card-r9-marker-country', 't-card-r9-marker-cut')").run(JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }));
     // Round 9: payment data with no method, payer or receiver, but a reason or a reference someone wrote; and one whose
     // every field is empty, a purchase still searched.
     const data = db.prepare("UPDATE transactions SET payment_data_json = ? WHERE id = ?"), empty = { paymentMethod: null, payer: null, receiver: null };
@@ -431,8 +438,8 @@ describe("company_web_lookup", () => {
     assert.equal((await run("t-card-pagamento")).searchedFor, "LOJA CANARIO");
     assert.equal((await run("t-card-taxi")).searchedFor, "TAXI CANARIO");
     assert.equal((await run("t-card-rail-cartao")).searchedFor, "LOJA CANARIO");
-    // Numbers that hold no CPF are the merchant's text as the statement gives it.
-    for (const [id, name] of [["t-card-phone", "LOJA CANARIO TEL 11 91234-5678"], ["t-card-reference", "LOJA CANARIO 10/08/2026 123"], ["t-card-lettered", `LOJA CANARIO ${LETTERED}`]]) assert.equal((await run(id!)).searchedFor, name, id);
+    // Numbers that hold no CPF are the merchant's text as the statement gives it (but not a pair apart by a slash, round 9).
+    for (const [id, name] of [["t-card-phone", "LOJA CANARIO TEL 11 91234-5678"], ["t-card-lettered", `LOJA CANARIO ${LETTERED}`]]) assert.equal((await run(id!)).searchedFor, name, id);
     // A payment to a company's CNPJ: the name stored beside it can be anything, so company_lookup answers it instead.
     for (const id of ["t-pix-company", "t-boleto-company", "t-pix-method-memo", "t-pix-sole-trader"]) assert.deepEqual(await run(id), { transactionId: id, kind: "company", note: USE_COMPANY_LOOKUP }, id);
     // A bank-account text (a debit-card purchase cannot be told apart reliably), a transfer known by any field, a boleto,
@@ -448,7 +455,7 @@ describe("company_web_lookup", () => {
       "t-card-chargeback-glued", "t-card-cancelamento-glued", "t-card-pix-glued", "t-card-estornada", "t-card-estornadas", "t-card-devolucoes", "t-card-cancelamentos", "t-card-chargebacks", "t-card-reversals", "t-card-reversao"]) {
       assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
     }
-    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO", "LOJA CANARIO", "LOJA CANARIO TEL 11 91234-5678", "LOJA CANARIO 10/08/2026 123", `LOJA CANARIO ${LETTERED}`]);
+    assert.deepEqual(names, ["LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "LOJA CANARIO", "TAXI CANARIO", "LOJA CANARIO", "LOJA CANARIO TEL 11 91234-5678", `LOJA CANARIO ${LETTERED}`]);
   });
 
   /** One call through a fresh bridge whose search records the names it is given. */
@@ -502,6 +509,13 @@ describe("company_web_lookup", () => {
     const names: string[] = [], run = recorded(names);
     for (const id of ["t-card-r9-known-middle-dot", "t-card-r9-known-wide"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
     assert.deepEqual(names, [], "nothing was searched");
+  });
+
+  it("round 9: never searches a name that still holds a pair of numbers apart by a slash, such as an instalment number", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r9-marker-country", "t-card-r9-marker-spaced", "t-card-r9-marker-wide", "t-card-reference"]) assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
+    assert.deepEqual(names, [], "nothing was searched");
+    assert.equal((await run("t-card-r9-marker-cut")).searchedFor, "PADARIA");
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {

@@ -443,7 +443,10 @@ name can belong to more than one business.
   purchase, as your bank stored it, without an instalment marker such as
   "03/10". The card network or the merchant writes that description, and
   Saldo does not check it: it is sent as written, so a number, a date or an
-  amount the merchant put in it goes too. Only a plain card purchase is
+  amount the merchant put in it goes too, but a name still holding two
+  numbers apart by a slash after the marker is removed (such as
+  "PADARIA03/10 BR", or a date like "10/08/2026") is not searched, so an
+  instalment number never goes. Only a plain card purchase is
   searched: money going out on a credit card account, and not a transfer, a
   bill, a cash withdrawal, a fee, an investment or a refund by its category
   (the bank's own or the one you corrected it to), its payment data or its
@@ -1071,7 +1074,10 @@ again as the text's words of letters alone, so `ORVELLA03/10` reads as
 `orvella`; person names come from
 `isPersonDocument`, the rule `company_lookup` uses), or holding a known name
 of two words or more as whole words, is `individual`; a cut name with no
-letters is `unknown`. Nothing else of the transaction is read. Every such
+letters, or one that still holds two numbers apart by a slash (NFKC-folded, any
+whitespace around the slash, a fraction or division slash too: a marker that
+does not end the text, as in `PADARIA03/10 BR`, or a date), is `unknown`.
+The Spending page's grouping (`cleanMerchant`) is unchanged. Nothing else of the transaction is read. Every such
 result is marked declined: the turn reports the call as `declined`, which the
 page shows as "Did not search the web: Saldo only searches a card purchase's
 merchant", apart from `done` (a search was made) and `failed`, and the model

@@ -472,7 +472,10 @@ so they never get web search. The lookup is sealed instead:
   description) without its instalment marker, as the Spending page groups
   instalments. A card network or the merchant writes that text; Saldo does
   not verify it, and sends it as written, so whatever the merchant put in it,
-  a number, a date or an amount included, goes too. Never a counterparty
+  a number, a date or an amount included, goes too. A name that, without
+  its marker, still holds two numbers apart by a slash (`PADARIA03/10 BR`,
+  whose marker does not end it, `03 / 10`, a date such as `10/08/2026`) is
+  not searched, so an instalment number is never sent. Never a counterparty
   name, an enrichment, the PIX message, or any of Saldo's own fields for the
   purchase: its amount, date, account or category.
 

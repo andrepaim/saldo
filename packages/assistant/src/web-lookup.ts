@@ -5,7 +5,8 @@
  * The lookup is sealed. Its input is one transaction ID. From that transaction the app itself takes one short name and
  * nothing else, and only for a card purchase (cardPurchase): the description the card statement gives, as the bank
  * stored it, without its instalment marker. A card network or merchant writes that text; Saldo does not verify it,
- * and it goes as written, with whatever number, date or amount it holds. Never a counterparty, an enrichment, the PIX
+ * and it goes as written, with whatever number, date or amount it holds, unless it still holds two numbers apart by a
+ * slash (a marker that does not end it, or a date), when nothing is sent. Never a counterparty, an enrichment, the PIX
  * message, nor the transaction's own amount, date, account or category fields, and never the text of a transfer, a
  * bill, a cash withdrawal, a fee, an investment or a refund, which whoever sends the money can write. A payment to a company's CNPJ is not searched
  * either: the name stored beside a CNPJ can be anything, so the result points the model at company_lookup. A payment
@@ -360,6 +361,9 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
   const stored = [row.description, row.description_raw, row.effective_description]
     .flatMap((text) => text?.trim() ? [text, lookupName(text)].flatMap((form) => [form, detachInstalment(form, instalment)]) : []);
   if ([...stored, original, line, name].some(personal)) return { kind: "individual" };
+  // A pair of numbers apart by a slash left in the name may be its instalment number ("PADARIA03/10 BR", whose marker
+  // does not end the text): not sent, whatever it is (a date too), full-width forms and a spaced slash included.
+  if (/\p{N}\s*[/\u2044\u2215]\s*\p{N}/u.test(name.normalize("NFKC"))) return { kind: "unknown" };
   return /\p{L}/u.test(name) ? { kind: "company", name } : { kind: "unknown" };
 }
 
