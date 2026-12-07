@@ -1250,12 +1250,21 @@ any other (`/empresa/cpfl-energia`). The bridge
 marks the result `person` and the turn's `tool` event carries `about:
 "person"`, which the page shows as "Searched the web for the name of the
 person you paid" (or "Could not search the web for the name of the person you
-paid"). The card path changes in two ways only: its refund stems
-(`REFUND_WORDS`) now include `ressarc` and `restitui`, so a card row that says
-"Ressarcimento" or "Restituição" is not a purchase and is not searched; and
-the result-side CPF checks above (`MAY_HOLD_CPF` for a summary, `webSource`
-dropping a source) apply to a card purchase's lookup as to a person's.
-Otherwise it gates and searches as before. The search is
+paid"). The card path changes in these ways, and no others: its refund
+stems (`REFUND_WORDS`) now include `ressarc`, so a card row that says
+"Ressarcimento" is not a purchase and is not searched (`restitui` is read on
+the person path only, so "INSTITUTO RESTITUIR" is searched as before); the
+result-side rule above applies to a card purchase's lookup as to a person's
+(every run of nine digits or more in a summary left out as `[number left
+out]`, `MAY_HOLD_CPF` for a summary that still may hold a CPF, `webSource`
+dropping a source whose title or URL holds such a run); and core's better CPF
+recognition (`isPersonDocument` reading a value typed `CNPJ` that says the
+label `CPF` and then a CPF-shaped value as a person's, and the label read
+with its letters apart by any sign, `C-P-F` or `C/P/F`, there and in free
+text by `containsCpf`) widens the people the card gate knows: a name the
+ledger has seen paid to or from such a document, or a descriptor that holds
+such a labelled CPF, is now `individual` and not searched. Otherwise it gates
+and searches as before. The search is
 `createWebSearch`: one Responses request through the same client and session,
 under the turn's `connectionId`, model and abort signal, with `refresh: false`
 and `maxBytes`. With `refresh: false` the session's `accessToken` returns the

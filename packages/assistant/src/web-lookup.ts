@@ -18,10 +18,12 @@
  * A person the owner paid by PIX or transfer (money going out to a CPF counterparty, personSearched) may be searched by
  * the one name the bank stored for the receiver, to find whether a business trades under it (many people paid so are
  * sole traders, professionals or service providers). Never the CPF, a description or the PIX message, and never a name
- * with a digit in it or the word CPF, the owner's or another person's the ledger knows, money to the owner's own CPF (or
- * to a masked one that may be it) or between the owner's own accounts, a payment whose rail does not say PIX or transfer, a bill, a withdrawal, a fee, a tax, a refund,
- * money coming in or a payment that is not an expense. Many people share a name, so the result tells the model to ask
- * the owner before categorizing on it.
+ * with a digit in it, the word CPF or digits spelled out, the payer's, the owner's or another person's the ledger knows,
+ * nor unless both documents are whole (the receiver's a whole CPF, the payer's a whole CPF or CNPJ, two different ones)
+ * and the receiver's may be none of the owner's, nor money coming in or a payment that is not an expense or whose rail
+ * does not say PIX or transfer. A payment that plainly says a transfer between the owner's own accounts, a bill, a
+ * withdrawal, a fee, a tax or a refund is not searched either, as a best effort by its words. Many people share a name,
+ * so the result tells the model to ask the owner before categorizing on it.
  *
  * The search is a separate Responses request on the same ChatGPT plan, built by
  * protocol.ts's webLookupRequest and nowhere else: fixed instructions (one set for a merchant, one for a person), that name, and the hosted web search in cached
