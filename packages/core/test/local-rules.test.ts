@@ -8,7 +8,7 @@ import type Database from "better-sqlite3";
 import { createCategory } from "../src/categories.js";
 import { openDatabase } from "../src/database.js";
 import { SaldoError } from "../src/errors.js";
-import { addLocalRule, addOwnerAlias, deleteLocalRule, deleteOwnerAlias, listLocalRules, listOwnerAliases } from "../src/local-rules.js";
+import { addLocalRule, addOwnerAlias, deleteLocalRule, deleteOwnerAlias, documentDigitsOf, listLocalRules, listOwnerAliases, withAsciiDigits } from "../src/local-rules.js";
 
 // Invented people only. The owner is "Jose Carvalho Neto"; everyone else is a third party.
 const opened: Database.Database[] = [];
@@ -258,5 +258,15 @@ describe("local rule and owner alias management", () => {
       assert.equal(run("owner-alias", "delete", "Zeca Carvalho").status, 2);
       assert.deepEqual(ok("owner-alias", "delete", "zeca carvalho", "--yes"), { name: "Zeca Carvalho", deleted: true });
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+});
+
+describe("document digits", () => {
+  it("reads every script's decimal digits, and full-width ones, as ASCII digits, and leaves everything else alone", () => {
+    // Invented digits, written in ASCII, full width, Arabic-Indic, Extended Arabic-Indic, Devanagari and Bengali.
+    const digits = "0123456789", script = (zero: number) => [...digits].map((digit) => String.fromCodePoint(zero + Number(digit))).join("");
+    for (const zero of [0x30, 0xff10, 0x0660, 0x06f0, 0x0966, 0x09e6, 0x1d7ce]) assert.equal(withAsciiDigits(script(zero)), digits, zero.toString(16));
+    assert.equal(withAsciiDigits(`***.${script(0x0660).slice(1, 4)}-x`), "***.123-x");
+    assert.equal(documentDigitsOf(`${script(0x0660).slice(0, 3)}.${script(0xff10).slice(3, 6)}.${script(0x0966).slice(6, 9)}-${digits.slice(0, 2)}`), `${digits.slice(0, 9)}01`);
   });
 });

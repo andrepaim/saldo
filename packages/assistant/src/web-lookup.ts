@@ -40,7 +40,7 @@ import { CARD_FEE_PATTERN, cleanMerchant, detachInstalment, type Instalment, isC
 import { containsCpf, mayHoldCpf } from "@saldo/core/company-registry";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { readRedactionNames } from "@saldo/core/ledger-redaction";
-import { ownerDocumentDigits, SAME_OWNER_TRANSFER_PHRASES } from "@saldo/core/local-rules";
+import { documentDigitsOf, ownerDocumentDigits, SAME_OWNER_TRANSFER_PHRASES, withAsciiDigits } from "@saldo/core/local-rules";
 import { jsonCountSql } from "@saldo/core/provider-json";
 import { sanitizeToolValue } from "@saldo/core/mcp/server";
 import { refundWords, settlementWords } from "@saldo/engine/classification-provider";
@@ -420,11 +420,38 @@ const TRANSFER_RAIL = /^(?:(?:pix|ted|doc|tef)\b|transfer)/;
 const OWN_TRANSFER = new RegExp(String.raw`\b(?:${[...SAME_OWNER_TRANSFER_PHRASES, "mesmo titular", "entre contas", "conta propria", "contas proprias", "own account"]
   .map((phrase) => phrase.replace(/ /g, String.raw`\s*`)).join("|")})`);
 const readsAsOwnTransfer = (text: string) => [fold(text), letters(text)].some((form) => OWN_TRANSFER.test(form));
-/** A payment-data document's digits alone, compatibility forms folded: "" when there is none. */
-const documentDigits = (party: unknown) => {
+/** A payment-data document's value as text: "" when there is none. */
+const documentValue = (party: unknown) => {
   const value = party && typeof party === "object" ? (party as { documentNumber?: { value?: unknown } | null }).documentNumber?.value : undefined;
-  return typeof value === "string" || typeof value === "number" ? String(value).normalize("NFKC").replace(/[^0-9]/g, "") : "";
+  return typeof value === "string" || typeof value === "number" ? String(value) : "";
 };
+/** What may stand between a document's digits: whitespace, a dot, a comma, a slash, a colon, any dash or minus, a
+ * middle dot. Every other character that is not a digit hides one (an asterisk, an x, a bullet). */
+const DOCUMENT_SEPARATORS = /[\s.,/\\:\p{Pd}\u2212\u207b\u208b\u2796\u02d7\u2043\u00b7\u2027\u30fb\uff65]+/gu;
+/** A document as the person check reads it: its digits written in ASCII (core's withAsciiDigits), a leading CPF label
+ * dropped, then its separators. `full`: eleven digits or more and nothing else. Otherwise it is masked or incomplete
+ * ("***.982.247-**", fewer than eleven digits, none at all), and `masked` keeps each character left, every one that is
+ * not a digit standing for a hidden digit. */
+function readDocument(text: string): { full: string } | { masked: string } {
+  const bare = withAsciiDigits(text).replace(/^\s*c[.\s]*p[.\s]*f(?![\p{L}])/iu, "").replace(DOCUMENT_SEPARATORS, "");
+  return /^[0-9]{11,}$/.test(bare) ? { full: bare } : { masked: bare };
+}
+/** Whether a masked or incomplete document may be `full`, position by position: as long, each visible digit equal to the
+ * one in its place; of another length, each run of visible digits found somewhere in it. */
+function compatible(masked: string, full: string): boolean {
+  if (masked.length === full.length) return [...masked].every((char, index) => !/[0-9]/.test(char) || char === full[index]);
+  return (masked.match(/[0-9]+/g) ?? []).every((run) => full.includes(run));
+}
+/** Whether the receiver's document may be the owner's: equal to the payer's or to an identity document Saldo stores for
+ * the owner (core's ownerDocumentDigits), every one read the same way (documentDigitsOf); or masked or incomplete and
+ * compatible with one of those that is whole, or with none whole to compare it with. */
+function mayBeOwnersDocument(db: SqliteDatabase, receiver: unknown, payer: unknown): boolean {
+  const owners = [documentDigitsOf(documentValue(payer)), ...ownerDocumentDigits(db)].filter(Boolean);
+  const document = readDocument(documentValue(receiver));
+  if ("full" in document) return owners.includes(document.full);
+  const whole = owners.filter((digits) => digits.length >= 11);
+  return !whole.length || whole.some((digits) => compatible(document.masked, digits));
+}
 
 type LookupRow = {
   transaction_type: string | null; amount: number | null; payment_data_json: string | null; operation_type: string | null; account_type: string | null;
@@ -469,10 +496,12 @@ function cardPurchase(row: LookupRow): boolean {
  *   (TRANSFER_RAIL: "PIX", "TRANSFERENCIA_MESMA_INSTITUICAO"); anything else, "OUTROS" or none included, is refused. No
  *   description, category (the bank's and the effective one) or rail reads as a bill, a boleto, a tax, a cash
  *   withdrawal or a fee (NOT_A_TRANSFER, the card path's own words for them, and "cash").
- * - Not to the owner: the receiver's document, as its digits alone, is neither the payer's nor any identity document
- *   Saldo stores for the owner (core's ownerDocumentDigits), and no description, category (the bank's and the effective
- *   one), operation type or payment method reads as a transfer between the owner's own accounts (OWN_TRANSFER). The
- *   name check below still holds for a record with no document.
+ * - Not to the owner (mayBeOwnersDocument): the receiver's document, its digits in any script read as ASCII digits, is
+ *   neither the payer's nor any identity document Saldo stores for the owner (core's ownerDocumentDigits), all read the
+ *   same way; a masked or incomplete one ("***.982.247-**", fewer than eleven digits) is refused when its visible digits
+ *   may be one of those, position by position, and always when Saldo holds none whole to compare it with. And no
+ *   description, category (the bank's and the effective one), PIX message, operation type or payment method reads as a
+ *   transfer between the owner's own accounts (OWN_TRANSFER). The name check below still holds.
  * - Its effective classification (the owner's correction, else the view's) is `expense`. The view's classifications
  *   are expense, income, internal_transfer, investment, debt_payment and other (core's CLASSIFICATIONS): only an
  *   expense can pay for something a business sold, so a transfer between the owner's own accounts (internal_transfer),
@@ -500,10 +529,10 @@ function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   // A PIX or a transfer said by the rail itself: every rail the row has, and at least one, says so.
   const rails = [row.operation_type, paymentMethod].filter((rail) => rail !== null && rail !== undefined && !(typeof rail === "string" && !rail.trim()));
   if (!rails.length || !rails.every((rail) => typeof rail === "string" && TRANSFER_RAIL.test(fold(rail)))) return refused;
-  // Money to the owner's own CPF: the payer's, or any identity document Saldo stores for the owner.
-  const document = documentDigits(receiver);
-  if (document && [documentDigits(payer), ...ownerDocumentDigits(db)].includes(document)) return refused;
-  const fields = [row.description, row.description_raw, row.effective_description, row.category_name, row.effective_category, row.operation_type, paymentMethod];
+  // Money to the owner's own CPF: the payer's, or any identity document Saldo stores for the owner, or a masked one that
+  // may be either.
+  if (mayBeOwnersDocument(db, receiver, payer)) return refused;
+  const fields = [row.description, row.description_raw, row.effective_description, row.category_name, row.effective_category, reason, row.operation_type, paymentMethod];
   if (fields.some((text) => typeof text === "string" && (readsAsOwnTransfer(text) || readsAsNoTransfer(text)))) return refused;
   const stored = receiver && typeof receiver === "object" && typeof (receiver as { name?: unknown }).name === "string" ? (receiver as { name: string }).name : "";
   const line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];

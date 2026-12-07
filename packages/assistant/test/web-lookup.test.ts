@@ -94,7 +94,9 @@ describe("company_web_lookup", () => {
     // People the ledger knows by any CPF spelling company_lookup takes, and names that hold a person past the 80th
     // character or carry a CPF (a sole trader's company is registered under the owner's name and CPF). No amounts.
     const dotted = `${PERSON.slice(0, 3)}.${PERSON.slice(3, 6)}.${PERSON.slice(6, 9)}-${PERSON.slice(9)}`;
-    insert.run("t-pix-lower", "Pix enviado Wilbrom", null, "PIX", pix({ name: "Wilbrom Taxley", documentNumber: { type: "cpf", value: "invented" } }));
+    insert.run("t-pix-lower", "Pix enviado Wilbrom", null, "PIX", pix({ name: "Wilbrom Taxley", documentNumber: { type: "cpf", value: cpf("192837465") } }));
+    // Person round 2: a lower-case type whose value has no digit at all is a document Saldo cannot compare: refused.
+    insert.run("t-pix-lower-no-digits", "Pix enviado Wilbrom", null, "PIX", pix({ name: "Wilbrom Taxley", documentNumber: { type: "cpf", value: "invented" } }));
     insert.run("t-pix-untyped", "Pix enviado Yarrow", null, "PIX", pix({ name: "Yarrow Plenderby", documentNumber: { value: dotted } }));
     insert.run("t-card-lower", "WILBROM TAXLEY", null, null, null);
     insert.run("t-card-untyped", "Yarrow Plenderby", null, null, null);
@@ -400,6 +402,22 @@ describe("company_web_lookup", () => {
     const fullLength = `Ilvane ${"Q".repeat(MAX_LOOKUP_NAME - 16)} Doristow`;
     insert.run("t-trunc-first", "Pix enviado", null, "PIX", toPerson(fullLength, cpf("369258147")));
     insert.run("t-trunc-junior", "Pix enviado", null, "PIX", toPerson(`${fullLength} Junior`, cpf("147258369")));
+    // Person round 2: a receiver's document masked or incomplete. The payer's document, written in full, and the owner's
+    // identity document; a receiver whose masked document may be either is refused, one it cannot be is searched.
+    const MARIA = cpf("731982247"), maria = { name: "Maria Aparecida da Silva", documentNumber: { type: "CPF", value: dottedCpf(MARIA) } };
+    const maskedTo = (document: string, payer: unknown = maria, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ payer, receiver: { name: "Maria A da Silva", documentNumber: { type: "CPF", value: document } }, paymentMethod: "PIX", ...extra });
+    const arabic = (digits: string) => [...digits].map((digit) => String.fromCharCode(0x0660 + Number(digit))).join("");
+    insert.run("t-mask-payer", "Pix enviado", null, "PIX", maskedTo(`***.${MARIA.slice(3, 6)}.${MARIA.slice(6, 9)}-**`));
+    insert.run("t-mask-payer-x", "Pix enviado", null, "PIX", maskedTo(`XXX.${MARIA.slice(3, 6)}.${MARIA.slice(6, 9)}-XX`));
+    insert.run("t-mask-payer-bullets", "Pix enviado", null, "PIX", maskedTo(`•••${MARIA.slice(3, 9)}••`));
+    insert.run("t-mask-identity", "Pix enviado", null, "PIX", maskedTo(`***.444.777-**`, { name: "Maria Aparecida da Silva" }));
+    insert.run("t-mask-short", "Pix enviado", null, "PIX", maskedTo(MARIA.slice(2, 8)));
+    insert.run("t-mask-hidden", "Pix enviado", null, "PIX", maskedTo("***.***.***-**"));
+    insert.run("t-mask-arabic", "Pix enviado", null, "PIX", maskedTo(arabic(MARIA)));
+    insert.run("t-mask-arabic-dotted", "Pix enviado", null, "PIX", maskedTo(dottedCpf(arabic(cpf("111444777"))), { name: "Maria Aparecida da Silva" }));
+    insert.run("t-mask-reason", "Pix enviado", null, "PIX", maskedTo(cpf("864297531"), maria, { reason: "Transferência mesma titularidade" }));
+    insert.run("t-mask-other", "Pix enviado", null, "PIX", maskedTo("***.555.666-**"));
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -798,6 +816,44 @@ describe("company_web_lookup", () => {
         assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
         assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
       }
+    });
+
+    it("round 2: refuses a masked or incomplete receiver's document that may be the payer's or the owner's, any script's digits read alike, and a same-owner PIX message", async () => {
+      const seen: Array<[string, string | undefined]> = [], run = searchedWith(seen);
+      const refused = ["t-pix-lower-no-digits", "t-mask-payer", "t-mask-payer-x", "t-mask-payer-bullets", "t-mask-identity", "t-mask-short", "t-mask-hidden", "t-mask-arabic", "t-mask-arabic-dotted", "t-mask-reason"];
+      for (const id of refused) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+      assert.deepEqual(seen, [], "nothing was searched");
+      for (const group of [refused.slice(0, 5), refused.slice(5)]) {
+        const { sent, results } = await atTheBoundary(group);
+        assert.deepEqual(sent, [], `no hosted request was made for ${group.join(", ")}`);
+        assert.deepEqual(results, group.map((transactionId) => ({ transactionId, kind: "individual" })));
+      }
+      // A masked document no whole one Saldo holds can be is searched.
+      assert.equal((await run("t-mask-other")).searchedFor, "Maria A da Silva");
+      assert.deepEqual(seen, [["Maria A da Silva", "person"]]);
+    });
+
+    it("round 2: refuses any masked or incomplete receiver's document when Saldo holds no whole document of the owner or the payer to compare it with", async () => {
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-web-lookup-bare-")), bare = path.join(own, "finance.db");
+      try {
+        const db = openEngineDatabase(bare);
+        db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+        db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 1000, 'BRL', '{}', '2026-08-20')").run();
+        const add = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, operation_type, status, payment_data_json, raw_json, synced_at)
+          VALUES (?, 'bank', '2026-08-10T12:00:00.000Z', 'Pix enviado', NULL, 'BRL', 'DEBIT', 'PIX', 'POSTED', ?, '{}', '2026-08-20')`);
+        const to = (document: string) => JSON.stringify({ payer: { name: "Maria Aparecida da Silva" }, receiver: { name: "Thessaly Brumwick", documentNumber: { type: "CPF", value: document } }, paymentMethod: "PIX" });
+        add.run("t-bare-masked", to("***.555.666-**"));
+        add.run("t-bare-whole", to(dottedCpf(TRADER)));
+        db.close();
+        const seen: string[] = [];
+        const bridge = createToolBridge(capabilities, () => ({ databasePath: bare, redact: false, readOnly: null, db: () => openForReadTool(bare, [engineMigrations]) }), {
+          webLookup: async (name) => { seen.push(name); return { ok: true, summary: "A sole trader who repairs bicycles, fairly sure.", sources: [] }; },
+        });
+        const run = async (transactionId: string) => JSON.parse((await bridge.run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+        assert.deepEqual(await run("t-bare-masked"), { transactionId: "t-bare-masked", kind: "individual" });
+        assert.deepEqual(seen, []);
+        assert.equal((await run("t-bare-whole")).searchedFor, "Thessaly Brumwick");
+      } finally { fs.rmSync(own, { recursive: true, force: true }); }
     });
 
     it("searches only a payment its rail calls a PIX or a transfer, and never one that says a bill, a tax, a withdrawal or a fee", async () => {

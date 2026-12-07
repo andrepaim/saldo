@@ -545,10 +545,16 @@ so they never get web search. The lookup is sealed instead:
     one name is left out of the comparison: otherwise no person could be
     searched. Its cut form is not left out, so a cut that ends on another
     person's whole name stops the search;
-  - the receiver's document, as its digits alone, is the payer's or any identity
-    document Saldo stores for the owner (the identity record's tax number and
-    document, an account's holder tax number), or any description, category
-    (the bank's or the effective one), operation type or payment method says a
+  - the receiver's document, as its digits alone (any script's decimal digits,
+    Arabic-Indic say, read as ASCII digits, as for every document compared), is
+    the payer's or any identity document Saldo stores for the owner (the
+    identity record's tax number and document, an account's holder tax
+    number); or it is masked or incomplete (a character such as `*`, `x` or a
+    bullet in place of digits, or fewer than eleven digits) and its visible
+    digits match, position by position, the payer's or one of those documents
+    stored whole, or Saldo stores none whole to compare it with; or any
+    description, category (the bank's or the effective one), the PIX message,
+    operation type or payment method says a
     transfer between the owner's own accounts (`Same person transfer`,
     `mesma titularidade`, `mesmo titular`, `entre contas`, `conta propria`,
     `own account`), so a self-transfer the name check misses, such as one to an

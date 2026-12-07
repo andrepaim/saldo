@@ -178,11 +178,27 @@ export function ownerNameKeys(db: SqliteDatabase): string[] {
  * them as a generic transfer leg; Chat's web lookup never searches a payment that says them. */
 export const SAME_OWNER_TRANSFER_PHRASES = ["same person", "mesma titularidade"] as const;
 
+/** `text` with its compatibility forms folded (NFKC: a full-width digit is the digit) and every decimal digit of any
+ * script (Arabic-Indic, Devanagari and the rest) written as its ASCII digit; nothing else changes. Unicode encodes each
+ * script's digits zero to nine in a row, in runs that are whole tens, so a digit's value is how many digits stand
+ * before it in its run, modulo ten. */
+export function withAsciiDigits(text: string): string {
+  return text.normalize("NFKC").replace(/\p{Nd}/gu, (digit) => {
+    let point = digit.codePointAt(0)!, before = 0;
+    while (/\p{Nd}/u.test(String.fromCodePoint(point - 1))) { point--; before++; }
+    return String(before % 10);
+  });
+}
+/** A document's digits alone, read the one way for every document compared: withAsciiDigits, then every other
+ * character dropped. */
+export const documentDigitsOf = (text: string) => withAsciiDigits(text).replace(/[^0-9]/g, "");
+
 /** Every identity document Saldo stores for the account owner (each Item's identity tax number and document, and each
- * account's holder tax number), as their digits alone (compatibility forms folded, so full-width digits count). */
+ * account's holder tax number), as their digits alone (documentDigitsOf: full-width digits and any script's decimal
+ * digits count). */
 export function ownerDocumentDigits(db: SqliteDatabase): string[] {
   const values = db.prepare("SELECT tax_number FROM identities UNION ALL SELECT document FROM identities UNION ALL SELECT tax_number FROM accounts").pluck().all() as unknown[];
-  const digits = values.flatMap((value) => typeof value === "string" || typeof value === "number" ? [String(value).normalize("NFKC").replace(/[^0-9]/g, "")] : []);
+  const digits = values.flatMap((value) => typeof value === "string" || typeof value === "number" ? [documentDigitsOf(String(value))] : []);
   return [...new Set(digits.filter(Boolean))];
 }
 

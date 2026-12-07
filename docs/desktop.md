@@ -512,7 +512,10 @@ name can belong to more than one business.
   never goes), is yours or holds yours or the name of another person your
   ledger has paid or been paid by through a CPF (also once cut to 80
   characters), when the receiver's CPF is yours (the payer's, or one Saldo
-  stores for you) or the payment says it is between your own accounts
+  stores for you, its digits read alike in any script), when it is masked or
+  incomplete (`***.982.247-**`) and its visible digits could be yours, or
+  Saldo holds no whole CPF of yours to compare it with, or the payment (its
+  PIX message included) says it is between your own accounts
   ("Same person transfer", "mesma titularidade", "entre contas"), when your
   bank does not mark it as a PIX, TED, DOC, TEF or transfer (an `OUTROS` or a
   missing payment type is not searched), when it reads as a bill, boleto, tax,
