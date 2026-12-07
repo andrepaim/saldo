@@ -86,11 +86,16 @@ export function insertOverlayRow(db: SqliteDatabase, kind: string, archived: Ove
   }
 }
 
-/** Remove the row insertOverlayRow wrote, if it is still exactly as written.
- * Returns false (and changes nothing) when it is gone or was edited. */
+/** Columns that say when a row was last written, not what it decides: every write of an override sets its
+ * `updated_at`, the undo of a later change batch too, which leaves its decision as it was. */
+const WRITE_TIMES: Record<string, string[]> = { transaction_overrides: ["updated_at"] };
+
+/** Remove the row insertOverlayRow wrote, if it still decides what was
+ * written (every column but its write time). Returns false (and changes
+ * nothing) when it is gone or was edited. */
 export function removeOverlayRow(db: SqliteDatabase, kind: string, archived: OverlayRow, transactionId: string): boolean {
   const row: OverlayRow = { ...archived, transaction_id: transactionId };
-  const columns = overlayColumns(db, kind).filter((name) => name in row);
+  const columns = overlayColumns(db, kind).filter((name) => name in row && !WRITE_TIMES[kind]?.includes(name));
   const candidates = db.prepare(`SELECT rowid AS "__rowid", * FROM ${quoteIdentifier(kind)} WHERE transaction_id=?`).safeIntegers(true).all(transactionId) as Array<Record<string, unknown>>;
   const same = (stored: unknown, wanted: unknown) => {
     const value = overlayValue(wanted);
