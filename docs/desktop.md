@@ -883,7 +883,9 @@ an 8-second timeout, a 1 MiB cap, `Accept: application/json` and a
 of the run goes through the start gate of the one registry client the service
 makes (`withRegistryClient` in `companies.ts`), shared by every call and
 question: each is sent at least 150 ms after the one before it was sent, the
-start recorded at dispatch (the clock and the wait can be injected, for
+start recorded at dispatch on a monotonic clock (`performance.now`), so a
+change of the system's time neither removes the spacing nor asks for a long
+wait (the clock and the wait can be injected, for
 tests); the first 429 ends the batch with a per-item error, a request waiting
 at the gate sending nothing more, as do 404 (no such
 company), 5xx, network failures and timeouts, each as a plain sentence. The

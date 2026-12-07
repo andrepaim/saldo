@@ -365,6 +365,23 @@ describe("company registry cache", () => {
     assert.equal(save.length, many.length - limited.length);
   });
 
+  it("spaces requests on a monotonic clock: moving the wall clock neither removes the spacing nor asks for an hour-long wait", async () => {
+    // The system's wall clock, as the client would read it by default, set back an hour and then forward one.
+    const waits: number[] = [], wall = Date.now;
+    let offset = 0;
+    Date.now = () => wall() + offset;
+    try {
+      const { client: registry } = client(() => json(answer(NUMERIC)), { spacingMs: 150, sleep: async (ms) => { waits.push(ms); } });
+      await registry.lookup(NUMERIC);
+      offset = -3_600_000;
+      await registry.lookup(NUMERIC);
+      offset = 3_600_000;
+      await registry.lookup(NUMERIC);
+    } finally { Date.now = wall; }
+    assert.equal(waits.length, 2, `waits ${waits.join(", ")}`);
+    for (const wait of waits) assert.ok(wait > 0 && wait <= 150, `waits ${waits.join(", ")}`);
+  });
+
   it("starts each request at least the spacing after the one before it actually started, however late a wait ends", async () => {
     // Virtual time: a sleep ends when the test moves the clock to it, the first one 39 ms late, as on a busy machine.
     let now = 1_000, sleeps = 0;

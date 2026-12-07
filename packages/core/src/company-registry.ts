@@ -215,11 +215,12 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
  * brings the next start closer. The assistant service makes one client per app run. */
 export function createCompanyRegistryClient(options: {
   fetch: RegistryFetch; version?: string; timeoutMs?: number; maxBytes?: number; spacingMs?: number;
-  /** The clock the spacing is measured on (milliseconds), and the wait; tests pass virtual ones. */
+  /** The clock the spacing is measured on (milliseconds), monotonic by default (performance.now) so a change of the
+   * system's time neither removes the spacing nor asks for a long wait; and the wait. Tests pass virtual ones. */
   clock?: () => number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }): CompanyRegistryClient {
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS, maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
-  const spacing = options.spacingMs ?? SPACING_MS, clock = options.clock ?? Date.now, pause = options.sleep ?? sleep;
+  const spacing = options.spacingMs ?? SPACING_MS, clock = options.clock ?? (() => performance.now()), pause = options.sleep ?? sleep;
   let gate: Promise<void> = Promise.resolve(), lastStart = Number.NEGATIVE_INFINITY;
   return {
     async lookup(cnpj, signal, turn = {}) {
