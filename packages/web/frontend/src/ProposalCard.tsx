@@ -32,7 +32,8 @@ type Rule = {
 // `pendingCategories`: the categories applying this draft would create now, as the server finds them with the lookup
 // Apply itself uses. `createdCategories`: once applied, the ones it created. `revision`: for a draft with rules, which
 // preview of them this is; Apply sends it back, and the server refuses it if what the rules do changed since.
-type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; pendingCategories: string[]; items: Item[]; rules?: Rule[]; revision?: string | null };
+// `keptCategories`: once undone, the categories it created that undo left in place (see core's ChangeBatch).
+type Batch = { id: string; title: string; status: ProposalStatus; createdCategories: string[]; pendingCategories: string[]; keptCategories?: string[]; items: Item[]; rules?: Rule[]; revision?: string | null };
 type Action = "apply" | "undo" | "discard";
 
 // More rows than this fold away behind "Show all"; the list scrolls inside the card either way.
@@ -200,9 +201,13 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
     } finally { setBusy(null); }
   };
 
+  // A proposal that cannot be read (its rules cannot be previewed on this ledger, say) can still be discarded by its ID,
+  // as the server's message may ask.
   if (!batch) return <section className="chat-proposal" aria-label="Proposed corrections" aria-busy={!loadError}>
     {loadError
-      ? <div className="chat-error" role="alert"><p>Couldn’t load this proposal: {loadError}</p><button type="button" className="secondary" onClick={load}>Try again</button></div>
+      ? <div className="chat-error" role="alert"><p>Couldn’t load this proposal: {loadError}</p>{error && <p>{error}</p>}
+        <button type="button" className="secondary" onClick={load} disabled={busy !== null}>Try again</button>
+        {!closed && <button type="button" className="secondary" onClick={() => act("discard")} disabled={busy !== null}>{busy === "discard" ? "Discarding…" : "Discard"}</button>}</div>
       : <p className="chat-thinking">Loading the proposal…</p>}
   </section>;
 
@@ -211,6 +216,7 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
   // Which categories are new is the server's to say, never this page's: a draft, the ones applying would create; an
   // applied batch, the ones it created.
   const created = open ? batch.pendingCategories : batch.status === "applied" ? batch.createdCategories : [];
+  const kept = batch.status === "undone" ? batch.keptCategories ?? [] : [];
   const rows = expanded ? batch.items : batch.items.slice(0, FOLDED_ROWS);
   const count = batch.items.length, rules = batch.rules ?? [];
   const left = rules.filter((rule) => rule.undo === "changed").length;
@@ -224,6 +230,11 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
     {created.length > 0 && <p className="chat-proposal-new">
       {batch.status === "draft" ? "New categories, created only if you apply: " : "Created the categories "}
       {created.map((name, index) => <span key={name}>{index > 0 && ", "}<strong>{name}</strong></span>)}
+    </p>}
+    {kept.length > 0 && <p className="chat-proposal-new">
+      {kept.length === 1 ? "Kept the category " : "Kept the categories "}
+      {kept.map((name, index) => <span key={name}>{index > 0 && ", "}<strong>{name}</strong></span>)}
+      {kept.length === 1 ? ", which this proposal created. It can be deleted if it is not needed." : ", which this proposal created. They can be deleted if they are not needed."}
     </p>}
     {count > 0 && <div className="chat-proposal-items">
       <table>

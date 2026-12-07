@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
-import { createCategory, getCategorySummary, getMerchantSummary, listCategories } from "../src/categories.js";
+import { createCategory, deleteCategory, getCategorySummary, getMerchantSummary, listCategories } from "../src/categories.js";
 import { openDatabase } from "../src/database.js";
+import { addLocalRule } from "../src/local-rules.js";
 
 // These three read models back `saldo category list`, `saldo category summary`,
 // and `saldo merchant list` — agent-facing JSON that gets quoted back to the
@@ -140,5 +144,51 @@ describe("category and merchant read models", () => {
     const canonical = (listCategories(db) as CategoryRow[]).find((row) => row.name === "Shopping")!;
     assert.equal(canonical.spending, 0);
     assert.equal(canonical.excludedSpending, 12);
+  });
+});
+
+describe("deleting a category and adding a rule from two connections", () => {
+  let directory: string;
+  let first: Database.Database, second: Database.Database;
+  beforeEach(() => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-categories-"));
+    first = openDatabase(path.join(directory, "finance.db"));
+    second = openDatabase(path.join(directory, "finance.db"));
+    // The other connection gives up at once rather than wait for a lock this test holds in the same thread.
+    second.pragma("busy_timeout = 0");
+    createCategory(first, "Invented Desk");
+  });
+  afterEach(() => { first.close(); second.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  // Every category a rule names is a canonical one.
+  const consistent = () => assert.deepEqual(first.prepare("SELECT category FROM local_rules r WHERE category IS NOT NULL AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.name = r.category COLLATE NOCASE)").all(), []);
+  // Runs `race` once, as `first` prepares a statement matching `pattern`.
+  const raceAt = (pattern: RegExp, race: () => void) => {
+    const prepare = first.prepare.bind(first);
+    let raced = false;
+    first.prepare = ((source: string) => { if (!raced && pattern.test(source)) { raced = true; race(); } return prepare(source); }) as typeof first.prepare;
+    return () => { first.prepare = prepare; return raced; };
+  };
+
+  it("checks that a category is unused and deletes it in one write transaction, so a rule cannot take it in between", () => {
+    let refused: unknown;
+    const done = raceAt(/^DELETE FROM categories/, () => { try { addLocalRule(second, { description: "Invented desk shop", category: "Invented Desk" }); } catch (error) { refused = error; } });
+    try { assert.deepEqual(deleteCategory(first, "Invented Desk"), { name: "Invented Desk", deleted: true }); } finally { assert.equal(done(), true); }
+    assert.match(String((refused as { code?: string })?.code), /^SQLITE_BUSY/);
+    consistent();
+  });
+
+  it("finds a rule's category in the write transaction that adds the rule, so a deletion cannot come in between", () => {
+    const transaction = first.transaction.bind(first);
+    let raced = false;
+    const race = () => { if (!raced) { raced = true; deleteCategory(second, "Invented Desk"); } };
+    first.transaction = ((fn: (...args: never[]) => unknown) => {
+      const run = transaction(fn);
+      return Object.assign((...args: never[]) => { race(); return run(...args); }, { ...run, immediate: (...args: never[]) => { race(); return run.immediate(...args); } });
+    }) as unknown as typeof first.transaction;
+    try {
+      assert.throws(() => addLocalRule(first, { description: "Invented desk shop", category: "Invented Desk" }), /Category not found: Invented Desk/);
+    } finally { first.transaction = transaction; }
+    assert.equal(raced, true);
+    consistent();
   });
 });

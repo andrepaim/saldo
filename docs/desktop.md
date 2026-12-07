@@ -372,7 +372,10 @@ field by field: its category, its type, and whether it counts as spending.
   as they are now and asks you to check again, then apply.
 - **Discard** drops the proposal; nothing changes.
 - **Undo**, after Apply, puts the transactions back as they were, removes the
-  rules it added and the new categories nothing else uses. If one of the
+  rules it added and the new categories nothing else uses. A new category it
+  keeps (one still in use, or any created by a proposal applied with an older
+  version of Saldo) is named on the card, which says it can be deleted if it
+  is not needed. If one of the
   transactions was changed again since, Saldo refuses and says which. A rule
   that was changed since (from the command line) is left as it is, and the
   card says so.
@@ -828,7 +831,10 @@ and Apply refuses, and it can only be discarded): the transactions the rule
 matches now, how many would change, how many keep their own override or the
 draft's own change, a sample of the latest with what each shows now and
 `after` Apply, for its category, classification and whether it counts as
-spending, `fields` saying per field whether the rule moves it, the transaction
+spending (by the predicate every spending total uses: an expense not left out
+of spending), `fields` saying per field whether the rule moves it (the rest of
+the draft without this rule would show otherwise, or it is the value the rule
+sets), the transaction
 keeps its own value, or the draft's own change sets it, and whether Apply would
 refuse the rule (`conflict`). Core resolves the draft's categories once per
 read (the declared ones applying would create, and each rule's category in its
@@ -839,7 +845,8 @@ write transaction and refuses with `CONFLICT` when the preview changed, and the
 card then shows the batch as it is now. Once applied, each rule records the
 `ruleId` and random `ruleUid` it added; once
 undone, `undo` says whether it was `removed`, or left because it had
-`changed` or been `deleted`. The page
+`changed` or been `deleted`, and the batch's `keptCategories` names the new
+categories undo left in place. The page
 decides the batch through the existing
 `apply`, `discard` and `undo` routes, which need the per-launch API token that
 only the window holds. Later turns resend text only, so the page ends each

@@ -293,12 +293,24 @@ them: it tells each one by the random `uid` the rule got when added, which no
 other rule is ever given (a batch applied before rules had one is matched by
 the rule's ID, creation time and columns). Likewise undo deletes a category
 the batch created only while nothing uses it and it still has the `uid` it got
-when created, so never one deleted and created again under the same name (a
-batch applied before categories had one deletes it by name).
+when created, so never one deleted and created again under the same name. A
+batch applied before categories had one keeps every category it created, since
+nothing tells them from ones created again since. The undone batch lists the
+categories undo left in `keptCategories`, and `batch undo` says so; each can
+be deleted with `category delete` if not needed. When undo gives a transaction
+back a category of its own that no longer exists (another batch's undo
+deleted it since), it creates that category again, as sync would.
 
 Categories: `category create <name>` adds one; `category delete <name> --yes`
 refuses imported categories and categories still in use: by a transaction's
-own category, the bank's, or a rule. To rename a category,
+own category, the bank's, a rule, or, in the full `saldo` with the engine, a
+plan line or recurring item naming it as its budget or in a match rule. It
+checks and deletes in one write transaction, and `rule add` finds its category
+in the write transaction that adds the rule, so neither can slip in between the
+other's check and write. Undo keeps a category the plan names in the same way;
+`saldo batch undo` from the core-only program, and MCP's `batch_undo`, cannot
+check the plan, so on a ledger the engine has migrated they keep every
+category the batch created. To rename a category,
 move its transactions with a batch, then delete the old name.
 
 ## Local rules and owner names

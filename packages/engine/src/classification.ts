@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { applySingleChange, CLASSIFICATIONS, undoChangeBatch } from "@saldo/core/changes";
 import { fingerprint } from "@saldo/core/decisions";
+import { engineMigrations } from "./database.js";
 import { transactionFingerprint } from "./fingerprint.js";
 import { guardReviewBatch, reviewGuardOwner } from "./batch-guards.js";
 import { SaldoError, validationError } from "@saldo/core/errors";
@@ -464,7 +465,7 @@ export function undoClassificationReview(db: SqliteDatabase, reviewId: string) {
     if (row.status === 'undone') return reviewResult(db, reviewId);
     const proposal = requireProposal(db, String(row.proposal_id));
     if (transactionFingerprint(db, proposal.transaction_id, false) !== row.after_fingerprint) throw conflict("Transaction or project evidence changed after review. Undo would overwrite a later decision.");
-    if (row.batch_id) undoChangeBatch(db, String(row.batch_id), { owner: reviewGuardOwner(reviewId) });
+    if (row.batch_id) undoChangeBatch(db, String(row.batch_id), { owner: reviewGuardOwner(reviewId), migrations: [engineMigrations] });
     if (row.before_project_json !== row.after_project_json) restoreProject(db, proposal.transaction_id, parse<ReturnType<typeof projectSnapshot>>(row.before_project_json));
     db.prepare("UPDATE classification_knowledge SET active=0 WHERE review_id=?").run(reviewId);
     db.prepare("UPDATE classification_reviews SET status='undone',undone_at=? WHERE id=?").run(now(), reviewId);

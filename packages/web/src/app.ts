@@ -10,7 +10,7 @@ import { webConfig } from "./config.js";
 import type { HostServices } from "./host.js";
 import { registerHostRoutes } from "./host-routes.js";
 import { type SqliteDatabase } from "@saldo/core/database";
-import { openEngineDatabase } from "@saldo/engine/database";
+import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { ACTIVITY_SORT_FIELDS, FLOW_CATEGORY_MAX, FLOW_DIRECTIONS, FLOW_MERCHANT_MAX, FLOW_SORT_FIELDS, FLOW_SOURCE_PATTERN, getActivity, getCardDetail, getCards, getCardSpending, getFlows, getFlowTransactions, getTransaction } from "@saldo/core/analytics";
 import { createCategory, listCategories } from "@saldo/core/categories";
 import { applyChangeBatch, applySingleChange, CLASSIFICATIONS, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, resetTransaction, undoChangeBatch } from "@saldo/core/changes";
@@ -264,10 +264,11 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     const { revision } = z.object({ revision: z.string().min(1).max(200).optional() }).strict().parse(request.body ?? {});
     return applyChangeBatch(db, id, { revision });
   });
-  for (const [action, handler] of Object.entries({ undo: undoChangeBatch, discard: discardChangeBatch })) {
+  // Undo checks the plan too before it deletes a category the batch created (see the engine's migrations).
+  for (const [action, handler] of Object.entries({ undo: (id: string) => undoChangeBatch(db, id, { migrations: [engineMigrations] }), discard: (id: string) => discardChangeBatch(db, id) })) {
     app.post(`/api/change-batches/:id/${action}`, async (request) => {
       const { id } = z.object({ id: z.string() }).parse(request.params);
-      return handler(db, id);
+      return handler(id);
     });
   }
 

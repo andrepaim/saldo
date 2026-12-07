@@ -10,6 +10,9 @@ type SqliteDatabase = Database.Database;
 export interface MigrationSet {
   owner: string;
   directory: string;
+  /** Whether this owner's tables refer to a category by name (compared as categories are, with SQLite's NOCASE).
+   * Deleting a category, and undoing the batch that created it, keep one that is (see core's `categoryInUse`). */
+  categoryInUse?: (db: SqliteDatabase, name: string) => boolean;
 }
 
 export interface Migration {

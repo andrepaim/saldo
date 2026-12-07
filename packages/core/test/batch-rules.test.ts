@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
+import { countsAsSpendingSql, getOverview } from "../src/analytics.js";
 import { createCategory, deleteCategory, findCategory } from "../src/categories.js";
 import { applyChangeBatch, applySingleChange, type ChangeBatchInput, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../src/changes.js";
 import { openDatabase } from "../src/database.js";
+import { runLocalDoctor } from "../src/doctor.js";
 import { SaldoError } from "../src/errors.js";
 import { addLocalRule, deleteLocalRule, listLocalRules } from "../src/local-rules.js";
 
@@ -26,11 +28,12 @@ function fixture(db: Database.Database) {
 }
 
 const shown = (db: Database.Database, id: string) => db.prepare("SELECT effective_category AS category, classification FROM classified_transactions WHERE id = ?").get(id) as { category: string; classification: string };
-// The same, with whether it counts as spending.
+// The same, with whether it is left out of spending, by analytics' own predicate.
 const shownAll = (db: Database.Database, id: string) => {
-  const row = db.prepare("SELECT effective_category AS category, classification, excluded_from_spending AS excluded FROM classified_transactions WHERE id = ?").get(id) as { category: string; classification: string; excluded: number };
-  return { category: row.category, classification: row.classification, excludedFromSpending: Boolean(row.excluded) };
+  const row = db.prepare(`SELECT effective_category AS category, classification, ${countsAsSpendingSql()} AS counts FROM classified_transactions WHERE id = ?`).get(id) as { category: string; classification: string; counts: number };
+  return { category: row.category, classification: row.classification, excludedFromSpending: !row.counts };
 };
+const spendingOn = (db: Database.Database, day: string) => getOverview(db, { from: day, to: day }).totals.spending;
 const conflict = (pattern: RegExp) => (error: unknown) => error instanceof SaldoError && error.code === "CONFLICT" && pattern.test(error.message);
 
 describe("rules in a change batch", () => {
@@ -87,6 +90,7 @@ describe("rules in a change batch", () => {
     assert.deepEqual(undone.rules.map((rule) => rule.undo), ["changed", "deleted"]);
     assert.deepEqual(listLocalRules(db).map((rule) => [rule.id, rule.category, rule.classification]), [[cleaner.ruleId, "Home help", "expense"]]);
     assert.equal(findCategory(db, "Home help")?.name, "Home help");
+    assert.deepEqual(undone.keptCategories, ["Home help"]);
   });
 
   it("discarding a draft leaves the rules out", () => {
@@ -109,18 +113,48 @@ describe("rules in a change batch", () => {
     assert.deepEqual(["c1", "c2", "c3", "c4"].map((id) => shown(db, id).category), ["Health", "Transport", "Health", "Health"]);
   });
 
-  it("previews whether each match counts as spending, and refuses a revision read before that changed", () => {
+  it("previews whether each match counts as spending, as analytics counts it, and refuses a revision read before that changed", () => {
+    // The person says c1 counts as spending: it still does only while it is an expense, as every spending figure has it.
+    applySingleChange(db, "c1", { excludeFromSpending: false }, "dashboard");
     const draft = createChangeBatch(db, { title: "Other", source: "advisor", changes: [], rules: [{ description: CLEANER, classification: "other" }] });
     const first = draft.rules[0].preview!.sample.find((match) => match.id === "c1")!;
     assert.deepEqual([first.excludedFromSpending, first.after.excludedFromSpending, first.fields], [false, true, { classification: "change", excludedFromSpending: "change" }]);
-    // The person says it counts as spending whatever its type: the rule no longer moves that.
-    applySingleChange(db, "c1", { excludeFromSpending: false }, "dashboard");
+    // The person gives it its own type: the rule no longer moves it.
+    applySingleChange(db, "c1", { classification: "expense" }, "dashboard");
     const fresh = getChangeBatch(db, draft.id)!, again = fresh.rules[0].preview!.sample.find((match) => match.id === "c1")!;
-    assert.deepEqual([again.after.excludedFromSpending, again.fields], [false, { classification: "change" }]);
+    assert.deepEqual([again.after.excludedFromSpending, again.fields], [false, { classification: "own" }]);
     assert.notEqual(fresh.revision, draft.revision);
     assert.throws(() => applyChangeBatch(db, draft.id, { revision: draft.revision! }), conflict(/changed since/));
+    const before = spendingOn(db, "2026-08-01");
     applyChangeBatch(db, draft.id, { revision: fresh.revision! });
     assert.deepEqual(shownAll(db, "c1"), again.after);
+    // c2 to c4 leave spending, c1 stays in it.
+    assert.equal(spendingOn(db, "2026-08-01"), before - 25 - 25 - 40);
+  });
+
+  it("credits a rule only with what the rest of the draft would not do without it", () => {
+    // The reviewer's case: an outgoing PIX the person calls an internal transfer, imported as a transfer, which the view
+    // shows as Uncategorized. One rule sets the type it already has; another sets the category it already shows.
+    insert(db, "pix", "Invented payee", { category: "Transfers" });
+    applySingleChange(db, "pix", { classification: "internal_transfer" }, "dashboard");
+    createCategory(db, "Uncategorized");
+    const before = shownAll(db, "pix");
+    const draft = createChangeBatch(db, { title: "Both", source: "advisor", changes: [],
+      rules: [{ description: "Invented payee", classification: "internal_transfer" }, { description: "Invented payee", category: "Uncategorized" }] });
+    const [type, category] = draft.rules.map((rule) => rule.preview!);
+    assert.deepEqual([type.changes, type.sample[0].fields, type.sample[0].outcome], [0, { classification: "own" }, "own"]);
+    assert.deepEqual([category.changes, category.sample[0].fields, category.sample[0].outcome], [0, {}, "same"]);
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    assert.deepEqual(shownAll(db, "pix"), before);
+    assert.deepEqual(type.sample[0].after, before);
+
+    // Two rules that each bring the bank's category back: the one that sets it is credited with it.
+    insert(db, "pix-2", "Invented other payee", { category: "Transfers" });
+    createCategory(db, "Transfers");
+    const both = createChangeBatch(db, { title: "Both again", source: "advisor", changes: [],
+      rules: [{ description: "Invented other payee", classification: "internal_transfer" }, { description: "Invented other payee", category: "Transfers" }] });
+    assert.deepEqual(both.rules.map((rule) => [rule.preview!.changes, rule.preview!.sample[0].fields]),
+      [[1, { classification: "change", excludedFromSpending: "change" }], [1, { category: "change" }]]);
   });
 
   it("says, field by field, whether a transaction keeps its own value or the proposal's change to it", () => {
@@ -256,6 +290,10 @@ describe("rules in a change batch", () => {
         for (const preview of previews) assert.equal(preview.sample.length, preview.count);
         const applied = applyChangeBatch(ledger, draft.id, { revision: draft.revision! });
         const after = new Map([...before.keys()].map((id) => [id, shownAll(ledger, id)]));
+        // Analytics' spending total is what the previews say counts as spending, and every other transaction's.
+        const said = new Map(previews.flatMap((preview) => preview.sample.map((match) => [match.id, match.after.excludedFromSpending] as const)));
+        const amounts = new Map((ledger.prepare("SELECT id, ABS(amount) AS amount FROM transactions").all() as Array<{ id: string; amount: number }>).map((row) => [row.id, row.amount]));
+        assert.equal(spendingOn(ledger, "2026-08-01"), [...after].reduce((sum, [id, shown]) => sum + ((said.get(id) ?? shown.excludedFromSpending) ? 0 : amounts.get(id)!), 0));
         // What the draft's own changes alone show: Apply's result without the rules it added.
         for (const rule of applied.rules) deleteLocalRule(ledger, rule.ruleId!);
         for (const preview of previews) for (const match of preview.sample) {
@@ -325,6 +363,39 @@ describe("rules in a change batch", () => {
     db.prepare("UPDATE categories SET created_at = ? WHERE name = 'Invented Desk'").run(created.createdAt);
     assert.equal(undoChangeBatch(db, draft.id).rules[0].undo, "deleted");
     assert.equal(findCategory(db, "Invented Desk")?.name, "Invented Desk");
+  });
+
+  it("puts back a category undo deleted when a later undo restores a transaction's own category naming it", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    const created = db.prepare("SELECT uid FROM categories WHERE name = 'Invented Desk'").pluck().get();
+    applySingleChange(db, "taxi", { category: "Invented Desk" }, "dashboard");
+    const food = applySingleChange(db, "taxi", { category: "Food" }, "dashboard");
+    // Nothing uses the category once the rule is gone, so undo deletes it.
+    undoChangeBatch(db, draft.id);
+    assert.equal(findCategory(db, "Invented Desk"), undefined);
+    // Undoing the later edit gives the taxi its own category back, so the category is created again, with an
+    // identity of its own, in the same transaction.
+    undoChangeBatch(db, food.id);
+    assert.equal(shown(db, "taxi").category, "Invented Desk");
+    assert.equal(findCategory(db, "Invented Desk")?.name, "Invented Desk");
+    const recreated = db.prepare("SELECT uid FROM categories WHERE name = 'Invented Desk'").pluck().get();
+    assert.ok(typeof recreated === "string" && recreated !== created);
+    assert.equal(integrity(), "pass");
+  });
+
+  it("takes each requested category as the database compares names, so two that differ only in a non-ASCII letter's case stay two", () => {
+    // SQLite's NOCASE folds only A to Z: both are canonical categories.
+    createCategory(db, "Água");
+    createCategory(db, "água");
+    const draft = createChangeBatch(db, { title: "Water", source: "advisor", changes: [{ transactionId: "taxi", category: "Água" }, { transactionId: "c1", category: "água" }],
+      rules: [{ description: CLEANER, category: "ÁGUA" }, { description: "Taxi", category: "água" }] });
+    assert.deepEqual(draft.items.map((item) => item.after.category), ["Água", "água"]);
+    assert.deepEqual(draft.rules.map((rule) => [rule.category, rule.preview!.sample[0].after.category]), [["Água", "água"], ["água", "Água"]]);
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    assert.deepEqual(listLocalRules(db).map((rule) => rule.category), ["Água", "água"]);
+    assert.deepEqual(["taxi", "c1", "c2"].map((id) => shown(db, id).category), ["Água", "água", "Água"]);
   });
 
   it("refuses to preview, and so to apply, a draft's rules over a classification view other than the one Saldo ships", () => {

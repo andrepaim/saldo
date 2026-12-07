@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
+import type { MigrationSet } from "./migrations.js";
 
 export function normalizeCategoryName(value: string) {
   const name = value.trim().replace(/\s+/g, " ");
@@ -27,11 +28,12 @@ export function createCategory(db: SqliteDatabase, value: string, source: "impor
 }
 
 /** Whether anything refers to the category by name, as categories are matched (SQLite's NOCASE): a transaction's own
- * override, the bank's imported category, or a local rule. Neither deleting it nor undoing the batch that created it
- * removes it while one does. */
-export function categoryInUse(db: SqliteDatabase, name: string) {
+ * override, the bank's imported category, a local rule, or the tables of one of `owners` (by its own check, such as the
+ * engine's plan budgets). Neither deleting it nor undoing the batch that created it removes it while one does. */
+export function categoryInUse(db: SqliteDatabase, name: string, owners: MigrationSet[] = []) {
   return db.prepare(`SELECT EXISTS (SELECT 1 FROM transaction_overrides WHERE category_name = @name COLLATE NOCASE)
-    OR EXISTS (SELECT 1 FROM transactions WHERE category_name = @name COLLATE NOCASE) OR EXISTS (SELECT 1 FROM local_rules WHERE category = @name COLLATE NOCASE)`).pluck().get({ name }) === 1;
+    OR EXISTS (SELECT 1 FROM transactions WHERE category_name = @name COLLATE NOCASE) OR EXISTS (SELECT 1 FROM local_rules WHERE category = @name COLLATE NOCASE)`).pluck().get({ name }) === 1
+    || owners.some((owner) => owner.categoryInUse?.(db, name) === true);
 }
 
 /** Make every category the ledger uses a canonical one: imported bank
@@ -44,13 +46,18 @@ export function seedCategories(db: SqliteDatabase) {
   for (const row of user) createCategory(db, row.name, "user");
 }
 
-export function deleteCategory(db: SqliteDatabase, value: string) {
-  const category = findCategory(db, value);
-  if (!category) throw new SaldoError("NOT_FOUND", `Category not found: ${normalizeCategoryName(value)}`);
-  if (category.source !== "user") throw validationError(`Imported category cannot be deleted: ${category.name}`);
-  if (categoryInUse(db, category.name)) throw validationError(`Category is still in use: ${category.name}`);
-  db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category.name);
-  return { name: category.name, deleted: true };
+/** Deletes a category the person created that nothing uses (see `categoryInUse`; `owners`, the further owners whose
+ * tables to check too). Checked and deleted in one write transaction, begun at once, so another connection cannot start
+ * using it in between. */
+export function deleteCategory(db: SqliteDatabase, value: string, owners: MigrationSet[] = []) {
+  return db.transaction(() => {
+    const category = findCategory(db, value);
+    if (!category) throw new SaldoError("NOT_FOUND", `Category not found: ${normalizeCategoryName(value)}`);
+    if (category.source !== "user") throw validationError(`Imported category cannot be deleted: ${category.name}`);
+    if (categoryInUse(db, category.name, owners)) throw validationError(`Category is still in use: ${category.name}`);
+    db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category.name);
+    return { name: category.name, deleted: true };
+  }).immediate();
 }
 
 export function listCategories(db: SqliteDatabase) {

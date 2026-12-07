@@ -117,22 +117,24 @@ export function addLocalRule(db: SqliteDatabase, input: LocalRuleInput) {
   if (input.classification !== undefined && !CLASSIFICATIONS.includes(input.classification as Classification)) {
     throw validationError(`Invalid classification: ${input.classification}`);
   }
-  let category: string | null = null;
-  if (input.category !== undefined) {
-    const found = findCategory(db, input.category);
-    if (!found) throw new SaldoError("NOT_FOUND", `Category not found: ${input.category.trim()}. Create it first with saldo category create.`);
-    category = found.name;
-  }
-  const values = {
+  const scope = {
     // Normalize in SQL so the key uses exactly the view's lower() and trim().
     description: input.description,
     accountType: optionalUpper("Account type", input.accountType, ACCOUNT_TYPES),
     direction: direction(input.direction),
     rail: optionalUpper("Rail", input.rail),
     classification: input.classification ?? null,
-    category,
   };
+  // The category is found in the write transaction, begun at once, that adds the rule, so another connection cannot
+  // delete it in between.
   return db.transaction(() => {
+    let category: string | null = null;
+    if (input.category !== undefined) {
+      const found = findCategory(db, input.category);
+      if (!found) throw new SaldoError("NOT_FOUND", `Category not found: ${input.category.trim()}. Create it first with saldo category create.`);
+      category = found.name;
+    }
+    const values = { ...scope, category };
     const existing = db.prepare(`SELECT id FROM local_rules
       WHERE description_key = lower(trim(@description)) AND account_type IS @accountType AND transaction_type IS @direction
         AND rail IS @rail AND classification IS @classification AND category IS @category
@@ -143,7 +145,7 @@ export function addLocalRule(db: SqliteDatabase, input: LocalRuleInput) {
       VALUES (lower(trim(@description)), @accountType, @direction, @rail, @classification, @category, @createdAt, @uid)`)
       .run({ ...values, createdAt: new Date().toISOString(), uid: randomUUID() });
     return { ...getLocalRule(db, Number(result.lastInsertRowid))!, created: true };
-  })();
+  }).immediate();
 }
 
 export function deleteLocalRule(db: SqliteDatabase, id: number) {

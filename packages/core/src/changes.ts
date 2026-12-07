@@ -6,7 +6,8 @@ import { SaldoError, validationError } from "./errors.js";
 import { fingerprint, LEDGER_FINGERPRINT_VERSION, ledgerFingerprint, resolveEffectiveDecision } from "./decisions.js";
 import { applyReattachment, planReattachment, plannedOverride, reattachmentOf, undoReattachment, validateCandidateIds } from "./reattachment.js";
 import { getLocalRule, localRuleKey, localRuleMatches, overlappingLocalRule, type LocalRule, type LocalRuleKey } from "./local-rules.js";
-import { viewsPath } from "./migrations.js";
+import { recordedOwners, viewsPath, type MigrationSet } from "./migrations.js";
+import { countsAsSpendingSql } from "./analytics.js";
 
 export const CLASSIFICATIONS = ["expense", "income", "internal_transfer", "investment", "debt_payment", "other"] as const;
 export type Classification = typeof CLASSIFICATIONS[number];
@@ -62,14 +63,16 @@ export type BatchRule = LocalRuleKey & {
   undo?: "removed" | "changed" | "deleted";
 };
 
-/** What a transaction shows: its effective category and classification, and whether it is left out of spending. */
+/** What a transaction shows: its effective category and classification, and whether it is left out of spending, as
+ * every spending figure counts it (analytics' `countsAsSpendingSql`: anything but an expense is left out too). */
 type Shown = { category: string; classification: Classification; excludedFromSpending: boolean };
 const SHOWN_FIELDS = ["category", "classification", "excludedFromSpending"] as const;
 
 /** One transaction a draft's rule matches now: `category`, `classification` and `excludedFromSpending`, what it shows
  * now; `after`, what it shows once the whole draft is applied. `fields`, field by field, what there is to say: change,
- * the rule moves it (it shows otherwise than with the draft's own changes alone; a classification can move the
- * category and whether it counts as spending); own, the rule sets it but the transaction's own value wins; proposal,
+ * the rule moves it (it shows otherwise than with the draft's own changes alone, and otherwise than with the rest of
+ * the draft without this rule, unless it is the value this rule sets; a classification can move the category and
+ * whether it counts as spending); own, the rule sets it but the transaction's own value wins; proposal,
  * the draft's own change to the transaction sets or moves it. `outcome`, the rule's effect on the whole: change, it
  * moves a field; otherwise, of the fields the rule sets, proposal or own if one is so, else same. */
 export type RuleMatch = {
@@ -110,6 +113,10 @@ export type ChangeBatch = {
   /** For a draft, the declared categories applying it would create now, found the way apply finds them; otherwise
    * none. What a person approving the draft is shown. */
   pendingCategories: string[];
+  /** For an undone batch, the categories it created that undo left and that are still there (see `undoChangeBatch`):
+   * one still in use (by another owner's tables too, or any while they could not be checked), or every one of a batch
+   * applied before categories had a `uid`. Each can be deleted if not needed. Otherwise none. */
+  keptCategories: string[];
   sessionId: string | null;
   assistantMessageId: number | null;
   createdAt: string;
@@ -169,7 +176,10 @@ function transactionPreview(db: SqliteDatabase, transactionId: string) {
   return preview;
 }
 
-function targetSnapshot(before: OverrideSnapshot, patch: OverridePatch, categoryMap: Map<string, string>) {
+/** A requested category's canonical name, or undefined: see `createChangeBatch`. */
+type CategoryLookup = (name: string) => string | undefined;
+
+function targetSnapshot(before: OverrideSnapshot, patch: OverridePatch, canonicalCategory: CategoryLookup) {
   const after: OverrideSnapshot = before.exists ? { ...before } : { ...emptySnapshot(), exists: true };
   if (has(patch, "classification")) {
     if (patch.classification != null && !CLASSIFICATIONS.includes(patch.classification)) throw validationError(`Invalid classification: ${patch.classification}`);
@@ -180,7 +190,7 @@ function targetSnapshot(before: OverrideSnapshot, patch: OverridePatch, category
     else {
       if (typeof patch.category !== "string") throw validationError("Category values must be strings or null.");
       const normalized = normalizeCategoryName(patch.category);
-      const canonical = categoryMap.get(normalized.toLocaleLowerCase());
+      const canonical = canonicalCategory(normalized);
       if (!canonical) throw validationError(`Unknown category: ${normalized}. Create or declare it first.`);
       after.category = canonical;
     }
@@ -264,7 +274,7 @@ function optionalText(label: string, value: unknown) {
   return value;
 }
 
-function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], categoryMap: Map<string, string>, mustMatch: boolean): BatchRule[] {
+function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], canonicalCategory: CategoryLookup, mustMatch: boolean): BatchRule[] {
   const rules = inputs.map((input): BatchRule => {
     const description = (optionalText("Rule description", input.description) ?? "").trim();
     if (!description) throw validationError("Rule description cannot be empty.");
@@ -275,7 +285,7 @@ function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], categoryMap:
     let category: string | null = null;
     if (categoryName !== undefined) {
       const normalized = normalizeCategoryName(categoryName);
-      category = categoryMap.get(normalized.toLocaleLowerCase()) ?? null;
+      category = canonicalCategory(normalized) ?? null;
       if (!category) throw validationError(`Unknown category: ${normalized}. Create or declare it first.`);
     }
     const key = localRuleKey(db, { description, accountType: optionalText("Account type", input.accountType),
@@ -336,20 +346,20 @@ function overlaidView(db: SqliteDatabase) {
       UNION ALL SELECT json_extract(value, '$.transactionId'), json_extract(value, '$.classification'), json_extract(value, '$.category'),
         json_extract(value, '$.excludeFromSpending'), json_extract(value, '$.note'), '' FROM json_each(@overrides) WHERE json_extract(value, '$.exists')
     )
-    SELECT id, effective_category AS category, classification, excluded_from_spending AS excludedFromSpending FROM (${shipped.body}
+    SELECT id, effective_category AS category, classification, NOT (${countsAsSpendingSql()}) AS excludedFromSpending FROM (${shipped.body}
     ) WHERE id IN (SELECT value FROM json_each(@ids))`;
 }
 
 /** What each of a draft's rules does if the draft is applied now, read from the view itself (see `overlaidView`): what
- * each matched transaction shows with the draft's own changes alone, with this rule added to them, and with the whole
- * draft. */
+ * each matched transaction shows with the draft's own changes alone, with the whole draft but this rule, and with the
+ * whole draft. */
 function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, pending, missing }: ResolvedCategories): { rules: Array<BatchRule & { preview: RulePreview }>; revision: string | null } {
   if (!rules.length) return { rules: [], revision: null };
   const matched = rules.map((rule) => localRuleMatches(db, rule)), all = [...new Set(matched.flat())];
   const rows = new Map((db.prepare(`
     SELECT ct.id, substr(ct.transaction_date, 1, 10) AS date, ct.effective_description AS description, ROUND(ABS(ct.amount), 2) AS amount,
       COALESCE(NULLIF(ct.currency_code, ''), NULLIF((SELECT a.currency_code FROM accounts a WHERE a.id = ct.account_id), ''), 'BRL') AS currency,
-      ct.effective_category AS category, ct.classification, ct.excluded_from_spending AS excludedFromSpending, o.category_name AS overrideCategory, o.classification AS overrideClassification
+      ct.effective_category AS category, ct.classification, NOT (${countsAsSpendingSql("ct")}) AS excludedFromSpending, o.category_name AS overrideCategory, o.classification AS overrideClassification
     FROM classified_transactions ct LEFT JOIN transaction_overrides o ON o.transaction_id = ct.id
     WHERE ct.id IN (SELECT value FROM json_each(?))
   `).all(JSON.stringify(all)) as MatchRow[]).map((row) => [row.id, row]));
@@ -360,20 +370,23 @@ function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, 
   for (const id of matched.flat()) shared.set(id, (shared.get(id) ?? 0) + 1);
   const changed = new Map(items.map((item) => [item.transactionId, item]));
   const previews = rules.map((rule, index) => {
-    // This rule alone over the draft's own changes, so what another of the draft's rules changes is not counted as its.
-    // A draft rule reaches only the transactions it matches, so where no other draft rule matches any of this one's,
-    // that is the whole draft's answer, already read.
-    const alone = matched[index].every((id) => shared.get(id) === 1) ? applied : shown([rule], matched[index]);
+    // The whole draft but this rule, so a rule is not credited with what the rest of the draft does anyway. A draft rule
+    // reaches only the transactions it matches, so where no other draft rule matches any of this one's, that is the
+    // draft's own changes alone, already read.
+    const others = matched[index].every((id) => shared.get(id) === 1) ? withItems : shown(rules.filter((_rule, other) => other !== index), matched[index]);
     const matches = matched[index].flatMap((id): RuleMatch[] => {
-      const row = rows.get(id), base = withItems.get(id), mine = alone.get(id), after = applied.get(id);
-      if (!row || !base || !mine || !after) return [];
+      const row = rows.get(id), base = withItems.get(id), without = others.get(id), after = applied.get(id);
+      if (!row || !base || !without || !after) return [];
       const item = changed.get(id), now: Shown = { category: row.category, classification: row.classification, excludedFromSpending: Boolean(row.excludedFromSpending) };
       const own = item ? item.after : { category: row.overrideCategory, classification: row.overrideClassification };
       // Field by field: the draft's own change sets a field the rule sets when it changes the transaction's own value.
       const fields: RuleMatch["fields"] = {};
       for (const field of SHOWN_FIELDS) {
         const sets = field !== "excludedFromSpending" && rule[field] !== null;
-        const said = mine[field] !== base[field] ? "change" : sets && item && item.after[field] != null && item.after[field] !== item.before[field] ? "proposal"
+        // It moves the field, and this rule is why: without it the rest of the draft shows otherwise, or it is the value
+        // this rule sets (another of the draft's rules may give the same, as a type can bring the bank's category back).
+        const moves = after[field] !== base[field] && (after[field] !== without[field] || (sets && after[field] === rule[field as "category"]));
+        const said = moves ? "change" : sets && item && item.after[field] != null && item.after[field] !== item.before[field] ? "proposal"
           : sets && own[field as "category"] != null ? "own" : base[field] !== now[field] ? "proposal" : null;
         if (said) fields[field] = said;
       }
@@ -385,7 +398,7 @@ function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, 
   });
   // Over every match, not only the sample: a transaction synced since the preview was read changes it. And over the
   // categories Apply creates and the spelling of each rule's, which a category created or deleted since changes.
-  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 2, rules, previews, pending }), rules: rules.map((rule, index) => {
+  return { revision: fingerprint({ scheme: "saldo-rule-preview", version: 3, rules, previews, pending }), rules: rules.map((rule, index) => {
     const { matches, conflict } = previews[index], count = (outcome: RuleMatch["outcome"]) => matches.filter((match) => match.outcome === outcome).length;
     return { ...rule, preview: { count: matches.length, changes: count("change"), own: count("own"), proposal: count("proposal"), sample: matches.slice(0, RULE_SAMPLE), conflict } };
   }) };
@@ -443,12 +456,11 @@ export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
   // transaction, begun at once: another connection, such as a sync from the command line, cannot change a
   // transaction between what the draft shows and the fingerprint Apply checks.
   return db.transaction(() => {
-    const categoryMap = new Map<string, string>();
-    for (const row of db.prepare("SELECT name FROM categories").all() as Array<{ name: string }>) categoryMap.set(row.name.toLocaleLowerCase(), row.name);
-    for (const name of declared) {
-      const existing = findCategory(db, name);
-      categoryMap.set(name.toLocaleLowerCase(), existing?.name ?? name);
-    }
+    // A requested category is the stored one the database's own comparison finds (SQLite's NOCASE, which folds only A
+    // to Z, so "Água" and "água" are two), else the first declared one it equals under that comparison, as
+    // `resolveCategories` and Apply find them.
+    const same = db.prepare("SELECT ? = ? COLLATE NOCASE").pluck();
+    const canonicalCategory: CategoryLookup = (name) => findCategory(db, name)?.name ?? declared.find((other) => same.get(other, name) === 1);
 
     const seen = new Set<string>();
     const prepared = input.changes.map((change, position) => {
@@ -461,14 +473,14 @@ export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
       const patchKeys = ["category", "classification", "excludeFromSpending", "note"].filter((key) => has(change, key));
       if (!patchKeys.length) throw validationError(`Transaction ${transactionId} has no requested changes.`);
       const before = currentSnapshot(db, transactionId);
-      const after = targetSnapshot(before, change, categoryMap);
+      const after = targetSnapshot(before, change, canonicalCategory);
       if (snapshotEqual(before, after)) throw validationError(`Transaction ${transactionId} would not change.`);
       return { transactionId, position, before, after, preview: { ...preview, inputFingerprint: ledgerFingerprint(db, transactionId), fingerprintVersion: LEDGER_FINGERPRINT_VERSION, before: {
         category: preview.category, classification: preview.classification,
         excludeFromSpending: Boolean(preview.excludeFromSpending), note: before.note,
       }, after: effectiveAfter(preview, after) } };
     });
-    const rules = prepareRules(db, ruleInputs, categoryMap, Boolean(input.rulesMustMatch));
+    const rules = prepareRules(db, ruleInputs, canonicalCategory, Boolean(input.rulesMustMatch));
 
     const id = randomUUID();
     const createdAt = new Date().toISOString();
@@ -580,7 +592,7 @@ export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | nu
       session_id AS sessionId, assistant_message_id AS assistantMessageId,
       created_at AS createdAt, applied_at AS appliedAt, undone_at AS undoneAt, discarded_at AS discardedAt
     FROM change_batches WHERE id = ?
-  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "items" | "rules"> & { createdCategoriesJson: string; rulesJson: string } | undefined;
+  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "keptCategories" | "items" | "rules"> & { createdCategoriesJson: string; rulesJson: string } | undefined;
   if (!row) return null;
   const { createdCategoriesJson, rulesJson, ...batch } = row;
   const rows = db.prepare(`SELECT transaction_id AS transactionId, before_json AS beforeJson, after_json AS afterJson, preview_json AS previewJson FROM change_batch_items WHERE batch_id = ? ORDER BY position`).all(id) as Array<Record<string, unknown>>;
@@ -592,9 +604,23 @@ export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | nu
     ...batch,
     createdCategories,
     pendingCategories: categories?.pending ?? [],
+    keptCategories: batch.status === "undone" ? keptCategories(db, id, createdCategories) : [],
     items,
     ...previewed,
   };
+}
+
+/** The `uid` of each category an applied batch created, by name, or null for a batch applied before categories had
+ * one (core migration 0010). */
+function createdCategoryUids(db: SqliteDatabase, id: string) {
+  return parseJson<Record<string, string> | null>(db.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(id) ?? "null");
+}
+
+/** Of the categories an undone batch created, those undo left and that are still there: each still in use then (see
+ * `undoChangeBatch`), or every one of a batch applied before categories had a `uid`. */
+function keptCategories(db: SqliteDatabase, id: string, created: string[]) {
+  const uids = createdCategoryUids(db, id);
+  return created.filter((name) => uids ? typeof uids[name] === "string" && db.prepare("SELECT 1 FROM categories WHERE uid = ?").get(uids[name]) !== undefined : findCategory(db, name) !== undefined);
 }
 
 export function listChangeBatches(db: SqliteDatabase, filters: { status?: string; source?: string; limit?: number } = {}) {
@@ -709,6 +735,9 @@ export type UndoChangeBatchOptions = {
   /** The guard owner the caller undoes on behalf of. Its own guard does not
    * block the undo and is released with it; every other guard still does. */
   owner?: string;
+  /** The further owners whose tables may refer to a category the batch created (see `categoryInUse`), such as the
+   * engine's plan. Undo keeps every category it created in a ledger another owner has migrated without its check here. */
+  migrations?: MigrationSet[];
 };
 
 export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoChangeBatchOptions = {}) {
@@ -725,6 +754,9 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
     }
     const undoneAt = new Date().toISOString();
     for (const item of [...batch.items].reverse()) {
+      // A category the restored override names is a canonical one, as sync makes it (seedCategories): another batch's
+      // undo may have deleted it since, and it is created again, with an identity of its own.
+      if (item.before.category !== null) createCategory(db, item.before.category);
       const reattach = reattachmentOf(item.preview);
       if (!reattach) { writeSnapshot(db, item.transactionId, item.before); continue; }
       undoReattachment(db, reattach, undoneAt);
@@ -732,13 +764,15 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
     }
     // The rules this batch added, each only while it is still as added; the others are left and reported.
     const rules = [...batch.rules].reverse().map((rule) => removeBatchRule(db, rule)).reverse();
-    // Only categories this batch created, each only while it is the very one created (by its uid; a batch applied
-    // before categories had one, by name) and nothing else refers to it.
-    const uids = parseJson<Record<string, string> | null>(db.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(id) ?? "null");
-    for (const category of batch.createdCategories) {
-      if (categoryInUse(db, category)) continue;
-      if (!uids) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category);
-      else if (typeof uids[category] === "string") db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE AND uid = ?").run(category, uids[category]);
+    // Only categories this batch created, each only while it is the very one created (by its uid) and nothing else
+    // refers to it. A batch applied before categories had one keeps them all: nothing tells a category it created from
+    // one deleted and created again under the same name since. `keptCategories` reports what stays.
+    // Likewise in a ledger whose other owner's tables may refer to it and cannot be checked here.
+    const owners = options.migrations ?? [];
+    const unchecked = recordedOwners(db).some((owner) => owner !== "core" && !owners.some((set) => set.owner === owner && set.categoryInUse));
+    const uids = createdCategoryUids(db, id);
+    if (uids && !unchecked) for (const category of batch.createdCategories) {
+      if (typeof uids[category] === "string" && !categoryInUse(db, category, owners)) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE AND uid = ?").run(category, uids[category]);
     }
     if (db.prepare("UPDATE change_batches SET status='undone', undone_at=?, rules_json=? WHERE id=? AND status='applied'").run(undoneAt, JSON.stringify(rules), id).changes !== 1) {
       throw new SaldoError("CONFLICT", `Only applied batches can be undone; this batch is ${requireBatch(db, id).status}.`);

@@ -263,7 +263,7 @@ export function createCoreProgram(): SaldoCli {
   category.command("delete").argument("<name>").option("-y, --yes", "skip confirmation")
     .action(async (name, options, command) => {
       await confirm(`Delete unused category ${name}`, options.yes, json(command));
-      print(deleteCategory(db(command), name), json(command));
+      print(deleteCategory(db(command), name, migrations), json(command));
     });
   dateOptions(category.command("summary")).action((options, command) => {
     const range = resolveDates(options); print(getCategorySummary(db(command), range.from, range.to), json(command));
@@ -378,12 +378,19 @@ export function createCoreProgram(): SaldoCli {
       await confirm(`Apply change batch ${id}`, options.yes, json(command));
       print(applyChangeBatch(db(command), id, { revision: options.revision }), json(command));
     });
+  // Undo and category delete check the tables of every owner this program migrates (the engine's plan, in the full
+  // program) before deleting a category.
   for (const [name, action, verb] of [
-    ["undo", undoChangeBatch, "Undo"], ["discard", discardChangeBatch, "Discard"],
+    ["undo", (database: SqliteDatabase, id: string) => undoChangeBatch(database, id, { migrations }), "Undo"], ["discard", discardChangeBatch, "Discard"],
   ] as const) {
     batch.command(name).argument("<id>").option("-y, --yes", "skip confirmation").action(async (id, options, command) => {
       await confirm(`${verb} change batch ${id}`, options.yes, json(command));
-      print(action(db(command), id), json(command));
+      const result = action(db(command), id);
+      print(result, json(command));
+      const kept = result.keptCategories;
+      if (kept.length && !json(command)) {
+        printLine(`Kept the categor${kept.length === 1 ? "y" : "ies"} ${kept.join(", ")}, which this batch created. ${kept.length === 1 ? "It" : "Each"} can be deleted with saldo category delete if not needed.`);
+      }
     });
   }
 
