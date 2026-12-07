@@ -68,7 +68,10 @@ under the total, unconverted. A transaction that records no currency of its
 own is in its account's, and in BRL when the account records none either (a
 blank code counts as none), in the totals, the list and its details alike. A
 merchant is the person or business a PIX or transfer names, and otherwise the
-description without its installment marker; a transaction with neither is
+description without its installment marker (` 4/6` or `SOFA4/6`'s, and, when
+the card purchase's own installment number and total are the ones it states,
+one after a digit, a hyphen or a dot, as in `LOJA-4/6`, so every installment of
+one purchase is one merchant here and one plan on Cards); a transaction with neither is
 under **No description**. A category or merchant name longer than a
 drill-down takes (80 and 200 characters) is shown cut, marked with an
 ellipsis; its place in the address is the cut start and a short code made

@@ -362,18 +362,25 @@ function shapeCard(row: CardSummaryRow) {
 
 /** A row's own instalment number and plan size, as its card metadata gives them, when it does. */
 export type Instalment = { number?: number | null; total?: number | null };
+/** The SQL terms for a row's Instalment, read from `column` (a raw_json). */
+const instalmentSql = (column: string) => `${jsonCountSql(column, "$.creditCardMetadata.installmentNumber")} AS instalmentNumber,
+      ${jsonCountSql(column, "$.creditCardMetadata.totalInstallments")} AS instalmentTotal`;
+type InstalmentColumns = { instalmentNumber: number | null; instalmentTotal: number | null };
+const instalmentOf = (row: InstalmentColumns): Instalment => ({ number: row.instalmentNumber, total: row.instalmentTotal });
 
 /** Where a trailing instalment marker ("03/10", "4/6") starts in `text`, or -1. The marker follows whitespace or a
  * letter (or its combining mark), never a digit or a separator, so digits inside a longer number ("529.982.247/25") are
  * never taken for one. Only when the row's own instalment number and total are those a trailing number pair states is
  * that pair the marker whatever stands before it: "…-2503/10" of the 3rd of 10 is "…-25" and "03/10", and so is
- * "…-253/10" ("53/10" states no 3rd, its last digit does). */
+ * "…-253/10" ("53/10" states no 3rd, its last digit does). A marker the metadata states also takes the sign that sets
+ * it apart, a hyphen (spaced or not) or a dot just before it: "LOJA-2/6", "LOJA - 2/6" and "LOJA.2/6" are "LOJA". */
 function instalmentStart(text: string, instalment?: Instalment): number {
   const plain = /(?<![^\s\p{L}\p{M}])\d{1,2}\/\d{1,2}\s*$/u.exec(text)?.index ?? -1;
   const { number, total } = instalment ?? {}, stated = /(\d{1,2})\/(\d{1,2})\s*$/u.exec(text);
-  if (plain >= 0 || !stated || !Number.isInteger(number) || Number(stated[2]) !== total) return plain;
-  if (Number(stated[1]) === number) return stated.index;
-  return stated[1]!.length === 2 && Number(stated[1]![1]) === number ? stated.index + 1 : -1;
+  if (!stated || !Number.isInteger(number) || Number(stated[2]) !== total) return plain;
+  const start = Number(stated[1]) === number ? stated.index : stated[1]!.length === 2 && Number(stated[1]![1]) === number ? stated.index + 1 : -1;
+  if (start < 0 || (plain >= 0 && plain !== start)) return plain;
+  return /\s*\p{Pd}\s*$|\.$/u.exec(text.slice(0, start))?.index ?? start;
 }
 
 /** `description`, composed (NFC), with a trailing instalment marker set apart from what it is glued to by a space
@@ -381,7 +388,7 @@ function instalmentStart(text: string, instalment?: Instalment): number {
  * lookup checks this form of every description for a person and for what is no purchase. */
 export function detachInstalment(description: string, instalment?: Instalment): string {
   const text = description.normalize("NFC"), start = instalmentStart(text, instalment);
-  return start < 0 ? text : `${text.slice(0, start).trimEnd()} ${text.slice(start)}`.trim();
+  return start < 0 ? text : `${text.slice(0, start).trim()} ${text.slice(start).trim()}`.trim();
 }
 
 /** A merchant string, composed (NFC), minus a trailing installment marker like " 03/10" or "SOFA4/6"'s (instalmentStart),
@@ -437,14 +444,14 @@ export function getCardDetail(db: SqliteDatabase, id: string, filters: Filters =
   `).all(id) as Array<{ month: string; dueDate: string; amount: number }>).reverse();
 
   const merchantRows = db.prepare(`
-    SELECT effective_description AS description,
+    SELECT effective_description AS description, ${instalmentSql("raw_json")},
       ROUND(SUM(ABS(amount)), 2) AS amount, COUNT(*) AS count
     FROM classified_transactions WHERE ${spendWhere}
-    GROUP BY description
-  `).all(scope) as Array<{ description: string; amount: number; count: number }>;
+    GROUP BY description, instalmentNumber, instalmentTotal
+  `).all(scope) as Array<{ description: string; amount: number; count: number } & InstalmentColumns>;
   const merchantMap = new Map<string, { merchant: string; amount: number; count: number }>();
   for (const row of merchantRows) {
-    const key = cleanMerchant(row.description);
+    const key = cleanMerchant(row.description, instalmentOf(row));
     const entry = merchantMap.get(key) ?? { merchant: key, amount: 0, count: 0 };
     entry.amount = money(entry.amount + row.amount);
     entry.count += row.count;
@@ -475,21 +482,23 @@ function getCardInstallments(db: SqliteDatabase, id: string) {
     SELECT
       ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
       ${jsonCountSql("raw_json", "$.creditCardMetadata.totalInstallments")} AS total,
+      ${jsonCountSql("raw_json", "$.creditCardMetadata.installmentNumber")} AS number,
       COALESCE(description, description_raw, 'Purchase') AS description,
       ROUND(ABS(amount), 2) AS amount,
       (datetime(transaction_date) > datetime('now')) AS isFuture
     FROM transactions
     WHERE account_id = ?
       AND ${jsonCountSql("raw_json", "$.creditCardMetadata.totalInstallments")} > 1
-  `).all(id) as Array<{ purchaseDate: string | null; total: number; description: string; amount: number; isFuture: number }>;
+  `).all(id) as Array<{ purchaseDate: string | null; total: number; number: number | null; description: string; amount: number; isFuture: number }>;
 
   type Plan = { description: string; totalInstallments: number; paid: number; remaining: number; perInstallment: number; remainingAmount: number };
   const plans = new Map<string, Plan>();
   let committedTotal = 0;
   for (const row of rows) {
-    const key = `${row.purchaseDate ?? "?"}|${row.total}|${cleanMerchant(row.description)}`;
+    const description = cleanMerchant(row.description, { number: row.number, total: row.total });
+    const key = `${row.purchaseDate ?? "?"}|${row.total}|${description}`;
     const plan = plans.get(key) ?? {
-      description: cleanMerchant(row.description), totalInstallments: row.total,
+      description, totalInstallments: row.total,
       paid: 0, remaining: 0, perInstallment: row.amount, remainingAmount: 0,
     };
     if (row.isFuture) {
@@ -519,7 +528,7 @@ const CARD_INTEREST_PATTERN = /\b(ROTATIV\w*|ATRASO|MORA|ENCARGOS?|ENC FINANC)\b
  * lists as fees and interest. Chat's web lookup never searches one. */
 export const isCardIssuerCharge = (category: string, description: string) => CARD_FEE_CATEGORIES.has(category) || CARD_FEE_PATTERN.test(description);
 
-type CardSpendingRow = { accountId: string; accountName: string; cardNumber: string | null; currency: string; date: string; description: string; category: string; amount: number };
+type CardSpendingRow = { accountId: string; accountName: string; cardNumber: string | null; currency: string; date: string; description: string; category: string; amount: number } & InstalmentColumns;
 
 // Calendar months touched by [from, to]: the buckets of the monthly chart.
 function monthsBetween(from: string, to: string) {
@@ -538,7 +547,7 @@ function cardPurchases(db: SqliteDatabase, from: string, to: string) {
     SELECT ct.account_id AS accountId, ct.account_name AS accountName,
       substr(${cardTailSql("ct.raw_json", "$.creditCardMetadata.cardNumber")}, -4) AS cardNumber, -- final digits only
       ${effectiveCurrencySql("ct.currency_code", "a.currency_code")} AS currency,
-      date(ct.transaction_date) AS date, ct.effective_description AS description,
+      date(ct.transaction_date) AS date, ct.effective_description AS description, ${instalmentSql("ct.raw_json")},
       COALESCE(ct.effective_category, 'Uncategorized') AS category, ABS(ct.amount) AS amount
     FROM classified_transactions ct JOIN accounts a ON a.id = ct.account_id
     WHERE ct.account_type = 'CREDIT' AND ct.classification = 'expense' AND ct.excluded_from_spending = 0
@@ -610,7 +619,7 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
     category.count += 1;
     categoryMap.set(row.category, category);
 
-    const key = cleanMerchant(row.description);
+    const key = cleanMerchant(row.description, instalmentOf(row));
     if (isFee(row)) {
       const fee = feeMap.get(key) ?? { description: key, amount: 0, count: 0, interest: CARD_INTEREST_PATTERN.test(key) };
       fee.amount = money(fee.amount + row.amount);
@@ -875,7 +884,7 @@ export type FlowTransactionFilters = FlowFilters & { limit?: number; offset?: nu
 type FlowRow = {
   id: string; postedAt: string; date: string; amount: number; currency: string; category: string | null; uncategorized: 0 | 1;
   accountId: string; accountType: string | null; rail: string; description: string; counterparty: string | null;
-};
+} & InstalmentColumns;
 type Tally = { amount: number; count: number };
 
 const collapseSpaces = (value: string) => value.trim().replace(/\s+/g, " ");
@@ -906,7 +915,7 @@ function flowRows(db: SqliteDatabase, direction: FlowDirection, from: string, to
       ${effectiveCurrencySql("ct.currency_code", "a.currency_code")} AS currency, ct.effective_category AS category,
       CASE WHEN ${uncategorizedSql("ct.effective_category")} THEN 1 ELSE 0 END AS uncategorized,
       ct.account_id AS accountId, ct.account_type AS accountType, upper(COALESCE(ct.operation_type, '')) AS rail,
-      ct.effective_description AS description, ${counterpartyExpression()} AS counterparty
+      ct.effective_description AS description, ${instalmentSql("ct.raw_json")}, ${counterpartyExpression()} AS counterparty
     FROM classified_transactions ct JOIN accounts a ON a.id = ct.account_id
     WHERE ${kind} AND ct.is_forecast = 0 AND date(ct.transaction_date) BETWEEN date(@from) AND date(@to)
   `).all({ from, to }) as FlowRow[];
@@ -922,9 +931,10 @@ const flowSource = (row: FlowRow) => {
 const flowCategory = (row: FlowRow) => row.uncategorized ? UNCATEGORIZED : row.category as string;
 
 // Who was paid, or who paid: the counterparty a PIX or transfer names (or Magie found), else the description without
-// its installment marker, so the instalments of one purchase and the payments to one person group together.
-// A row with neither has a fixed name, so it can still be opened.
-const flowMerchant = (row: FlowRow) => (row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description)) || NO_DESCRIPTION;
+// its installment marker (the row's own instalment number and total confirming one after a sign), so the instalments
+// of one purchase and the payments to one person group together. A row with neither has a fixed name, so it can still
+// be opened.
+const flowMerchant = (row: FlowRow) => (row.counterparty && collapseSpaces(row.counterparty)) || collapseSpaces(cleanMerchant(row.description, instalmentOf(row))) || NO_DESCRIPTION;
 
 // What a request's filters select, and the ledger facts every flow read shares: the main currency (the one most
 // accounts use, so amounts are only ever added within one currency) and the card accounts that can be sources.

@@ -96,6 +96,9 @@ describe("a card merchant's name without its instalment marker", () => {
       ["LOJA 111.222.333-4403/10", third, "LOJA 111.222.333-44 03/10", "LOJA 111.222.333-44"], ["LOJA 111.222.333-443/10", third, "LOJA 111.222.333-44 3/10", "LOJA 111.222.333-44"],
       ["LOJA 111.222.333-4403/10", undefined, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"], ["LOJA 111.222.333-4403/10", { number: 4, total: 10 }, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"],
       ["LOJA 111.222.333-4403/10", { number: 3, total: 12 }, "LOJA 111.222.333-4403/10", "LOJA 111.222.333-4403/10"], ["LOJA 13/10", third, "LOJA 13/10", "LOJA"],
+      // A marker after a hyphen or a dot is taken, with that sign, only when the row's metadata states it.
+      ["LOJA-03/10", third, "LOJA -03/10", "LOJA"], ["LOJA.3/10", third, "LOJA .3/10", "LOJA"], ["LOJA - 03/10", third, "LOJA - 03/10", "LOJA"], ["LOJA S.A. 03/10", third, "LOJA S.A. 03/10", "LOJA S.A."],
+      ["LOJA-03/10", undefined, "LOJA-03/10", "LOJA-03/10"], ["LOJA-03/10", { number: 4, total: 10 }, "LOJA-03/10", "LOJA-03/10"], ["LOJA - 03/10", undefined, "LOJA - 03/10", "LOJA -"],
     ] as const) {
       assert.equal(detachInstalment(text, instalment), detached, text);
       assert.equal(cleanMerchant(text, instalment), merchant, text);
@@ -104,7 +107,9 @@ describe("a card merchant's name without its instalment marker", () => {
 
   // Round 6: the same name with its accented letter decomposed (E and U+0301) in some instalments and precomposed (É) in
   // the others groups as one too.
-  for (const [label, name, merchant] of [["SOFA", () => "SOFA", "SOFA"], ["CAFÉ, its accent decomposed or not", (n: number) => n % 2 ? "CAFE\u0301" : "CAF\u00c9", "CAF\u00c9"]] as const) {
+  // Round 7: a marker after a hyphen, a spaced hyphen or a dot, which the rows' own instalment number and total state.
+  for (const [label, name, merchant] of [["SOFA", () => "SOFA", "SOFA"], ["CAFÉ, its accent decomposed or not", (n: number) => n % 2 ? "CAFE\u0301" : "CAF\u00c9", "CAF\u00c9"],
+    ["LOJA-", () => "LOJA-", "LOJA"], ["LOJA - ", () => "LOJA - ", "LOJA"], ["LOJA.", () => "LOJA.", "LOJA"]] as const) {
     it(`round 5: groups instalments whose marker is glued to the name as one merchant on Spending and Cards, and one plan on Card Detail: ${label}`, () => {
       const db = openDatabase(":memory:");
       try {

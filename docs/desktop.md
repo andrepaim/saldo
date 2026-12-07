@@ -1016,8 +1016,9 @@ and takes the marker after whitespace or a
 letter, as in `SOFA 4/6` or `SOFA4/6`, and after a digit or a separator only
 when the row's own `creditCardMetadata.installmentNumber` and
 `totalInstallments` are the number and total it states, so `…-2503/10` of the
-3rd of 10 is `…-25` and `03/10`, and otherwise never digits inside a longer
-number); never a counterparty, an enrichment or the
+3rd of 10 is `…-25` and `03/10`, a hyphen or dot just before such a marker
+going with it (`LOJA-3/10` is `LOJA`), and otherwise never digits inside a
+longer number); never a counterparty, an enrichment or the
 effective description. Every description the row stores (`description`,
 `description_raw` and `effective_description`, as stored and as one clean
 line, each of those also with its instalment marker set apart from what it is
