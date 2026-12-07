@@ -443,11 +443,13 @@ export function getCardDetail(db: SqliteDatabase, id: string, filters: Filters =
     FROM bills WHERE account_id = ? ORDER BY due_date DESC LIMIT 12
   `).all(id) as Array<{ month: string; dueDate: string; amount: number }>).reverse();
 
+  // Grouped by the effective description itself: a GROUP BY on the alias would name the view's own description column,
+  // which is null for every row whose bank gave only a raw description, and so join those merchants into one.
   const merchantRows = db.prepare(`
     SELECT effective_description AS description, ${instalmentSql("raw_json")},
       ROUND(SUM(ABS(amount)), 2) AS amount, COUNT(*) AS count
     FROM classified_transactions WHERE ${spendWhere}
-    GROUP BY description, instalmentNumber, instalmentTotal
+    GROUP BY effective_description, instalmentNumber, instalmentTotal
   `).all(scope) as Array<{ description: string; amount: number; count: number } & InstalmentColumns>;
   const merchantMap = new Map<string, { merchant: string; amount: number; count: number }>();
   for (const row of merchantRows) {

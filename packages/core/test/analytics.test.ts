@@ -106,6 +106,25 @@ describe("a card merchant's name without its instalment marker", () => {
     }
   });
 
+  it("round 8: keeps two merchants apart on Card Detail when only their raw descriptions name them, with the same instalment", () => {
+    const db = openDatabase(":memory:");
+    try {
+      db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-05T00:00:00Z')").run();
+      db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('visa', 'item', 'CREDIT', 'CREDIT_CARD', 'Visa', 0, 'BRL', ?, '2026-08-05T00:00:00Z')`)
+        .run(JSON.stringify({ creditData: { creditLimit: 1000 } }));
+      const insert = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, description_raw, amount, currency_code, category_name, transaction_type, status, raw_json, synced_at)
+        VALUES (?, 'visa', '2026-07-10', NULL, ?, 20, 'BRL', 'Shopping', 'DEBIT', 'POSTED', ?, '2026-08-05T00:00:00Z')`);
+      const metadata = JSON.stringify({ creditCardMetadata: { installmentNumber: 2, totalInstallments: 6 } });
+      insert.run("bread", "Padaria-2/6", metadata);
+      insert.run("pharmacy", "Farmacia-2/6", metadata);
+      const detail = getCardDetail(db, "visa", { from: "2026-07-01", to: "2026-07-31" });
+      assert.ok(detail);
+      assert.deepEqual(detail.merchants.map((row) => [row.merchant, row.amount, row.count]).sort(), [["Farmacia", 20, 1], ["Padaria", 20, 1]]);
+    } finally {
+      db.close();
+    }
+  });
+
   // Round 6: the same name with its accented letter decomposed (E and U+0301) in some instalments and precomposed (É) in
   // the others groups as one too.
   // Round 7: a marker after a hyphen, a spaced hyphen or a dot, which the rows' own instalment number and total state.
