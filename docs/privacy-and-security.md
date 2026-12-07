@@ -329,8 +329,8 @@ ledger already names, and draft a proposal, which changes nothing:
   by the rule below, or is, once full-width digits are read as digits and
   every other sign (a middle dot, say) is removed, 11 digits with a CPF's
   valid check digits, is answered `individual` with no request and the number is
-  not returned; so is an unmarked one that says `CPF` (also spelled `C.P.F.`
-  or `C P F`, in any case) and then gives a CPF
+  not returned; so is an unmarked one that says `CPF` (also spelled `C.P.F.`,
+  `C P F`, `C-P-F` or `C/P/F`, its letters apart by any sign, in any case) and then gives a CPF
   with valid check digits, even when those letters and digits together would
   pass as an alphanumeric CNPJ, and so is one marked CNPJ that says that label
   and then eleven digits or more, set apart or grouped (`C.P.F. nnn.nnn.nnn-nn`),

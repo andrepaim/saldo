@@ -951,8 +951,9 @@ type is missing) and the payer's for money coming in. A document that core's
 `isPersonDocument` (`company-registry.ts`) calls a person's is
 `{ kind: "individual" }` with no request and no number in the result: the type
 comes first, so a typed `CPF` in any case is a person's whatever its value; an
-untyped value labelled `CPF` (any case, its letters alone or apart by dots or
-whitespace, as in `C.P.F.` or `C P F`, then separators or a colon, if any)
+untyped value labelled `CPF` (any case, its letters alone or apart by any
+characters that are neither a letter nor a digit, as in `C.P.F.`, `C P F`,
+`C-P-F` or `C/P/F`, then separators or a colon, if any)
 and followed by a CPF with valid check digits is a person's, even when
 `normalizeCnpj`, which drops the dots and spacing, would read the label's letters and
 the digits as an alphanumeric CNPJ (about one CPF in five hundred does); so is

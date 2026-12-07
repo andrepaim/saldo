@@ -86,9 +86,10 @@ const SEPARATORS = new RegExp(`[${SEPARATOR}]`, "gu");
 const NUMBER_RUN = new RegExp(String.raw`\d+(?:[${SEPARATOR}]+\d+)*`, "gu");
 /** A CNPJ as it is written: 14 characters, letters allowed in the first 12, bare or punctuated, as a whole token. */
 const CNPJ_TOKEN = /(?<![\p{L}\p{N}])[0-9A-Za-z]{2}\.?[0-9A-Za-z]{3}\.?[0-9A-Za-z]{3}\/?[0-9A-Za-z]{4}-?\d{2}(?![\p{L}\p{N}])/gu;
-/** The label CPF, not inside a word, in any case, its letters alone or apart by dots or whitespace (C.P.F., C P F), then
- * separators or a colon, if any, and a run of digit groups. */
-const LABELLED_RUN = new RegExp(String.raw`(?<!\p{L})c[.\s]*p[.\s]*f[${SEPARATOR}:]*(\d+(?:[${SEPARATOR}]+\d+)*)`, "dgiu");
+/** The label CPF, not inside a word, in any case, its letters alone or apart by any characters that are neither a
+ * letter nor a digit (C.P.F., C P F, C-P-F, C/P/F: every separator normalizeCnpj drops, and more), then separators or a
+ * colon, if any, and a run of digit groups. */
+const LABELLED_RUN = new RegExp(String.raw`(?<!\p{L})c[^\p{L}\p{N}]*p[^\p{L}\p{N}]*f[${SEPARATOR}:]*(\d+(?:[${SEPARATOR}]+\d+)*)`, "dgiu");
 
 /** Where `text` holds the label CPF followed by a CPF with valid check digits (the run's first eleven digits, however
  * grouped), as [start, end) spans from the label to the eleventh digit: the label goes with its CPF, so a removal never
@@ -187,7 +188,8 @@ function withoutCpf(value: string): string {
   return text;
 }
 
-/** Whether `text` (NFKC) says the label CPF (C.P.F. or C P F too, in any case) and then a CPF-shaped value, eleven
+/** Whether `text` (NFKC) says the label CPF (C.P.F., C P F, C-P-F or C/P/F too, its letters apart by any sign, in any
+ * case: LABELLED_RUN) and then a CPF-shaped value, eleven
  * digits or more however grouped, whatever their check digits. One value alone does not count: the label glued to
  * eleven bare digits and nothing else ("CPFnnnnnnnnnnn"), which is also how an alphanumeric CNPJ that starts with those
  * letters is written, so a CNPJ written so stays one. */
@@ -198,7 +200,7 @@ function explicitlyLabelledCpf(text: string): boolean {
 }
 
 /** Whether a payment-data `documentNumber` is a private person's (a CPF). The type comes first: typed CPF in any case
- * or spacing is a person's whatever the value. An untyped value labelled CPF (C.P.F. or C P F too, in any case) and
+ * or spacing is a person's whatever the value. An untyped value labelled CPF (C.P.F., C-P-F or C/P/F too, in any case) and
  * followed by a valid CPF is a person's even when normalizeCnpj, which drops the dots and spacing, would read the
  * label's letters and the digits as a CNPJ. So is a value typed CNPJ or untyped that explicitly says the label and then
  * a CPF-shaped value (explicitlyLabelledCpf: "C.P.F. nnn.nnn.nnn-nn" typed CNPJ), so its digits never go to the

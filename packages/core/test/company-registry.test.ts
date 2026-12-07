@@ -276,6 +276,22 @@ describe("a person's document", () => {
     assert.equal(isPersonDocument({ type: "CNPJ", value: `CPF${collision}` }), false);
   });
 
+  it("person round 3: the label's letters apart by any sign, hyphens and slashes too, still say CPF, so nothing goes to the registry", () => {
+    const collision = cnpj("CPF482613957").slice(3);
+    for (const label of ["C-P-F", "C/P/F", "c_p_f", "C - P - F", "C·P·F"]) {
+      for (const digits of [collision, labelled]) {
+        const value = `${label} ${conventional(digits, [".", ".", "-"])}`;
+        // Without its separators, the hyphenated and slashed forms read as a valid alphanumeric CNPJ.
+        for (const type of ["CNPJ", undefined]) assert.equal(isPersonDocument({ ...(type ? { type } : {}), value }), true, `${type} ${value}`);
+      }
+    }
+    assert.ok(normalizeCnpj(`C-P-F ${conventional(collision, [".", ".", "-"])}`) && normalizeCnpj(`C/P/F ${conventional(collision, [".", ".", "-"])}`));
+    // A free text that says the label so, with a valid CPF after it, holds a CPF too.
+    assert.equal(containsCpf(`LOJA C-P-F ${conventional(labelled, [".", ".", "-"])}`), true);
+    // The one exception stays: the label glued to eleven bare digits, typed CNPJ, is that CNPJ.
+    assert.equal(isPersonDocument({ type: "CNPJ", value: `CPF${collision}` }), false);
+  });
+
   it("round 9: an untyped value of eleven digits with a CPF's check digits, once compatibility forms are folded and every sign removed, is a person's", () => {
     const wide = (value: string) => [...value].map((digit) => String.fromCharCode(0xff10 + Number(digit))).join("");
     for (const document of [{ value: conventional(person, "\u00b7") }, { value: wide(person) }, { value: conventional(wide(person), [".", ".", "-"]) }, { value: split(person, [2, 7], "_") },
