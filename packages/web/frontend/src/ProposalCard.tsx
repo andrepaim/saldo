@@ -86,10 +86,11 @@ const targetOf = (rule: Rule) => {
 const ruleText = (rule: Rule) => `“${rule.description}”${scopeOf(rule) ? ` (${scopeOf(rule)})` : ""} → ${targetOf(rule)}`;
 // `changes` counts only what this rule itself changes; the rest of the proposal can change a match it leaves. "None will
 // change" only when nothing else can (`alone`: the proposal is this rule and nothing more), or when the sample holds
-// every match and none of those this rule leaves moves.
+// every match and none of them moves, whatever its outcome (one that keeps its own category can still take another
+// rule's type).
 const matchCount = ({ count, changes, own, proposal, sample }: NonNullable<Rule["preview"]>, alone: boolean) => [
   count ? `Matches ${plural(count, "transaction")} now${changes ? `; ${changes} will change` : count === own + proposal ? ""
-    : !alone && (sample.length < count || sample.some((match) => match.outcome === "same" && movedOf(match).length > 0)) ? "; this rule adds no change beyond the rest of this proposal"
+    : !alone && (sample.length < count || sample.some((match) => movedOf(match).length > 0)) ? "; this rule adds no change beyond the rest of this proposal"
     : "; none will change"}.` : "Matches no transaction now.",
   own ? `${own === 1 ? "1 keeps the category or type set for it" : `${own} keep the category or type set for them`}.` : "",
   proposal ? `${proposal === 1 ? "1 is" : `${proposal} are`} already changed above.` : "",
@@ -126,10 +127,15 @@ const creditOf = (match: RuleMatch) => {
 };
 // What undo did to a rule it did not remove.
 const LEFT: Record<Exclude<RuleUndo, "removed">, string> = { changed: "Left as it is.", deleted: "It had already been deleted." };
-// What undo did to the rules, `left` of them changed meanwhile and so not removed.
-const undoneNote = (left: number, total: number) => !left ? "Removed. Saldo no longer does this for new transactions."
-  : left === total ? `Not removed: ${total === 1 ? "it was" : "they were"} changed after this proposal was applied, so ${total === 1 ? "it stays as it is" : "they stay as they are"}.`
-  : `Removed, except ${left === 1 ? "one that was" : `${left} that were`} changed after this proposal was applied, which ${left === 1 ? "stays as it is" : "stay as they are"}.`;
+// What undo did to the rules: of `total`, `left` changed meanwhile and so not removed, and `deleted` already deleted.
+const undoneNote = (left: number, deleted: number, total: number) => {
+  if (!left && !deleted) return "Removed. Saldo no longer does this for new transactions.";
+  if (left === total) return `Not removed: ${total === 1 ? "it was" : "they were"} changed after this proposal was applied, so ${total === 1 ? "it stays as it is" : "they stay as they are"}.`;
+  if (deleted === total) return `Nothing to remove: ${total === 1 ? "it" : "they"} had already been deleted, so Saldo no longer does ${total === 1 ? "this" : "these"} for new transactions.`;
+  const kept = left ? `${left === 1 ? "one that was" : `${left} that were`} changed after this proposal was applied, which ${left === 1 ? "stays as it is" : "stay as they are"}` : "";
+  const gone = deleted ? `${deleted === 1 ? "one that" : `${deleted} that`} had already been deleted` : "";
+  return `${left + deleted < total ? "Removed, except" : "Not removed:"} ${[kept, gone].filter(Boolean).join(", and ")}.`;
+};
 
 function RuleRow({ rule, open, alone }: { rule: Rule; open: boolean; alone: boolean }) {
   const [expanded, setExpanded] = useState(false);
@@ -235,7 +241,7 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
   const kept = batch.status === "undone" ? batch.keptCategories ?? [] : [];
   const rows = expanded ? batch.items : batch.items.slice(0, FOLDED_ROWS);
   const count = batch.items.length, rules = batch.rules ?? [];
-  const left = rules.filter((rule) => rule.undo === "changed").length;
+  const left = rules.filter((rule) => rule.undo === "changed").length, deleted = rules.filter((rule) => rule.undo === "deleted").length;
   const status = batch.status === "undone" && !count ? "Undone." : STATUS[batch.status];
   return <section className={`chat-proposal ${batch.status}`} aria-labelledby={heading}>
     <header className="chat-proposal-head">
@@ -276,7 +282,7 @@ export function ProposalCard({ id, onState, closed }: { id: string; onState: (id
       <h4 id={`${heading}-rules`}>Remember for next time</h4>
       <p className="chat-proposal-rules-note">{batch.status === "draft" ? (open ? "If you apply, Saldo also does this for every transaction with the same description, including ones that arrive later. A transaction you set yourself keeps its own category." : "Nothing was remembered.")
         : batch.status === "applied" ? `Added. Saldo now does ${rules.length === 1 ? "this" : "these"} for every transaction with the same description, including ones that arrive later.`
-        : batch.status === "undone" ? undoneNote(left, rules.length)
+        : batch.status === "undone" ? undoneNote(left, deleted, rules.length)
         : "Nothing was remembered."}</p>
       <ul>{rules.map((rule, index) => <RuleRow key={index} rule={rule} open={open} alone={rules.length === 1 && !batch.items.length} />)}</ul>
     </section>}

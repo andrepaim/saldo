@@ -778,18 +778,64 @@ test.describe("desktop chat", () => {
       const card = page.getByRole("region", { name: rulesTitle });
       await card.getByRole("button", { name: "Apply" }).click();
       await expect(card).toContainText("Applied. You can undo it.");
-      // The server's word when the rule was deleted elsewhere before this Undo, as from the command line.
+      // The reviewer's sequence, as from the command line: the proposal's rule is deleted, and an unrelated rule added
+      // after it takes its ID, as SQLite hands a deleted highest ID out again.
+      const ruleId = (await (await page.request.get(`/api/change-batches/${id}`)).json()).rules[0].ruleId as number;
+      expect((await page.request.fetch(controlUrl("/rules"), { method: "DELETE", data: { id: ruleId } })).ok()).toBe(true);
+      const unrelated = await (await page.request.post(controlUrl("/rules"), { data: { description: "Metro Transit", category: "Transport" } })).json() as { id: number };
+      try {
+        expect(unrelated.id).toBe(ruleId);
+        await card.getByRole("button", { name: "Undo" }).click();
+        await expect(card).toContainText("Undone.");
+        await expect(card).toContainText("It had already been deleted.");
+        await expect(card).not.toContainText("Left as it is.");
+        // The section note says what Undo did, as the rule's own line does: it removed nothing.
+        await expect(card.locator(".chat-proposal-rules-note")).toHaveText("Nothing to remove: it had already been deleted, so Saldo no longer does this for new transactions.");
+        // Undo left the unrelated rule that has the ID now.
+        expect((await (await page.request.get(controlUrl("/rules"))).json() as Array<{ id: number; descriptionKey: string }>).map((rule) => [rule.id, rule.descriptionKey])).toEqual([[ruleId, "metro transit"]]);
+        reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+        await ask(page, "And now?");
+        await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
+        expect(lastHistory(mock)[1].text).toMatch(/: applied, then undone by the user\. Its rule had already been deleted: “PIX to .+” → counted as Internal transfer\]$/);
+        expect(await statusOf(page.request, id)).toBe("undone");
+      } finally {
+        await page.request.fetch(controlUrl("/rules"), { method: "DELETE", data: { id: unrelated.id } });
+      }
+    });
+
+    test("after Undo, the rules' note counts the rules it removed, the ones left as changed and the ones already deleted", async ({ page }) => {
+      await acceptNotice(page);
+      const rulesTitle = "Invented: three rules";
+      const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle, rules: [
+        { description: `PIX to ${seeded.payee}`, classification: "internal_transfer" }, { description: seeded.cardMerchant, category: "Food and drinks", accountType: "CREDIT" },
+        { description: "Cloud Backup", classification: "other" }] } });
+      expect(drafted.ok()).toBe(true);
+      const id = (await drafted.json()).batchId as string;
+      let reply = proposing(id, "Three rules.");
+      const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: reply }) } });
+      await page.goto("/#chat");
+      await ask(page, "Remember these?");
+      const card = page.getByRole("region", { name: rulesTitle });
+      await card.getByRole("button", { name: "Apply" }).click();
+      await expect(card).toContainText("Applied. You can undo it.");
+      // The server's word when one rule was edited and another deleted before this Undo; Undo itself removes all three.
       await page.route(`**/api/change-batches/${id}/undo`, async (route) => {
         const response = await route.fetch(), body = await response.json();
-        body.rules[0].undo = "deleted";
+        body.rules[1].undo = "changed";
+        body.rules[2].undo = "deleted";
         await route.fulfill({ response, json: body });
       });
       await card.getByRole("button", { name: "Undo" }).click();
-      await expect(card).toContainText("It had already been deleted.");
+      await expect(card).toContainText("Undone.");
+      await expect(card.locator(".chat-proposal-rules-note")).toHaveText("Removed, except one that was changed after this proposal was applied, which stays as it is, and one that had already been deleted.");
+      const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
+      await expect(rules.nth(0)).not.toContainText("Left as it is.");
+      await expect(rules.nth(1)).toContainText("Left as it is.");
+      await expect(rules.nth(2)).toContainText("It had already been deleted.");
       reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
       await ask(page, "And now?");
       await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
-      expect(lastHistory(mock)[1].text).toMatch(/: applied, then undone by the user\. Its rule had already been deleted: “PIX to .+” → counted as Internal transfer\]$/);
+      expect(lastHistory(mock)[1].text).toMatch(/Undo left a rule the user had changed: “Coffee Roasters”.*; and removed: “PIX to .+”.*\. A rule had already been deleted: “Cloud Backup” → counted as Other\]$/);
       expect(await statusOf(page.request, id)).toBe("undone");
     });
 
@@ -928,6 +974,40 @@ test.describe("desktop chat", () => {
       await expect(rules.nth(1).locator("tbody tr").first().locator(".chat-proposal-credit")).toHaveText("Its category, type and counting as spending change without this rule too");
       await card.getByRole("button", { name: "Discard" }).click();
       await expect(card).toContainText("Discarded. Nothing was changed.");
+    });
+
+    test("a rule whose matches move only by another rule, one of them keeping its own category, never says none will change", async ({ page }) => {
+      await acceptNotice(page);
+      // The reviewer's case: a category rule matches two bookshop rows, neither of which it changes. One keeps its own
+      // category, and the other rule, only for PIX, changes that one's type.
+      const description = "Invented Bookshop", rulesTitle = "Invented: the bookshop";
+      const rows = [{ id: "e2e-bookshop-pix", rail: "PIX", amount: -60 }, { id: "e2e-bookshop-card", rail: null, amount: -45 }]
+        .map((row) => ({ ...row, account: "bank", date: daysAgo(3), description, category: "Shopping", type: "DEBIT" }));
+      for (const row of rows) expect((await page.request.post(controlUrl("/transactions"), { data: row })).ok()).toBe(true);
+      const own = await page.request.patch("/api/transactions/e2e-bookshop-pix", { headers: MARKER, data: { category: "Food and drinks" } });
+      expect(own.ok()).toBe(true);
+      try {
+        const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: rulesTitle,
+          rules: [{ description, category: "Shopping" }, { description, classification: "other", rail: "PIX" }] } });
+        expect(drafted.ok()).toBe(true);
+        const id = (await drafted.json()).batchId as string;
+        await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "Here it is.") }) } });
+        await page.goto("/#chat");
+        await ask(page, "The bookshop?");
+        const card = page.getByRole("region", { name: rulesTitle });
+        const rules = card.getByRole("region", { name: "Remember for next time" }).getByRole("listitem");
+        await expect(rules.nth(0).locator("tbody tr")).toHaveCount(2);
+        // Apply moves the row that keeps its own category, as its line says, so the count cannot say "none will change".
+        await expect(rules.nth(0).locator("tbody tr", { hasText: "R$60.00" }).locator(".chat-proposal-outcome")).toHaveText("Expense → Other; no longer counted as spending");
+        await expect(rules.nth(0)).toContainText("Matches 2 transactions now; this rule adds no change beyond the rest of this proposal. 1 keeps the category or type set for it.");
+        await expect(rules.nth(0)).not.toContainText("none will change");
+        await expect(rules.nth(1)).toContainText("Matches 1 transaction now; 1 will change.");
+        await card.getByRole("button", { name: "Discard" }).click();
+        await expect(card).toContainText("Discarded. Nothing was changed.");
+      } finally {
+        expect((await page.request.post(`/api/change-batches/${(await own.json()).batchId}/undo`, { headers: MARKER })).ok()).toBe(true);
+        for (const row of rows) await page.request.fetch(controlUrl("/transactions"), { method: "DELETE", data: { id: row.id } });
+      }
     });
 
     test("names as new only the categories the server says applying would create", async ({ page }) => {
