@@ -176,7 +176,10 @@ function transactionPreview(db: SqliteDatabase, transactionId: string) {
   return preview;
 }
 
-function targetSnapshot(before: OverrideSnapshot, patch: OverridePatch, categoryMap: Map<string, string>) {
+/** A requested category's canonical name, or undefined: see `createChangeBatch`. */
+type CategoryLookup = (name: string) => string | undefined;
+
+function targetSnapshot(before: OverrideSnapshot, patch: OverridePatch, canonicalCategory: CategoryLookup) {
   const after: OverrideSnapshot = before.exists ? { ...before } : { ...emptySnapshot(), exists: true };
   if (has(patch, "classification")) {
     if (patch.classification != null && !CLASSIFICATIONS.includes(patch.classification)) throw validationError(`Invalid classification: ${patch.classification}`);
@@ -187,7 +190,7 @@ function targetSnapshot(before: OverrideSnapshot, patch: OverridePatch, category
     else {
       if (typeof patch.category !== "string") throw validationError("Category values must be strings or null.");
       const normalized = normalizeCategoryName(patch.category);
-      const canonical = categoryMap.get(normalized.toLocaleLowerCase());
+      const canonical = canonicalCategory(normalized);
       if (!canonical) throw validationError(`Unknown category: ${normalized}. Create or declare it first.`);
       after.category = canonical;
     }
@@ -271,7 +274,7 @@ function optionalText(label: string, value: unknown) {
   return value;
 }
 
-function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], categoryMap: Map<string, string>, mustMatch: boolean): BatchRule[] {
+function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], canonicalCategory: CategoryLookup, mustMatch: boolean): BatchRule[] {
   const rules = inputs.map((input): BatchRule => {
     const description = (optionalText("Rule description", input.description) ?? "").trim();
     if (!description) throw validationError("Rule description cannot be empty.");
@@ -282,7 +285,7 @@ function prepareRules(db: SqliteDatabase, inputs: BatchRuleInput[], categoryMap:
     let category: string | null = null;
     if (categoryName !== undefined) {
       const normalized = normalizeCategoryName(categoryName);
-      category = categoryMap.get(normalized.toLocaleLowerCase()) ?? null;
+      category = canonicalCategory(normalized) ?? null;
       if (!category) throw validationError(`Unknown category: ${normalized}. Create or declare it first.`);
     }
     const key = localRuleKey(db, { description, accountType: optionalText("Account type", input.accountType),
@@ -453,12 +456,11 @@ export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
   // transaction, begun at once: another connection, such as a sync from the command line, cannot change a
   // transaction between what the draft shows and the fingerprint Apply checks.
   return db.transaction(() => {
-    const categoryMap = new Map<string, string>();
-    for (const row of db.prepare("SELECT name FROM categories").all() as Array<{ name: string }>) categoryMap.set(row.name.toLocaleLowerCase(), row.name);
-    for (const name of declared) {
-      const existing = findCategory(db, name);
-      categoryMap.set(name.toLocaleLowerCase(), existing?.name ?? name);
-    }
+    // A requested category is the stored one the database's own comparison finds (SQLite's NOCASE, which folds only A
+    // to Z, so "Água" and "água" are two), else the first declared one it equals under that comparison, as
+    // `resolveCategories` and Apply find them.
+    const same = db.prepare("SELECT ? = ? COLLATE NOCASE").pluck();
+    const canonicalCategory: CategoryLookup = (name) => findCategory(db, name)?.name ?? declared.find((other) => same.get(other, name) === 1);
 
     const seen = new Set<string>();
     const prepared = input.changes.map((change, position) => {
@@ -471,14 +473,14 @@ export function createChangeBatch(db: SqliteDatabase, input: ChangeBatchInput) {
       const patchKeys = ["category", "classification", "excludeFromSpending", "note"].filter((key) => has(change, key));
       if (!patchKeys.length) throw validationError(`Transaction ${transactionId} has no requested changes.`);
       const before = currentSnapshot(db, transactionId);
-      const after = targetSnapshot(before, change, categoryMap);
+      const after = targetSnapshot(before, change, canonicalCategory);
       if (snapshotEqual(before, after)) throw validationError(`Transaction ${transactionId} would not change.`);
       return { transactionId, position, before, after, preview: { ...preview, inputFingerprint: ledgerFingerprint(db, transactionId), fingerprintVersion: LEDGER_FINGERPRINT_VERSION, before: {
         category: preview.category, classification: preview.classification,
         excludeFromSpending: Boolean(preview.excludeFromSpending), note: before.note,
       }, after: effectiveAfter(preview, after) } };
     });
-    const rules = prepareRules(db, ruleInputs, categoryMap, Boolean(input.rulesMustMatch));
+    const rules = prepareRules(db, ruleInputs, canonicalCategory, Boolean(input.rulesMustMatch));
 
     const id = randomUUID();
     const createdAt = new Date().toISOString();

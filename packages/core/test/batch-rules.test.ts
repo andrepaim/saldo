@@ -385,6 +385,19 @@ describe("rules in a change batch", () => {
     assert.equal(integrity(), "pass");
   });
 
+  it("takes each requested category as the database compares names, so two that differ only in a non-ASCII letter's case stay two", () => {
+    // SQLite's NOCASE folds only A to Z: both are canonical categories.
+    createCategory(db, "Água");
+    createCategory(db, "água");
+    const draft = createChangeBatch(db, { title: "Water", source: "advisor", changes: [{ transactionId: "taxi", category: "Água" }, { transactionId: "c1", category: "água" }],
+      rules: [{ description: CLEANER, category: "ÁGUA" }, { description: "Taxi", category: "água" }] });
+    assert.deepEqual(draft.items.map((item) => item.after.category), ["Água", "água"]);
+    assert.deepEqual(draft.rules.map((rule) => [rule.category, rule.preview!.sample[0].after.category]), [["Água", "água"], ["água", "Água"]]);
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    assert.deepEqual(listLocalRules(db).map((rule) => rule.category), ["Água", "água"]);
+    assert.deepEqual(["taxi", "c1", "c2"].map((id) => shown(db, id).category), ["Água", "água", "Água"]);
+  });
+
   it("refuses to preview, and so to apply, a draft's rules over a classification view other than the one Saldo ships", () => {
     const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
     // The same meaning to SQLite, another spelling: a text substitution of table names would miss it.
