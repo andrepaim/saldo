@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { z } from "zod";
-import { cnpjCheckDigits } from "@saldo/core/company-registry";
+import { cnpjCheckDigits, normalizeCnpj, validCpf } from "@saldo/core/company-registry";
 import { type CapabilityContext, coreCapabilities, defineCapability } from "@saldo/core/mcp/registry";
 import { openForReadTool } from "@saldo/core/mcp/server";
 import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
@@ -467,7 +467,10 @@ describe("company_web_lookup", () => {
     insert.run("t-r3-payer-none", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531")), { name: maria.name }));
     insert.run("t-r3-payer-invalid", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531")), payerWith(`${MARIA.slice(0, 10)}${(Number(MARIA[10]) + 1) % 10}`)));
     insert.run("t-r3-receiver-invalid", "Pix enviado", null, "PIX", maskedTo(`${cpf("864297531").slice(0, 10)}${(Number(cpf("864297531")[10]) + 1) % 10}`));
-    insert.run("t-r3-same-name", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531")), payerWith(dottedCpf(MARIA), "MARIA A. DA SILVA")));
+    // Round 4: its own name, as a payer's name on money going out is now the owner's for every row (it was "MARIA A. DA
+    // SILVA", the name t-mask-whole and t-r3-payer-cnpj pay).
+    insert.run("t-r3-same-name", "Pix enviado", null, "PIX", JSON.stringify({ payer: payerWith(dottedCpf(MARIA), "ODILE B. BRASK"),
+      receiver: { name: "Odile B Brask", documentNumber: { type: "CPF", value: dottedCpf(cpf("864297531")) } }, paymentMethod: "PIX" }));
     insert.run("t-r3-payer-cnpj", "Pix enviado", null, "PIX", maskedTo(dottedCpf(cpf("864297531")), { name: "PADARIA INVENTADA LTDA", documentNumber: { type: "CNPJ", value: BAKERY } }));
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
@@ -914,6 +917,67 @@ describe("company_web_lookup", () => {
         for (const id of ["t-bare-masked-owner", "t-bare-incomplete-owner", "t-bare-masked"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
         assert.deepEqual(seen, []);
         assert.equal((await run("t-bare-whole")).searchedFor, "Thessaly Brumwick");
+      } finally { fs.rmSync(own, { recursive: true, force: true }); }
+    });
+
+    it("round 4: refuses an owner-side name from any payment, an owner name as a word, a placeholder document, and reads a CPF label before a CNPJ", async () => {
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), "saldo-assistant-web-lookup-r4-")), file = path.join(own, "finance.db");
+      // Eleven digits after the label CPF that, read with the label's letters, are also a valid alphanumeric CNPJ: one
+      // that is a valid CPF, and one whose CPF check digits fail. Built here, never a real document.
+      const labelledAs = (validAsCpf: boolean) => {
+        for (let base = 314159260; ; base++) {
+          const digits = `${base}${cnpjCheckDigits(`CPF${base}`)}`;
+          if (validCpf(digits) === validAsCpf) return digits;
+        }
+      };
+      const OWNER = labelledAs(true), INVALID = labelledAs(false), MARIA = cpf("731982247");
+      assert.ok(normalizeCnpj(`C-P-F ${dottedCpf(OWNER)}`) && normalizeCnpj(`C-P-F ${INVALID}`) && !validCpf(INVALID));
+      try {
+        const db = openEngineDatabase(file);
+        db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item-1', '{}', '2026-08-20')").run();
+        db.prepare("INSERT INTO identities (id, item_id, full_name, tax_number, raw_json, synced_at) VALUES ('identity-1', 'item-1', 'Maria Aparecida da Silva', ?, '{}', '2026-08-20')").run(`C-P-F ${dottedCpf(OWNER)}`);
+        db.prepare("INSERT INTO owner_aliases (name, created_at) VALUES ('Dandara', '2026-08-20')").run();
+        db.prepare("INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('bank', 'item-1', 'BANK', 'CHECKING_ACCOUNT', 'Everyday Checking', 1000, 'BRL', '{}', '2026-08-20')").run();
+        const add = db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, transaction_type, operation_type, status, payment_data_json, raw_json, synced_at)
+          VALUES (?, 'bank', '2026-08-10T12:00:00.000Z', 'Pix', NULL, 'BRL', ?, 'PIX', 'POSTED', ?, '{}', '2026-08-20')`);
+        const party = (name: string, value: string, type = "CPF") => ({ name, documentNumber: { type, value } });
+        const pay = (id: string, payer: unknown, receiver: unknown, direction = "DEBIT") => add.run(id, direction, JSON.stringify({ payer, receiver, paymentMethod: "PIX" }));
+        const maria = party("Maria A da Silva", dottedCpf(MARIA)), bram = party("Bram Tolliver", dottedCpf(cpf("482613957")));
+        // Codex's first scenario: an earlier personal PIX the owner paid under an abbreviated name, then the same name
+        // and CPF paid from a business's whole CNPJ; and a name the owner received money under.
+        pay("t4-history", maria, bram);
+        pay("t4-incoming", party("Corvin Ashdale", cpf("592604816")), party("Quintia R Moss", dottedCpf(MARIA)), "CREDIT");
+        pay("t4-business", party("PADARIA INVENTADA LTDA", BAKERY, "CNPJ"), maria);
+        pay("t4-receiver-side", maria, party("Quintia R Moss", cpf("603715927")));
+        // The second: a one-word owner alias inside a longer name, alone, and a name that only starts with its letters.
+        pay("t4-alias-mei", maria, party("Dandara (MEI)", cpf("714826038")));
+        pay("t4-alias-alone", maria, party("Dandara", cpf("825937149")));
+        pay("t4-alias-longer", maria, party("Dandarah Lima", cpf("936048251")));
+        // Placeholders: a CPF or a CNPJ of one repeated digit passes the check-digit arithmetic but is no one's.
+        const zeros = "0".repeat(14), zeroCnpj = `${zeros.slice(0, 2)}.${zeros.slice(2, 5)}.${zeros.slice(5, 8)}/${zeros.slice(8, 12)}-${zeros.slice(12)}`;
+        pay("t4-zero-payer", party("Maria A da Silva", dottedCpf("0".repeat(11))), bram);
+        pay("t4-repeated-receiver", maria, party("Bram Tolliver", dottedCpf("1".repeat(11))));
+        pay("t4-zero-cnpj", party("LOJA INVENTADA LTDA", zeroCnpj, "CNPJ"), bram);
+        // A CPF label read before any CNPJ: the owner's labelled CPF compared as a CPF, a labelled payer whose CPF check
+        // digits fail, a labelled payer's whole CPF, and the label glued to eleven bare digits, still a CNPJ.
+        pay("t4-labelled-owner", maria, party("Elowen Farr", dottedCpf(OWNER)));
+        pay("t4-labelled-invalid", party("Maria A da Silva", `C-P-F ${INVALID}`, "CNPJ"), bram);
+        pay("t4-labelled-whole", party("Maria A da Silva", `C.P.F. ${dottedCpf(MARIA)}`), bram);
+        pay("t4-glued", party("Maria A da Silva", `CPF${INVALID}`, "CNPJ"), bram);
+        db.close();
+        const seen: string[] = [];
+        // A fresh bridge a call: one question may look on the web at most five times.
+        const run = async (transactionId: string) => JSON.parse((await createToolBridge(capabilities, () => ({ databasePath: file, redact: false, readOnly: null, db: () => openForReadTool(file, [engineMigrations]) }), {
+          webLookup: async (name) => { seen.push(name); return { ok: true, summary: "A sole trader who repairs bicycles, fairly sure.", sources: [] }; },
+        }).run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) })).output);
+        for (const id of ["t4-business", "t4-receiver-side", "t4-alias-mei", "t4-alias-alone", "t4-zero-payer", "t4-repeated-receiver", "t4-zero-cnpj", "t4-labelled-owner", "t4-labelled-invalid"]) {
+          assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+        }
+        assert.deepEqual(seen, [], "nothing was searched");
+        for (const [id, name] of [["t4-history", "Bram Tolliver"], ["t4-alias-longer", "Dandarah Lima"], ["t4-labelled-whole", "Bram Tolliver"], ["t4-glued", "Bram Tolliver"]] as const) {
+          assert.equal((await run(id)).searchedFor, name, id);
+        }
+        assert.deepEqual(seen, ["Bram Tolliver", "Dandarah Lima", "Bram Tolliver", "Bram Tolliver"]);
       } finally { fs.rmSync(own, { recursive: true, force: true }); }
     });
 

@@ -436,6 +436,23 @@ function knownPersonTest(names: string[]) {
   const known = [...new Set([...names.map(fold), ...names.map(letters)])].filter(Boolean);
   return (folded: string) => known.some((person) => folded === person || (person.includes(" ") && ` ${folded} `.includes(` ${person} `)));
 }
+/** A test for whether folded text holds one of `names` as whole words, a name of a single word too ("Dandara (MEI)"
+ * holds "Dandara"), each compared folded and as its letters alone: for the owner's own names on the person path. */
+function holdsNameTest(names: string[]) {
+  const known = [...new Set([...names.map(fold), ...names.map(letters)])].filter(Boolean);
+  return (folded: string) => known.some((name) => ` ${folded} `.includes(` ${name} `));
+}
+
+/** The names the ledger shows on the owner's side of a payment, from the payment data of every transaction: the payer
+ * of money going out and the receiver of money coming in, by the rule moneyGoesOut reads a direction by (DEBIT goes
+ * out, CREDIT comes in, otherwise the amount's sign; a row with none is not read). Such a name is the owner's, under
+ * whatever spelling that bank uses, so the person path never sends it. */
+function ownerSideNames(db: SqliteDatabase): string[] {
+  const names = db.prepare(`SELECT DISTINCT json_extract(payment_data_json, CASE WHEN upper(transaction_type) = 'DEBIT' THEN '$.payer.name'
+      WHEN upper(transaction_type) = 'CREDIT' THEN '$.receiver.name' WHEN amount < 0 THEN '$.payer.name' ELSE '$.receiver.name' END)
+    FROM transactions WHERE json_valid(payment_data_json) AND (upper(transaction_type) IN ('DEBIT', 'CREDIT') OR (typeof(amount) IN ('integer', 'real') AND amount <> 0))`).pluck().all();
+  return names.filter((name): name is string => typeof name === "string" && name.trim() !== "");
+}
 
 /** Whether text reads as a refund, a return or a reversal, for the person path: the card path's refund words
  * (REFUND_WORDS: reimburs and ressarc among them) and, for a person only, a restitution ("restitui", "restitution") or
@@ -478,13 +495,19 @@ const DOCUMENT_LABEL = /^\s*c[^\p{L}\p{N}]*p[^\p{L}\p{N}]*f(?!\p{L})/iu;
  * dropped, then its separators. Whatever else is left in it is a mask or not a document's. */
 const bareDocument = (text: string) => withAsciiDigits(text).replace(DOCUMENT_LABEL, "").replace(DOCUMENT_SEPARATORS, "");
 /** A whole CPF's eleven digits, or null: its digits (core's documentDigitsOf) are exactly eleven with a CPF's check
- * digits (core's validCpf), and nothing in it hides a digit (bareDocument is those digits and nothing else). */
+ * digits (core's validCpf), not one digit repeated (00000000000 and the like pass the check but are placeholders), and
+ * nothing in it hides a digit (bareDocument is those digits and nothing else). */
 function wholeCpf(text: string): string | null {
   const digits = documentDigitsOf(text);
-  return digits.length === 11 && validCpf(digits) && bareDocument(text) === digits ? digits : null;
+  return digits.length === 11 && validCpf(digits) && !/^(\d)\1{10}$/.test(digits) && bareDocument(text) === digits ? digits : null;
 }
-/** Whether a document is a whole valid CNPJ (core's normalizeCnpj, its digits in ASCII), which no mask passes. */
-const wholeCnpj = (text: string) => normalizeCnpj(withAsciiDigits(text).trim()) !== null;
+/** Whether a document says the label CPF before its value (DOCUMENT_LABEL), so it is read as a CPF and never as a CNPJ:
+ * all but the label glued to eleven bare digits and nothing else ("CPFnnnnnnnnnnn"), which is also how an alphanumeric
+ * CNPJ starting with those letters is written, as core's isPersonDocument reads one. */
+const labelledCpf = (text: string) => { const ascii = withAsciiDigits(text); return DOCUMENT_LABEL.test(ascii) && !/^\s*cpf\d{11}\s*$/i.test(ascii); };
+/** Whether a document is a whole valid CNPJ (core's normalizeCnpj, its digits in ASCII, which no mask and no CNPJ of one
+ * repeated character passes) and not labelled a CPF (labelledCpf). */
+const wholeCnpj = (text: string) => !labelledCpf(text) && normalizeCnpj(withAsciiDigits(text).trim()) !== null;
 /** Whether a masked or incomplete document may be `full`, position by position: as long, each visible digit equal to the
  * one in its place; of another length, each run of visible digits found somewhere in it. */
 function compatible(masked: string, full: string): boolean {
@@ -493,7 +516,8 @@ function compatible(masked: string, full: string): boolean {
 }
 /** Whether a receiver's whole CPF may be the owner's, by the identity documents Saldo stores for the owner (core's
  * ownerDocuments): equal to one held whole (eleven digits or more, nothing hidden), or compatible, position by position,
- * with one masked or incomplete. A whole valid CNPJ is a company's and never a CPF. */
+ * with one masked or incomplete. A whole valid CNPJ is a company's and never a CPF, unless it is labelled a CPF
+ * (wholeCnpj), when it is compared as one. */
 const mayBeOwners = (db: SqliteDatabase, digits: string) => ownerDocuments(db).some((document) => {
   if (wholeCnpj(document)) return false;
   const bare = bareDocument(document);
@@ -554,8 +578,9 @@ function cardPurchase(row: LookupRow): boolean {
  *   cash withdrawal or change ("PIX_SAQUE", "PIX_TROCO") or a fee (NOT_A_TRANSFER, the card path's own words for them,
  *   "cash" and "troco").
  * - Documents, whole on both sides, and not the owner's: the receiver's is a whole CPF (wholeCpf: its digits in any
- *   script read as ASCII digits are exactly eleven, with a CPF's check digits, and nothing in it hides a digit); the
- *   payer's is a whole CPF or a whole valid CNPJ, and not the receiver's; and the receiver's CPF may be none of the
+ *   script read as ASCII digits are exactly eleven, with a CPF's check digits, not one digit repeated, and nothing in it
+ *   hides a digit); the payer's is a whole CPF or a whole valid CNPJ (never one labelled CPF: labelledCpf), and not
+ *   the receiver's; and the receiver's CPF may be none of the
  *   identity documents Saldo stores for the owner (mayBeOwners: equal to one held whole, or compatible position by
  *   position with one masked or incomplete). Anything else, a masked or missing document on either side included, is
  *   refused. And no description, category (the bank's and the effective one), PIX message, operation type or payment
@@ -575,7 +600,10 @@ function cardPurchase(row: LookupRow): boolean {
  *   owner pays as a household are not searched. The ledger's person names (readRedactionNames' personNames) are every name paid to or
  *   from a CPF, so they always hold the receiver's own name: that whole name (as stored and as one line, folded and as
  *   its letters alone, never its cut form) is left out of the list, or no person could ever be searched; every other one
- *   counts, against the cut name too (a cut can end on another person's whole name).
+ *   counts, against the cut name too (a cut can end on another person's whole name). Names on the owner's side of any
+ *   payment in the ledger (ownerSideNames: the payer of money going out, the receiver of money coming in) are the
+ *   owner's and are never left out; and the owner's own names (the identity's and the owner aliases) count as whole
+ *   words inside the name, one of a single word too (holdsNameTest: "Dandara (MEI)" holds "Dandara").
  * - No description (the bank's, its raw one and the effective one), category (the bank's and the effective one), PIX
  *   message, operation type or payment method reads as a refund, a return or a reversal (readsAsReturn: "PIX_DEVOLUCAO",
  *   "Ressarcimento", "Restituição", "Reimbursement"). */
@@ -598,11 +626,12 @@ function personSearched(db: SqliteDatabase, row: LookupRow): Searched {
   const stored = receiver.name, line = lookupName(stored.normalize("NFC")), name = cutName(line), forms = [stored, line, name];
   if (!/\p{L}/u.test(name)) return refused;
   if (forms.some((text) => /\p{N}/u.test(text) || containsCpf(text) || mayHoldCpf(text) || CPF_LABEL.test(fold(text)) || spellsDigits(text))) return refused;
-  // Only the whole name is the receiver's own: the cut one may be another person's whole name, which still counts.
+  // Only the whole name is the receiver's own: the cut one may be another person's whole name, which still counts. A
+  // name on the owner's side of any payment is never left out, and the owner's own names count as whole words.
   const names = readRedactionNames(db), own = new Set([stored, line].flatMap((text) => [fold(text), letters(text)]));
   const others = (names.personNames ?? []).filter((person) => !own.has(fold(person)) && !own.has(letters(person)));
-  const isKnownPerson = knownPersonTest([payer.name, ...names.ownerNames, ...others]);
-  if (forms.some((text) => isKnownPerson(fold(text)) || isKnownPerson(letters(text)))) return refused;
+  const isKnownPerson = knownPersonTest([payer.name, ...ownerSideNames(db), ...names.ownerNames, ...others]), holdsOwnerName = holdsNameTest(names.ownerNames);
+  if (forms.some((text) => [fold(text), letters(text)].some((form) => isKnownPerson(form) || holdsOwnerName(form)))) return refused;
   return { kind: "person", name };
 }
 
