@@ -479,8 +479,9 @@ so they never get web search. The lookup is sealed instead:
   forces no refresh.
 - **Bounded and untrusted on the way back.** Saldo cannot limit how many
   searches OpenAI runs for one lookup; it stops reading, and rejects, a
-  response that reports more than three, each search counted once whether it
-  was streamed, listed in the completed response or both. It also rejects a
+  response that reports more than three, each search counted once by its id
+  from the first event that reports it, as it starts, runs or finishes, or in
+  the completed response. It also rejects a
   response over 1 MiB or 32 distinct output items, an answer over about 1,500 characters, and one
   not finished in 45 seconds, and Stop ends it. The answer goes
   to the chat's model marked as web text that is data, not instructions, and

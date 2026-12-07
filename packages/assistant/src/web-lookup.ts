@@ -157,7 +157,8 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
     try {
       const body = webLookupRequest({ model: options.model, name });
       // Every output item the response reported, streamed or in its completed list, once: by type and id, and an item
-      // with no id on its own. The limits count these, so a search or an item reported in only one list still counts.
+      // with no id on its own. A search counts from the first event that reports its id (added, in progress,
+      // searching, completed, finished or listed). The limits count these, so one reported anywhere still counts.
       const reported = new Map<string, OutputItem>(), streamed: OutputItem[] = [];
       let text = "", completed: OutputItem[] | null = null, anonymous = 0;
       const note = (item: OutputItem) => { if (typeof item.id === "string" && item.id) reported.set(`${item.type}\u0000${item.id}`, item); else reported.set(`\u0000${anonymous++}`, item); };
@@ -180,8 +181,9 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
             text += event.delta;
             if (text.length > MAX_SUMMARY_CHARS) { stop("length"); break read; }
             break;
-          case "item": case "call":
-            streamed.push(event.item); note(event.item);
+          case "search": case "item": case "call":
+            // A search counts as soon as any event reports its id, by the same key its finished item has.
+            if (event.type === "search") note({ type: "web_search_call", id: event.id }); else { streamed.push(event.item); note(event.item); }
             if (reported.size > MAX_ITEMS) { stop("size"); break read; }
             if (searchCount() > MAX_SEARCHES) { stop("searches"); break read; }
             break;

@@ -990,7 +990,10 @@ limit how many searches the provider runs; it stops reading, and rejects, a
 response that reports more than three `web_search_call` items
 (`MAX_SEARCHES`). Items are counted once across the streamed items and the
 completed output, by type and `id` (an item with no `id` counts on its own),
-so a search reported in only one of them still counts. It also rejects one
+so a search reported in only one of them still counts; a search counts from
+the first event that reports its id, as the stream parser turns an added
+`web_search_call` item and each `response.web_search_call.*` event into a
+`search` event, so searches the completed list leaves out still count. It also rejects one
 over 1 MiB (`MAX_RESPONSE_BYTES`, counted by the event-stream parser before it
 buffers a chunk, which ends the stream with `stream_too_large`) or 32 distinct
 output items (`MAX_ITEMS`), and 45 seconds (`LOOKUP_DEADLINE_MS`), more than 1,500

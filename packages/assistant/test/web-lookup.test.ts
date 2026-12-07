@@ -236,8 +236,10 @@ describe("company_web_lookup", () => {
     it("reads web_search_call items and url_citation annotations off the stream, and ignores events it does not know", async () => {
       const events: StreamEvent[] = [];
       for await (const event of readResponseStream(chunked(frames(sealedEvents({ searches: [search("a", [{ type: "url", url: "https://a.example/" }]), { type: "web_search_call", id: "ws_x", status: "completed", action: { type: "open_page", url: "https://a.example/" } }] })), 7))) events.push(event);
-      assert.deepEqual(events.map((event) => event.type), ["item", "item", "text", "item", "completed"]);
-      const [first, second, , message] = events as Array<{ item: OutputItem }>;
+      // A search in progress is reported by its id, apart from the finished item.
+      assert.deepEqual(events.map((event) => event.type), ["search", "search", "item", "item", "text", "item", "completed"]);
+      assert.deepEqual(events.slice(0, 2), [{ type: "search", id: "ws_1" }, { type: "search", id: "ws_1" }]);
+      const [first, second, , message] = events.slice(2) as Array<{ item: OutputItem }>;
       assert.deepEqual(webSearchAction(first!.item), { action: "search", sources: ["https://a.example/"] });
       assert.deepEqual(webSearchAction(second!.item), { action: "open_page", sources: [] });
       assert.deepEqual(webSearchAction({ type: "web_search_call" }), { action: "unknown", sources: [] });
@@ -409,6 +411,25 @@ describe("company_web_lookup", () => {
       assert.equal(same.reports[0]!.searches, 3);
       const { id: _id, ...anonymous } = search("a");
       assert.equal((await searchFor(streamed([anonymous, anonymous], [anonymous, anonymous, cited(SUMMARY)])).search("LOJA CANARIO")).ok, false);
+      // Searches the stream reports only as they start and run count as they arrive, even when the completed list leaves
+      // them out: one id that every event reports counts once, four distinct ids are four.
+      const lifecycle = (id: string) => [{ type: "response.output_item.added", output_index: 0, item: { type: "web_search_call", id, status: "in_progress" } },
+        { type: "response.web_search_call.in_progress", item_id: id }, { type: "response.web_search_call.searching", item_id: id }, { type: "response.web_search_call.completed", item_id: id }];
+      const reported = async (events: unknown[]) => searchFor(fakeProvider(await parsed([...events, textDelta(SUMMARY), itemDone(cited(SUMMARY), 9), completed([cited(SUMMARY)])])).provider);
+      const four = await reported(["ws_a", "ws_b", "ws_c", "ws_d"].flatMap(lifecycle));
+      assert.deepEqual(await four.search("LOJA CANARIO"), { ok: false, error: `The web lookup reported more than ${MAX_SEARCHES} searches, so its answer was left out.` });
+      assert.equal(four.reports[0]!.stopped, "searches");
+      const sameThree = await reported([...["ws_a", "ws_b", "ws_c"].flatMap(lifecycle), itemDone({ ...search("a"), id: "ws_a" }, 0), itemDone({ ...search("a"), id: "ws_b" }, 1)]);
+      assert.equal((await sameThree.search("LOJA CANARIO")).ok, true);
+      assert.equal(sameThree.reports[0]!.searches, 3);
+      // Each event alone reports one: an added item, a lifecycle event, a finished item, and the completed list.
+      const mixed = searchFor(fakeProvider(await parsed([lifecycle("ws_a")[0], { type: "response.web_search_call.searching", item_id: "ws_b" }, { type: "response.web_search_call.completed", item_id: "ws_c" },
+        itemDone({ ...search("a"), id: "ws_d" }, 3), textDelta(SUMMARY), completed([cited(SUMMARY)])])).provider);
+      assert.equal((await mixed.search("LOJA CANARIO")).ok, false);
+      const listed = searchFor(fakeProvider(await parsed([lifecycle("ws_a")[0], { type: "response.web_search_call.searching", item_id: "ws_b" }, { type: "response.web_search_call.completed", item_id: "ws_c" },
+        textDelta(SUMMARY), completed([{ ...search("a"), id: "ws_d" }, cited(SUMMARY)])])).provider);
+      assert.equal((await listed.search("LOJA CANARIO")).ok, false);
+      assert.equal(listed.reports[0]!.searches, 4);
     });
 
     it(`rejects a response over ${MAX_ITEMS} items or ${MAX_RESPONSE_BYTES} bytes, and reads no more of it`, async () => {

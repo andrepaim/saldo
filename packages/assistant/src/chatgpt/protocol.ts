@@ -289,6 +289,9 @@ export type StreamEvent =
   /** A finished output item that is not a function call (reasoning, an assistant message). */
   | { type: "item"; item: OutputItem }
   | { type: "call"; call: FunctionCall; item: OutputItem }
+  /** A hosted web search the response reports as it starts or runs (an added `web_search_call` item, or a
+   * `response.web_search_call.*` event), by its id: only the sealed lookup offers one, and counts these. */
+  | { type: "search"; id: string }
   | { type: "completed"; output: OutputItem[] }
   | { type: "failed"; code: string | null }
   | { type: "incomplete"; reason: string | null }
@@ -311,6 +314,12 @@ function frameEvent(frame: string): StreamEvent | null {
       const call = functionCall(item);
       return call ? { type: "call", call, item } : { type: "item", item };
     }
+    case "response.output_item.added": {
+      const item = record(event.item);
+      return item.type === "web_search_call" && typeof item.id === "string" && item.id ? { type: "search", id: item.id } : null;
+    }
+    case "response.web_search_call.in_progress": case "response.web_search_call.searching": case "response.web_search_call.completed":
+      return typeof event.item_id === "string" && event.item_id ? { type: "search", id: event.item_id } : null;
     case "response.completed": return { type: "completed", output: Array.isArray(response.output) ? response.output.map(record).filter((item): item is OutputItem => typeof item.type === "string") : [] };
     case "response.failed": return { type: "failed", code: cleanCode(record(response.error).code) };
     case "response.incomplete": return { type: "incomplete", reason: cleanCode(record(response.incomplete_details).reason) };

@@ -111,6 +111,8 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
           yield { type: "text", delta };
         } else if (event.type === "call") { calls.push(event.call); output.push(event.item); }
         else if (event.type === "item") output.push(event.item);
+        // A hosted search's progress: the chat's own request never offers one, so there is nothing to keep.
+        else if (event.type === "search") continue;
         else if (event.type === "completed") completed = event.output;
         else if (event.type === "failed") {
           const kind = classifyStreamFailure(event.code);
