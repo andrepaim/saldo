@@ -59,7 +59,7 @@ export type BatchRule = LocalRuleKey & {
    * before that migration has none, and undo recognizes its rule by ID, creation time and columns alone. */
   ruleUid?: string;
   /** removed: undo deleted the rule. changed: it was no longer as this batch added it, so undo left it. deleted: it
-   * had already been deleted. */
+   * had already been deleted (another rule may have its ID since, which undo leaves). */
   undo?: "removed" | "changed" | "deleted";
 };
 
@@ -424,15 +424,15 @@ function addBatchRule(db: SqliteDatabase, rule: BatchRule, createdAt: string): B
 }
 
 /** Removes a rule an undone batch added, only if it is still exactly as added, and says what was done. A rule is the
- * one the batch added by its `uid`, which no other rule has (SQLite hands a deleted highest ID out again); a batch
- * applied before rules had one is matched by ID, creation time and columns alone. */
+ * one the batch added by its `uid`, which no other rule has (SQLite hands a deleted highest ID out again): a rule with
+ * the ID and another `uid` is another rule, and the batch's had been deleted. A batch applied before rules had one is
+ * matched by ID, creation time and columns alone. */
 function removeBatchRule(db: SqliteDatabase, rule: BatchRule): BatchRule {
   if (rule.ruleId === undefined) return rule;
   const stored = getLocalRule(db, rule.ruleId);
-  if (!stored) return { ...rule, undo: "deleted" };
+  if (!stored || (rule.ruleUid !== undefined && db.prepare("SELECT uid FROM local_rules WHERE id = ?").pluck().get(rule.ruleId) !== rule.ruleUid)) return { ...rule, undo: "deleted" };
   const same = stored.descriptionKey === rule.descriptionKey && stored.accountType === rule.accountType && stored.direction === rule.direction
-    && stored.rail === rule.rail && stored.category === rule.category && stored.classification === rule.classification && stored.createdAt === rule.createdAt
-    && (rule.ruleUid === undefined || db.prepare("SELECT uid FROM local_rules WHERE id = ?").pluck().get(rule.ruleId) === rule.ruleUid);
+    && stored.rail === rule.rail && stored.category === rule.category && stored.classification === rule.classification && stored.createdAt === rule.createdAt;
   if (!same) return { ...rule, undo: "changed" };
   db.prepare("DELETE FROM local_rules WHERE id = ?").run(rule.ruleId);
   return { ...rule, undo: "removed" };

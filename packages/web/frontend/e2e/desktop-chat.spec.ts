@@ -778,19 +778,29 @@ test.describe("desktop chat", () => {
       const card = page.getByRole("region", { name: rulesTitle });
       await card.getByRole("button", { name: "Apply" }).click();
       await expect(card).toContainText("Applied. You can undo it.");
-      // The server's word when the rule was deleted elsewhere before this Undo, as from the command line.
-      await page.route(`**/api/change-batches/${id}/undo`, async (route) => {
-        const response = await route.fetch(), body = await response.json();
-        body.rules[0].undo = "deleted";
-        await route.fulfill({ response, json: body });
-      });
-      await card.getByRole("button", { name: "Undo" }).click();
-      await expect(card).toContainText("It had already been deleted.");
-      reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
-      await ask(page, "And now?");
-      await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
-      expect(lastHistory(mock)[1].text).toMatch(/: applied, then undone by the user\. Its rule had already been deleted: “PIX to .+” → counted as Internal transfer\]$/);
-      expect(await statusOf(page.request, id)).toBe("undone");
+      // The reviewer's sequence, as from the command line: the proposal's rule is deleted, and an unrelated rule added
+      // after it takes its ID, as SQLite hands a deleted highest ID out again.
+      const ruleId = (await (await page.request.get(`/api/change-batches/${id}`)).json()).rules[0].ruleId as number;
+      expect((await page.request.fetch(controlUrl("/rules"), { method: "DELETE", data: { id: ruleId } })).ok()).toBe(true);
+      const unrelated = await (await page.request.post(controlUrl("/rules"), { data: { description: "Metro Transit", category: "Transport" } })).json() as { id: number };
+      try {
+        expect(unrelated.id).toBe(ruleId);
+        await card.getByRole("button", { name: "Undo" }).click();
+        await expect(card).toContainText("Undone.");
+        await expect(card).toContainText("It had already been deleted.");
+        await expect(card).not.toContainText("Left as it is.");
+        // The section note says what Undo did, as the rule's own line does: it removed nothing.
+        await expect(card.locator(".chat-proposal-rules-note")).toHaveText("Nothing to remove: it had already been deleted, so Saldo no longer does this for new transactions.");
+        // Undo left the unrelated rule that has the ID now.
+        expect((await (await page.request.get(controlUrl("/rules"))).json() as Array<{ id: number; descriptionKey: string }>).map((rule) => [rule.id, rule.descriptionKey])).toEqual([[ruleId, "metro transit"]]);
+        reply = sse([{ type: "text", delta: "Noted." }, { type: "done" }]);
+        await ask(page, "And now?");
+        await expect(page.getByRole("article", { name: "Answer" }).nth(1)).toHaveText("Noted.");
+        expect(lastHistory(mock)[1].text).toMatch(/: applied, then undone by the user\. Its rule had already been deleted: “PIX to .+” → counted as Internal transfer\]$/);
+        expect(await statusOf(page.request, id)).toBe("undone");
+      } finally {
+        await page.request.fetch(controlUrl("/rules"), { method: "DELETE", data: { id: unrelated.id } });
+      }
     });
 
     test("after Undo, the rules' note counts the rules it removed, the ones left as changed and the ones already deleted", async ({ page }) => {

@@ -5,6 +5,7 @@ import path from "node:path";
 import { createToolBridge } from "@saldo/assistant/tools";
 import { seedCategories } from "@saldo/core/categories";
 import { connectDatabase, openLedgerForWriting } from "@saldo/core/database";
+import { addLocalRule, deleteLocalRule, listLocalRules } from "@saldo/core/local-rules";
 import { captureBalanceSnapshots } from "@saldo/core/sync";
 import { engineMigrations, openEngineDatabase } from "@saldo/engine/database";
 import { startServer } from "../../dist/src/app.js";
@@ -26,8 +27,8 @@ db.close();
 const app = await startServer({ host: "127.0.0.1", port, database: databasePath });
 
 // What the specs cannot do through the dashboard's API, on the loopback only: draft a proposal exactly as the chat's
-// drafting tool does (the real tool, its schema and its checks), and add or remove a transaction, as a later sync
-// would. See control.mjs.
+// drafting tool does (the real tool, its schema and its checks), add or remove a transaction, as a later sync
+// would, and add, delete or list rules, as the command line would. See control.mjs.
 const control = http.createServer((request, response) => {
   let raw = "";
   request.on("data", (chunk) => { raw += chunk; });
@@ -49,6 +50,13 @@ const control = http.createServer((request, response) => {
             VALUES (@id, @account, @date, @description, @amount, 'BRL', @category, @type, @rail, 'POSTED', '{}', @date)`).run(body);
         } finally { ledger.close(); }
         return reply(200, { ok: true });
+      }
+      // A rule added or deleted, as from the command line (`saldo rule add`, `saldo rule delete`), and the rules stored.
+      if (route === "POST /rules" || route === "DELETE /rules" || route === "GET /rules") {
+        const ledger = openLedgerForWriting(databasePath, { migrations: [engineMigrations] });
+        try {
+          return reply(200, route === "POST /rules" ? addLocalRule(ledger, body) : route === "DELETE /rules" ? deleteLocalRule(ledger, body.id) : listLocalRules(ledger));
+        } finally { ledger.close(); }
       }
       return reply(404, { error: "Not found" });
     } catch (error) { return reply(500, { error: error instanceof Error ? error.message : String(error) }); }

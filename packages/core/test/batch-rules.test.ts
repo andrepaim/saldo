@@ -326,8 +326,39 @@ describe("rules in a change batch", () => {
     const again = addLocalRule(db, { description: CLEANER, category: "Health" });
     db.prepare("UPDATE local_rules SET created_at = ? WHERE id = ?").run(added.createdAt, again.id);
     assert.equal(again.id, added.ruleId);
-    assert.deepEqual(undoChangeBatch(db, draft.id).rules.map((rule) => rule.undo), ["changed"]);
+    // Another rule, not the one the batch added: that one had been deleted.
+    assert.deepEqual(undoChangeBatch(db, draft.id).rules.map((rule) => rule.undo), ["deleted"]);
     assert.deepEqual(listLocalRules(db).map((rule) => rule.id), [again.id]);
+  });
+
+  it("undo says a rule deleted before it was deleted, not changed, when an unrelated rule took its ID", () => {
+    // The reviewer's sequence: delete the proposal's rule, add an unrelated one, which SQLite gives the same ID, and undo.
+    const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
+    const [added] = applyChangeBatch(db, draft.id, { revision: draft.revision! }).rules;
+    deleteLocalRule(db, added.ruleId!);
+    const unrelated = addLocalRule(db, { description: "Taxi", category: "Transport" });
+    assert.equal(unrelated.id, added.ruleId);
+    assert.deepEqual(undoChangeBatch(db, draft.id).rules.map((rule) => rule.undo), ["deleted"]);
+    assert.deepEqual(listLocalRules(db).map((rule) => [rule.id, rule.descriptionKey, rule.category]), [[unrelated.id, "taxi", "Transport"]]);
+  });
+
+  it("undo still says changed for an edit to the rule it added, and for a batch applied before rules had a uid", () => {
+    const draft = createChangeBatch(db, { title: "Cleaner", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
+    const [added] = applyChangeBatch(db, draft.id, { revision: draft.revision! }).rules;
+    db.prepare("UPDATE local_rules SET category = 'Food' WHERE id = ?").run(added.ruleId);
+    assert.deepEqual(undoChangeBatch(db, draft.id).rules.map((rule) => rule.undo), ["changed"]);
+    deleteLocalRule(db, added.ruleId!);
+
+    // As recorded before migration 9: no uid, so another rule with the ID is only "changed", as before.
+    const legacy = createChangeBatch(db, { title: "Cleaner again", source: "advisor", changes: [], rules: [{ description: CLEANER, category: "Health" }] });
+    const [old] = applyChangeBatch(db, legacy.id, { revision: legacy.revision! }).rules;
+    const stored = db.prepare("SELECT rules_json FROM change_batches WHERE id = ?").pluck().get(legacy.id) as string;
+    db.prepare("UPDATE change_batches SET rules_json = ? WHERE id = ?").run(JSON.stringify((JSON.parse(stored) as Array<Record<string, unknown>>).map(({ ruleUid: _uid, ...rule }) => rule)), legacy.id);
+    deleteLocalRule(db, old.ruleId!);
+    const unrelated = addLocalRule(db, { description: "Taxi", category: "Transport" });
+    assert.equal(unrelated.id, old.ruleId);
+    assert.deepEqual(undoChangeBatch(db, legacy.id).rules.map((rule) => rule.undo), ["changed"]);
+    assert.deepEqual(listLocalRules(db).map((rule) => rule.id), [unrelated.id]);
   });
 
   it("lets only one of two undos that start together undo a batch, so the record of what it removed stays", () => {
