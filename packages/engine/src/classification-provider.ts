@@ -162,7 +162,9 @@ function decisionKey(decision: ReviewedDecision) {
 
 const genericCategories = new Set(["uncategorized", "transfers", "transfer - pix", "same person transfer", "other", "others"]);
 const projectCategories = new Set(["housing", "houseware", "home renovation"]);
-const refundWords = /\b(refund|refunds|reversal|reversed|chargeback|estorno|estornado|reembolso|devolucao|cancelamento)\b/i;
+/** Words that mark a possible refund or reversal, matched on text without accents. Chat's web lookup refuses to search
+ * a transaction that holds one (assistant's web-lookup.ts). */
+export const refundWords = /\b(refund|refunds|reversal|reversed|chargeback|estorno|estornado|reembolso|devolucao|cancelamento)\b/i;
 const settlementWords = /\b(fatura|settlement)\b|\b(?:credit\s+card|card)\s+payment\b|pagamento\s+(?:de\s+)?cartao/i;
 const projectWords = /\b(renovation|renovations|reforma|reformas|restauracao|restoration|construction|construcao|obra|obras)\b/i;
 

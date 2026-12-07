@@ -993,8 +993,13 @@ case), for a transfer: `pix`, `ted`, `doc`, `tef` as words, `transf`; a bill:
 `withdraw`, `atm` as a word, `caixa eletronico`, `caixa 24`, `retirada`,
 `em especie`, `adiantamento`, `cash advance`, `avance` as a word; a fee: `fee` and `interest`
 and `iof` as words, `tarifa`, `anuidade`, `juros`, `encargo`; an investment:
-`invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund:
-`refund`, `estorno`, `reembols`, `reimburs`, `devolucao`. Anything else is
+`invest`, `aplicacao`, `resgate`, `renda fixa`, `fixed income`; a refund,
+reversal or cancellation: `refund`, `estorno`, `reembols`, `reimburs`,
+`devolucao`, `cancelad`, and the words the classification engine reviews as a
+possible reversal (`refundWords` in
+`packages/engine/src/classification-provider.ts`: `refund`, `refunds`,
+`reversal`, `reversed`, `chargeback`, `estorno`, `estornado`, `reembolso`,
+`devolucao`, `cancelamento`, as words). Anything else is
 `{ kind: "unknown" }`. The name
 is the bank's own card text, `description_raw`, else `description`, cleaned of
 control and format characters and without its instalment marker (core's
