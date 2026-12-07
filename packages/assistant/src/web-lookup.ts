@@ -255,8 +255,12 @@ export function createWebSearch(options: { provider: ResponsesProvider; model: s
 
 type Searched = { kind: "company"; name: string } | { kind: "cnpj" } | { kind: "individual" } | { kind: "unknown" };
 
-/** Folded for comparing names: no accents, lower case, single spaces. */
-const fold = (value: string) => value.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** Folded for comparing names: compatibility forms folded (a full-width letter is the letter), no accents, lower case,
+ * single spaces. */
+const fold = (value: string) => value.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** Folded as fold, its words of letters only: digits and every sign set them apart and are dropped, so "ORVELLA03/10",
+ * "12ORVELLA" and "ORVELLA-7" all read "orvella". */
+const letters = (value: string) => fold(value).replace(/[^\p{L}]+/gu, " ").trim();
 
 type LookupRow = {
   transaction_type: string | null; amount: number | null; payment_data_json: string | null; operation_type: string | null; account_type: string | null;
@@ -311,15 +315,18 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
   const original = lookupName(row.description_raw?.trim() ? row.description_raw : row.description ?? ""), line = cleanMerchant(original, instalment);
   const name = lookupName(line.slice(0, /[\uD800-\uDBFF]/.test(line.charAt(MAX_LOOKUP_NAME - 1)) ? MAX_LOOKUP_NAME - 1 : MAX_LOOKUP_NAME));
   if (!/\p{L}/u.test(line)) return { kind: "unknown" };
-  const names = readRedactionNames(db), known = [...names.ownerNames, ...(names.personNames ?? [])].map(fold).filter(Boolean);
+  const names = readRedactionNames(db), people = [...names.ownerNames, ...(names.personNames ?? [])];
+  const known = [...new Set([...people.map(fold), ...people.map(letters)])].filter(Boolean);
+  // A name of two words or more also counts inside a longer one ("PIX ENVIADO <name>"); a single word only alone.
+  const isKnownPerson = (folded: string) => known.some((person) => folded === person || (person.includes(" ") && ` ${folded} `.includes(` ${person} `)));
   const personal = (text: string) => {
     // A sole trader's company (MEI) is registered under the owner's name and CPF: a name holding a CPF is a person's.
     // Read twice: as free text (containsCpf, which also takes the conventional grouping whatever its check digits), and
     // with every separator removed (mayHoldCpf: any eleven digits in a row with valid check digits, however written).
     if (containsCpf(text) || mayHoldCpf(text)) return true;
-    // A name of two words or more also counts inside a longer one ("PIX ENVIADO <name>"); a single word only alone.
-    const folded = fold(text);
-    return known.some((person) => folded === person || (person.includes(" ") && ` ${folded} `.includes(` ${person} `)));
+    // Each text as folded and as its letters alone: digits or a sign glued to a one-word name ("ORVELLA03/10") would
+    // otherwise keep it from reading as that name alone.
+    return isKnownPerson(fold(text)) || isKnownPerson(letters(text));
   };
   // Every description the row stores, the one not sent too (a bank can give two versions of one purchase, and either
   // may name the person), as stored, as one line and with its instalment marker set apart (a marker glued to a name or

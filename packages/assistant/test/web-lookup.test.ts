@@ -238,6 +238,10 @@ describe("company_web_lookup", () => {
     card.run("t-card-r8-store", "PADARIA INVENTADA 0042", null, "DEBIT", null);
     card.run("t-card-r8-store-marker", "PADARIA INVENTADA 0042 03/10", null, "DEBIT", null);
     card.run("t-card-r8-phone", "LOJA CANARIO 1134567890", null, "DEBIT", null);
+    // Round 8: a one-word name the ledger has paid to a CPF, glued to digits or signs in either description.
+    insert.run("t-pix-r8-one-word", "Pix enviado", null, "PIX", pix({ name: "ORVELLA", documentNumber: { type: "CPF", value: cpf("161803398") } }));
+    for (const [id, description, raw] of [["t-card-r8-known-glued", "ORVELLA03/10", "ORV COMERCIO"], ["t-card-r8-known-sent", "LOJA ORV", "ORVELLA-7"],
+      ["t-card-r8-known-before", "12ORVELLA", "ORV COMERCIO"], ["t-card-r8-known-accent", "ÓRVELLA_03", "ORV COMERCIO"]] as const) card.run(id, description, raw, "DEBIT", null);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -427,6 +431,12 @@ describe("company_web_lookup", () => {
     for (const [id, name] of [["t-card-r8-store", "PADARIA INVENTADA 0042"], ["t-card-r8-store-marker", "PADARIA INVENTADA 0042"], ["t-card-r8-phone", "LOJA CANARIO 1134567890"]]) {
       assert.equal((await run(id!)).searchedFor, name, id);
     }
+  });
+
+  it("round 8: finds a known one-word payee in any description once digits and signs are set apart from its letters", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r8-known-glued", "t-card-r8-known-sent", "t-card-r8-known-before", "t-card-r8-known-accent"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
+    assert.deepEqual(names, [], "nothing was searched");
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {
