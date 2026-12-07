@@ -1097,7 +1097,9 @@ describe("company_web_lookup", () => {
         [`Listed as ${base.slice(0, 3)} ${base.slice(3, 6)} ${base.slice(6)} ${check}.`, `Listed as ${LEFT}.`], [`Listed as ${base.slice(0, 3)}/${base.slice(3, 6)}_${base.slice(6)}·${check}.`, `Listed as ${LEFT}.`],
         [`CPF: ${base} (DV: ${check})`, `CPF: ${LEFT} (DV: ${check})`], [`See https://listing.example/q?doc=${base}&dv=${check}.`, `See https://listing.example/q?doc=${LEFT}&dv=${check}.`],
         [`See https://listing.example/q?doc=${base}&dv=${check} for the listing.`, `See https://listing.example/q?doc=${LEFT}&dv=${check} for the listing.`],
-        [`Call (11) 91234-5678 or see the CNPJ ${BAKERY}.`, `Call (${LEFT} or see the CNPJ ${LEFT}.`]] as const) {
+        // Round 4: a run joins digits through one sign at most, so the area code before ") " stays (it was left out with
+        // the number in round 3).
+        [`Call (11) 91234-5678 or see the CNPJ ${BAKERY}.`, `Call (11) ${LEFT} or see the CNPJ ${LEFT}.`]] as const) {
         for (const [id, kind, searchedFor] of [["t-trader", "individual", "Thessaly Brumwick"], ["t-card", "company", "LOJA CANARIO"]] as const) {
           const { output, ok } = await reply(summary, [{ title: "Invented", url: "https://bikes.example/tb" }])(id);
           assert.equal(ok, true, summary);
@@ -1108,8 +1110,14 @@ describe("company_web_lookup", () => {
       }
       // A run in full-width or Arabic-Indic digits is left out too; what is left still holds no other digit, so it is used.
       for (const summary of [`Documento ${wide}.`, `Documento ${arabic}.`]) assert.equal((await reply(summary)("t-trader")).output.summary, `Documento ${LEFT}.`, summary);
-      // Numbers shorter than nine digits stay: a year, a date, a short count.
-      assert.equal((await reply("Open since 2015, at 10/08/2026, with 12 staff.")("t-trader")).output.summary, "Open since 2015, at 10/08/2026, with 12 staff.");
+      // Numbers shorter than nine digits stay: a year, a date, a short count; and (round 4) numbers apart by more than
+      // one sign, which are not joined into one, so a business activity keeps its digits.
+      for (const kept of ["Open since 2015, at 10/08/2026, with 12 staff.", "In 2024\u20132025, 3D printing was its main business."]) {
+        for (const id of ["t-trader", "t-card"]) assert.equal((await reply(kept)(id)).output.summary, kept, `${id}: ${kept}`);
+      }
+      // A CPF whose groups are apart by longer gaps is not joined, but is still never returned: the answer is not used.
+      assert.equal((await reply(`Listed as ${listed.slice(0, 3)}. ${listed.slice(3, 6)}. ${listed.slice(6, 9)} - ${check}.`)("t-trader")).output.error,
+        "The web lookup's answer held a number that may be a person's CPF, so it was left out.");
       // Sources: the title, the URL, and the URL with its separators percent-encoded each hold the CPF; only the clean one stays.
       const cited = [
         { title: `Ficha CPF ${formatted}`, url: "https://listing.example/a" },

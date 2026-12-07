@@ -224,11 +224,12 @@ function decodings(text: string): { forms: string[]; exhausted: boolean } {
   }
   return { forms: [...forms, ...forms.filter((form) => form.includes("+")).map((form) => form.replace(/\+/g, " "))], exhausted };
 }
-/** A run of nine digits or more, in any script, each apart from the next by nothing or by characters that are neither
- * a letter nor a digit (dots, hyphens, slashes, spaces, any sign): a CPF's first nine digits are one, however written,
- * and so is any longer number (a phone number, a CNPJ, a reference). Classes that never overlap, so it never
- * backtracks far. */
-const LONG_NUMBER = String.raw`\p{N}(?:[^\p{L}\p{N}]*\p{N}){8,}`;
+/** A run of nine digits or more, in any script, each apart from the next by nothing or by one character that is neither
+ * a letter nor a digit (a dot, a hyphen, a slash, a space, a no-break space, a middle dot, any one sign): a CPF's first
+ * nine digits are one as it is written, and so is any longer number (a phone number, a CNPJ, a reference). A longer gap
+ * (", ") ends the run, so separate numbers in prose ("In 2024–2025, 3D printing") stay; a CPF written with longer gaps
+ * is still found by mayBeCpf, and the answer is then not used. Classes that never overlap, so it never backtracks far. */
+const LONG_NUMBER = String.raw`\p{N}(?:[^\p{L}\p{N}]?\p{N}){8,}`;
 const LONG_NUMBERS = new RegExp(LONG_NUMBER, "gu"), HOLDS_LONG_NUMBER = new RegExp(LONG_NUMBER, "u");
 /** What stands in a lookup's answer for each long number taken out of it. */
 export const NUMBER_LEFT_OUT = "[number left out]";
