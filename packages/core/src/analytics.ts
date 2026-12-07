@@ -380,7 +380,25 @@ function instalmentStart(text: string, instalment?: Instalment): number {
   if (!stated || !Number.isInteger(number) || Number(stated[2]) !== total) return plain;
   const start = Number(stated[1]) === number ? stated.index : stated[1]!.length === 2 && Number(stated[1]![1]) === number ? stated.index + 1 : -1;
   if (start < 0 || (plain >= 0 && plain !== start)) return plain;
-  return /\s*\p{Pd}\s*$|\.$/u.exec(text.slice(0, start))?.index ?? start;
+  return separatorStart(text, start);
+}
+
+/** Where the sign setting apart a marker at `start` begins: a dash with any whitespace on either side ("LOJA - 2/6"
+ * from the space after LOJA), else a dot just before it ("LOJA.2/6"), else `start`. One scan backwards from `start`, so a
+ * long run of whitespace is read once. */
+function separatorStart(text: string, start: number): number {
+  const space = (at: number) => /\s/u.test(text.charAt(at));
+  let at = start;
+  while (at > 0 && space(at - 1)) at--;
+  // A dash is one code point, which may take two code units.
+  const isDash = (from: number) => from >= 0 && /^\p{Pd}$/u.test(text.slice(from, at));
+  const dash = isDash(at - 1) ? 1 : isDash(at - 2) ? 2 : 0;
+  if (dash) {
+    at -= dash;
+    while (at > 0 && space(at - 1)) at--;
+    return at;
+  }
+  return start > 0 && text.charAt(start - 1) === "." ? start - 1 : start;
 }
 
 /** `description`, composed (NFC), with a trailing instalment marker set apart from what it is glued to by a space

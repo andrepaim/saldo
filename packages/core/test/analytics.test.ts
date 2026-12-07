@@ -106,6 +106,34 @@ describe("a card merchant's name without its instalment marker", () => {
     }
   });
 
+  it("round 8: sets a stated instalment marker apart in linear time, whatever whitespace or signs stand before it", () => {
+    const third = { number: 3, total: 10 }, timed = (label: string, read: () => unknown) => {
+      const started = performance.now();
+      read();
+      assert.ok(performance.now() - started < 1_000, `${label}: ${performance.now() - started} ms`);
+    };
+    const spaces = " ".repeat(100_000);
+    for (const text of [`PADARIA${spaces}03/10`, `PADARIA${spaces}-${spaces}03/10`, `PADARIA${" -".repeat(50_000)}03/10`, `PADARIA${spaces}.03/10`, `${spaces}03/10`]) {
+      timed(`clean ${text.slice(0, 12)}`, () => cleanMerchant(text, third));
+      timed(`detach ${text.slice(0, 12)}`, () => detachInstalment(text, third));
+    }
+    // The reviewer's read: Spending's merchant breakdown, the marker confirmed by the row's own metadata.
+    const db = openDatabase(":memory:");
+    try {
+      db.prepare("INSERT INTO items (id, raw_json, synced_at) VALUES ('item', '{}', '2026-08-05T00:00:00Z')").run();
+      db.prepare(`INSERT INTO accounts (id, item_id, type, subtype, name, balance, currency_code, raw_json, synced_at) VALUES ('visa', 'item', 'CREDIT', 'CREDIT_CARD', 'Visa', 0, 'BRL', ?, '2026-08-05T00:00:00Z')`)
+        .run(JSON.stringify({ creditData: { creditLimit: 1000 } }));
+      db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, description, amount, currency_code, category_name, transaction_type, status, raw_json, synced_at)
+        VALUES ('long', 'visa', '2026-07-10', ?, 20, 'BRL', 'Bakery', 'DEBIT', 'POSTED', ?, '2026-08-05T00:00:00Z')`)
+        .run(`PADARIA${" ".repeat(32_000)}03/10`, JSON.stringify({ creditCardMetadata: { installmentNumber: 3, totalInstallments: 10 } }));
+      let rows: Array<[string, number]> = [];
+      timed("Spending", () => { rows = getFlows(db, { from: "2026-07-01", to: "2026-07-31", direction: "spending", category: "Bakery" }).breakdown?.rows.map((row) => [row.label, row.count]) ?? []; });
+      assert.deepEqual(rows, [["PADARIA", 1]]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("round 8: keeps two merchants apart on Card Detail when only their raw descriptions name them, with the same instalment", () => {
     const db = openDatabase(":memory:");
     try {
