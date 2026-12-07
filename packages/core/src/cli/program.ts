@@ -383,7 +383,12 @@ export function createCoreProgram(): SaldoCli {
   ] as const) {
     batch.command(name).argument("<id>").option("-y, --yes", "skip confirmation").action(async (id, options, command) => {
       await confirm(`${verb} change batch ${id}`, options.yes, json(command));
-      print(action(db(command), id), json(command));
+      const result = action(db(command), id);
+      print(result, json(command));
+      const kept = result.keptCategories;
+      if (kept.length && !json(command)) {
+        printLine(`Kept the categor${kept.length === 1 ? "y" : "ies"} ${kept.join(", ")}, which this batch created. ${kept.length === 1 ? "It" : "Each"} can be deleted with saldo category delete if not needed.`);
+      }
     });
   }
 

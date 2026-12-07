@@ -293,8 +293,11 @@ them: it tells each one by the random `uid` the rule got when added, which no
 other rule is ever given (a batch applied before rules had one is matched by
 the rule's ID, creation time and columns). Likewise undo deletes a category
 the batch created only while nothing uses it and it still has the `uid` it got
-when created, so never one deleted and created again under the same name (a
-batch applied before categories had one deletes it by name).
+when created, so never one deleted and created again under the same name. A
+batch applied before categories had one keeps every category it created, since
+nothing tells them from ones created again since. The undone batch lists the
+categories undo left in `keptCategories`, and `batch undo` says so; each can
+be deleted with `category delete` if not needed.
 
 Categories: `category create <name>` adds one; `category delete <name> --yes`
 refuses imported categories and categories still in use: by a transaction's

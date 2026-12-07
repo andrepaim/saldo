@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { applyChangeBatch, createChangeBatch, getChangeBatch, undoChangeBatch } from "../src/changes.js";
+import { createCategory, deleteCategory } from "../src/categories.js";
+import { applyChangeBatch, applySingleChange, createChangeBatch, getChangeBatch, undoChangeBatch } from "../src/changes.js";
 import { listLocalRules } from "../src/local-rules.js";
 import { connectDatabase, openDatabase, openLedgerForWriting, type SqliteDatabase } from "../src/database.js";
 import { diagnoseSaldo } from "../src/doctor.js";
@@ -161,7 +162,7 @@ describe("core migrations", () => {
     } finally { migrated.close(); }
   });
 
-  it("gives every category an identity, and undoes a batch applied before categories had one as before (0010)", () => {
+  it("gives every category an identity, and undo keeps every category of a batch applied before categories had one (0010)", () => {
     const databasePath = path.join(scratch(), "finance.db");
     const db = openDatabase(databasePath);
     seed(db);
@@ -176,9 +177,18 @@ describe("core migrations", () => {
       const uids = migrated.prepare("SELECT uid FROM categories ORDER BY name").pluck().all() as string[];
       assert.ok(uids.length && uids.every((uid) => /^[0-9a-f]{32}$/.test(uid)) && new Set(uids).size === uids.length);
       assert.equal(migrated.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(draft.id), null);
-      // The category it created goes, by name, as before.
-      assert.equal(undoChangeBatch(migrated, draft.id).status, "undone");
-      assert.equal(migrated.prepare("SELECT COUNT(*) FROM categories WHERE name = 'Groceries'").pluck().get(), 0);
+      // Since the upgrade the category was replaced: the transaction's own category cleared, the category deleted and
+      // created again under the same name, and the transaction set back to it. Nothing tells the replacement from the
+      // category the batch created, so undo keeps it, and says so.
+      applySingleChange(migrated, "one", { category: null }, "cli");
+      deleteCategory(migrated, "Groceries");
+      createCategory(migrated, "Groceries");
+      const replacement = migrated.prepare("SELECT uid FROM categories WHERE name = 'Groceries'").pluck().get();
+      applySingleChange(migrated, "one", { category: "Groceries" }, "cli");
+      const undone = undoChangeBatch(migrated, draft.id);
+      assert.equal(migrated.prepare("SELECT uid FROM categories WHERE name = 'Groceries'").pluck().get(), replacement);
+      assert.deepEqual([undone.status, undone.keptCategories], ["undone", ["Groceries"]]);
+      assert.equal((migrated.prepare("SELECT effective_category AS category FROM classified_transactions WHERE id='one'").get() as { category: string }).category, "Food");
       assert.deepEqual(migrateDatabase(migrated), { applied: [], views: "unchanged" });
     } finally { migrated.close(); }
   });

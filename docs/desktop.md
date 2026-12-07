@@ -370,7 +370,10 @@ field by field: its category, its type, and whether it counts as spending.
   as they are now and asks you to check again, then apply.
 - **Discard** drops the proposal; nothing changes.
 - **Undo**, after Apply, puts the transactions back as they were, removes the
-  rules it added and the new categories nothing else uses. If one of the
+  rules it added and the new categories nothing else uses. A new category it
+  keeps (one still in use, or any created by a proposal applied with an older
+  version of Saldo) is named on the card, which says it can be deleted if it
+  is not needed. If one of the
   transactions was changed again since, Saldo refuses and says which. A rule
   that was changed since (from the command line) is left as it is, and the
   card says so.
@@ -833,7 +836,8 @@ write transaction and refuses with `CONFLICT` when the preview changed, and the
 card then shows the batch as it is now. Once applied, each rule records the
 `ruleId` and random `ruleUid` it added; once
 undone, `undo` says whether it was `removed`, or left because it had
-`changed` or been `deleted`. The page
+`changed` or been `deleted`, and the batch's `keptCategories` names the new
+categories undo left in place. The page
 decides the batch through the existing
 `apply`, `discard` and `undo` routes, which need the per-launch API token that
 only the window holds. Later turns resend text only, so the page ends each

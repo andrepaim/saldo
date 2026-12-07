@@ -110,6 +110,10 @@ export type ChangeBatch = {
   /** For a draft, the declared categories applying it would create now, found the way apply finds them; otherwise
    * none. What a person approving the draft is shown. */
   pendingCategories: string[];
+  /** For an undone batch, the categories it created that undo left and that are still there (see `undoChangeBatch`):
+   * one still in use, or every one of a batch applied before categories had a `uid`. Each can be deleted if not
+   * needed. Otherwise none. */
+  keptCategories: string[];
   sessionId: string | null;
   assistantMessageId: number | null;
   createdAt: string;
@@ -580,7 +584,7 @@ export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | nu
       session_id AS sessionId, assistant_message_id AS assistantMessageId,
       created_at AS createdAt, applied_at AS appliedAt, undone_at AS undoneAt, discarded_at AS discardedAt
     FROM change_batches WHERE id = ?
-  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "items" | "rules"> & { createdCategoriesJson: string; rulesJson: string } | undefined;
+  `).get(id) as Omit<ChangeBatch, "createdCategories" | "pendingCategories" | "keptCategories" | "items" | "rules"> & { createdCategoriesJson: string; rulesJson: string } | undefined;
   if (!row) return null;
   const { createdCategoriesJson, rulesJson, ...batch } = row;
   const rows = db.prepare(`SELECT transaction_id AS transactionId, before_json AS beforeJson, after_json AS afterJson, preview_json AS previewJson FROM change_batch_items WHERE batch_id = ? ORDER BY position`).all(id) as Array<Record<string, unknown>>;
@@ -592,9 +596,23 @@ export function getChangeBatch(db: SqliteDatabase, id: string): ChangeBatch | nu
     ...batch,
     createdCategories,
     pendingCategories: categories?.pending ?? [],
+    keptCategories: batch.status === "undone" ? keptCategories(db, id, createdCategories) : [],
     items,
     ...previewed,
   };
+}
+
+/** The `uid` of each category an applied batch created, by name, or null for a batch applied before categories had
+ * one (core migration 0010). */
+function createdCategoryUids(db: SqliteDatabase, id: string) {
+  return parseJson<Record<string, string> | null>(db.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(id) ?? "null");
+}
+
+/** Of the categories an undone batch created, those undo left and that are still there: each still in use then, or
+ * every one of a batch applied before categories had a `uid`. */
+function keptCategories(db: SqliteDatabase, id: string, created: string[]) {
+  const uids = createdCategoryUids(db, id);
+  return created.filter((name) => uids ? typeof uids[name] === "string" && db.prepare("SELECT 1 FROM categories WHERE uid = ?").get(uids[name]) !== undefined : findCategory(db, name) !== undefined);
 }
 
 export function listChangeBatches(db: SqliteDatabase, filters: { status?: string; source?: string; limit?: number } = {}) {
@@ -732,13 +750,12 @@ export function undoChangeBatch(db: SqliteDatabase, id: string, options: UndoCha
     }
     // The rules this batch added, each only while it is still as added; the others are left and reported.
     const rules = [...batch.rules].reverse().map((rule) => removeBatchRule(db, rule)).reverse();
-    // Only categories this batch created, each only while it is the very one created (by its uid; a batch applied
-    // before categories had one, by name) and nothing else refers to it.
-    const uids = parseJson<Record<string, string> | null>(db.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(id) ?? "null");
-    for (const category of batch.createdCategories) {
-      if (categoryInUse(db, category)) continue;
-      if (!uids) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE").run(category);
-      else if (typeof uids[category] === "string") db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE AND uid = ?").run(category, uids[category]);
+    // Only categories this batch created, each only while it is the very one created (by its uid) and nothing else
+    // refers to it. A batch applied before categories had one keeps them all: nothing tells a category it created from
+    // one deleted and created again under the same name since. `keptCategories` reports what stays.
+    const uids = createdCategoryUids(db, id);
+    if (uids) for (const category of batch.createdCategories) {
+      if (typeof uids[category] === "string" && !categoryInUse(db, category)) db.prepare("DELETE FROM categories WHERE name = ? COLLATE NOCASE AND uid = ?").run(category, uids[category]);
     }
     if (db.prepare("UPDATE change_batches SET status='undone', undone_at=?, rules_json=? WHERE id=? AND status='applied'").run(undoneAt, JSON.stringify(rules), id).changes !== 1) {
       throw new SaldoError("CONFLICT", `Only applied batches can be undone; this batch is ${requireBatch(db, id).status}.`);
