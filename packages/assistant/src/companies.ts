@@ -57,15 +57,22 @@ export const companyLookupTool = {
 type Party = { name?: unknown; documentNumber?: { type?: unknown; value?: unknown } | null } | null | undefined;
 type Counterparty = { kind: "company"; cnpj: string; name: string | null } | { kind: "individual" } | { kind: "unknown" };
 
+/** Whether money goes out (true), comes in (false) or neither can be told (null): a DEBIT goes out and a CREDIT comes in;
+ * with neither, the amount's sign says. The counterparty is the receiver of money going out and the payer of money coming in. */
+export function moneyGoesOut(row: { transaction_type: string | null; amount: number | null }): boolean | null {
+  const type = String(row.transaction_type ?? "").toUpperCase();
+  return type === "DEBIT" ? true : type === "CREDIT" ? false : typeof row.amount === "number" && row.amount !== 0 ? row.amount < 0 : null;
+}
+
 /** The counterparty's document, as the stored payment data gives it, and for a company the name stored beside it. A
  * document core's isPersonDocument calls a person's (typed CPF in any spelling, or, unless it is a valid CNPJ typed CNPJ
- * or untyped, 11 digits or a CPF) is an individual. Only a valid CNPJ is a company. The web lookup (web-lookup.ts) refuses a person by the same rule. */
+ * or untyped, 11 digits or a CPF) is an individual. Only a valid CNPJ is a company. The web lookup (web-lookup.ts) tells a person by the same rule, and may search a person paid by
+ * PIX or transfer by the receiver's name, never the CPF. */
 export function counterpartyDocument(row: { transaction_type: string | null; amount: number | null; payment_data_json: string | null }): Counterparty {
   let data: { payer?: Party; receiver?: Party } | null;
   try { data = JSON.parse(row.payment_data_json ?? "null"); } catch { return { kind: "unknown" }; }
   if (!data || typeof data !== "object") return { kind: "unknown" };
-  const type = String(row.transaction_type ?? "").toUpperCase();
-  const outgoing = type === "DEBIT" ? true : type === "CREDIT" ? false : typeof row.amount === "number" && row.amount !== 0 ? row.amount < 0 : null;
+  const outgoing = moneyGoesOut(row);
   if (outgoing === null) return { kind: "unknown" };
   const party = outgoing ? data.receiver : data.payer, document = party?.documentNumber;
   if (!document || typeof document !== "object") return { kind: "unknown" };

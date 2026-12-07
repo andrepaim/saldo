@@ -26,7 +26,7 @@ export type TurnErrorCode = "not_connected" | "quota" | "entitlement" | "unavail
  * `sources`: the web pages a company web lookup cited, which the page lists under the answer. */
 export type TurnEvent =
   | { type: "text"; delta: string }
-  | { type: "tool"; name: string; status: "started" | "done" | "failed" | "declined" }
+  | { type: "tool"; name: string; status: "started" | "done" | "failed" | "declined"; about?: "person" }
   | { type: "proposal"; batchId: string }
   | { type: "sources"; sources: Array<{ title: string; url: string }> }
   | { type: "done" }

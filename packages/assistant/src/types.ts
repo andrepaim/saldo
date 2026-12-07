@@ -11,12 +11,13 @@ export type AssistantAccount = {
 };
 
 /** What one turn streams: answer text as it arrives, the tools the model calls (`declined`: the tool answered without
- * doing its work, as a web lookup Saldo would not run for that transaction), the ID of each proposal it drafted
+ * doing its work, as a web lookup Saldo would not run for that transaction; `about: "person"`: a web lookup that searched
+ * the name of a person the owner paid, on its result), the ID of each proposal it drafted
  * (a change batch in the ledger, still a draft: the app shows it from the ledger and the person decides), the web pages
  * a company web lookup cited (https only, from the lookup's own citations), and a final `done` or `error`. */
 export type TurnEvent =
   | { type: "text"; delta: string }
-  | { type: "tool"; name: string; status: "started" | "done" | "failed" | "declined" }
+  | { type: "tool"; name: string; status: "started" | "done" | "failed" | "declined"; about?: "person" }
   | { type: "proposal"; batchId: string }
   | { type: "sources"; sources: Array<{ title: string; url: string }> }
   | { type: "done" }

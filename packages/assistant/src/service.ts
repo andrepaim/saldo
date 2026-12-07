@@ -36,7 +36,8 @@ export interface AssistantServiceOptions {
   /** Given, the model is offered company_lookup, which asks the public company registry about a CNPJ read from the
    * ledger. The host gives the network (`fetch`) and, only when the ledger may be written, the cache's connection. */
   companies?: CompanyLookupOptions;
-  /** True: the model is offered company_web_lookup, which sends one card purchase's merchant name from the ledger to a sealed web
+  /** True: the model is offered company_web_lookup, which sends one name from the ledger (a card purchase's merchant, or a
+   * person the owner paid by PIX or transfer) to a sealed web
    * search on the same ChatGPT plan (web-lookup.ts). Once the plan refuses web search, it is not offered again until
    * the service is made anew (the app restarts). */
   webLookup?: boolean;
@@ -112,9 +113,9 @@ export function createAssistantService(options: AssistantServiceOptions): Assist
       let webLookup: WebSearch | undefined;
       if (options.webLookup && !webRefused) {
         const search = createWebSearch({ provider, model, connectionId });
-        webLookup = async (name, lookupSignal) => {
+        webLookup = async (name, lookupSignal, subject) => {
           if (webRefused) return { ok: false, error: NOT_AVAILABLE, unsupported: true };
-          const outcome = await search(name, lookupSignal);
+          const outcome = await search(name, lookupSignal, subject);
           if (!outcome.ok && outcome.unsupported) webRefused = true;
           return outcome;
         };

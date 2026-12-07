@@ -171,7 +171,7 @@ export async function* runTurn(options: TurnOptions): AsyncGenerator<TurnEvent> 
         yield { type: "tool", name, status: "started" };
         const result = await tools.run(call, signal);
         if (signal.aborted) throw cancelled();
-        yield { type: "tool", name, status: !result.ok ? "failed" : result.declined ? "declined" : "done" };
+        yield { type: "tool", name, status: !result.ok ? "failed" : result.declined ? "declined" : "done", ...(result.person ? { about: "person" as const } : {}) };
         // Only the ID: the page reads the draft from the ledger itself, so no ledger text and nothing the model wrote
         // reaches it this way.
         if (result.proposal) yield { type: "proposal", batchId: result.proposal };

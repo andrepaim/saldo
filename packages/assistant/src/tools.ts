@@ -33,6 +33,8 @@ export interface ToolResult {
   sources?: WebSource[];
   /** The tool answered without doing its work: a web lookup Saldo declined for that transaction, which sent nothing. */
   declined?: boolean;
+  /** A web lookup that searched the name of a person the owner paid, not a card purchase's merchant: done or failed. */
+  person?: boolean;
 }
 
 export interface ToolBridgeOptions {
@@ -49,8 +51,8 @@ export interface ToolBridgeOptions {
   /** Given, the bridge offers `company_lookup` (companies.ts), which makes requests to the public company registry, so
    * it is not a registry capability. It reads in the read context; it saves answers only through `cache`. */
   companies?: CompanyLookupOptions;
-  /** Given, the bridge offers `company_web_lookup` (web-lookup.ts), which sends one card purchase's merchant name from the ledger to
-   * this sealed search. Not a registry capability either. */
+  /** Given, the bridge offers `company_web_lookup` (web-lookup.ts), which sends one name from the ledger (a card purchase's
+   * merchant, or a person the owner paid by PIX or transfer) to this sealed search. Not a registry capability either. */
   webLookup?: WebSearch;
 }
 
@@ -116,7 +118,7 @@ const issues = (error: z.ZodError) => error.issues.slice(0, 10).map((issue) => `
  * reported as such, the model again reading the result as it is. */
 interface OfferedTool {
   title: string; description: string; input: z.ZodObject; context: () => CapabilityContext; proposal: boolean;
-  run(args: unknown, context: CapabilityContext): Promise<{ value: unknown; proposal?: string; sources?: WebSource[]; failed?: boolean; declined?: boolean }>;
+  run(args: unknown, context: CapabilityContext): Promise<{ value: unknown; proposal?: string; sources?: WebSource[]; failed?: boolean; declined?: boolean; person?: boolean }>;
 }
 
 /** A bridge for one turn: it counts the proposals it drafted, so a host makes a new one for each question. */
@@ -179,13 +181,14 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
       try {
         // A draft is written before its call returns, so its ID is always waited for: the app must hear of every draft.
         const work = tool.run(parsed.data, ledger);
-        const { value, proposal, sources, failed, declined } = tool.proposal ? await work : await untilAborted(work, signal);
+        const { value, proposal, sources, failed, declined, person } = tool.proposal ? await work : await untilAborted(work, signal);
         if (proposal) { drafts.push(proposal); open?.add(proposal, options.turn); }
         const result = finish(value, !failed, proposal);
         // Checked again here, so whatever a tool returns, the page is only ever given https sources of bounded size.
         const shown = name === COMPANY_WEB_LOOKUP_TOOL && result.ok && Array.isArray(sources)
           ? sources.flatMap((source) => { const kept = typeof source?.url === "string" ? webSource(source.url, typeof source.title === "string" ? source.title : null) : null; return kept ? [kept] : []; }) : [];
-        return { ...result, ...(shown.length ? { sources: shown } : {}), ...(result.ok && declined ? { declined: true } : {}) };
+        return { ...result, ...(shown.length ? { sources: shown } : {}), ...(result.ok && declined ? { declined: true } : {}),
+          ...(name === COMPANY_WEB_LOOKUP_TOOL && person === true && !declined ? { person: true } : {}) };
       } catch (error) {
         if (error === STOPPED) return { ok: false, output: JSON.stringify(failure("INTERRUPTED", "The tool was stopped.")) };
         // A Saldo error is meant for the caller; anything else may carry internals, so it is not echoed.
