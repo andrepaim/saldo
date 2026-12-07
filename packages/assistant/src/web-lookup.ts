@@ -70,8 +70,17 @@ const NOT_A_PURCHASE = new RegExp([
   String.raw`invest|aplicacao|resgate|renda fixa|fixed income`,
   String.raw`refund|estorn|reembols|reimburs|devoluc|cancelad|cancelament|chargeback|\brevers(?:als?|ed|ao|oes)\b`,
 ].join("|"));
-/** Whether folded text says it is no purchase, by NOT_A_PURCHASE or the engine's reversal words. */
-const notAPurchase = (folded: string) => NOT_A_PURCHASE.test(folded) || refundWords.test(folded);
+/** Word starts that mark a return, a reversal or a cancellation, in Portuguese or English: any word, of letters alone
+ * (digits and signs set it apart, so "03DEVOLVIDA" and "Refunded03/10" count), that starts with one makes the text no
+ * purchase, whatever its ending (devolvido, devolvida, devolução, cancelled, canceled, cancellation, returned, reverso,
+ * reembolsado). This refuses some merchants too, a "REVERSO CAFE" or a shop called "RETURN": on purpose. The lookup is
+ * optional, so a purchase not searched costs little, while searching a return sends text whoever sent the money may
+ * have written. The classification engine's own refundWords stay as they are (whole words only). */
+const RETURN_STEMS = ["estorn", "devolu", "devolv", "cancel", "chargeback", "revers", "reembols", "refund", "return"];
+/** Whether folded text says it is no purchase, by NOT_A_PURCHASE, the engine's reversal words or a word starting with
+ * one of RETURN_STEMS. */
+const notAPurchase = (folded: string) => NOT_A_PURCHASE.test(folded) || refundWords.test(folded)
+  || letters(folded).split(" ").some((word) => RETURN_STEMS.some((stem) => word.startsWith(stem)));
 
 const input = z.object({ transactionId: z.string().trim().min(1).max(200).describe("a transaction's id, as a search result gives it") }).strict();
 
@@ -262,6 +271,9 @@ const fold = (value: string) => value.normalize("NFKD").replace(/\p{M}+/gu, "").
  * "12ORVELLA" and "ORVELLA-7" all read "orvella". */
 const letters = (value: string) => fold(value).replace(/[^\p{L}]+/gu, " ").trim();
 
+/** Whether text says it is no purchase: notAPurchase, or what core's Cards page lists as the issuer's fees or interest. */
+const notPurchase = (text: string) => notAPurchase(fold(text)) || isCardIssuerCharge("", fold(text));
+
 type LookupRow = {
   transaction_type: string | null; amount: number | null; payment_data_json: string | null; operation_type: string | null; account_type: string | null;
   description: string | null; description_raw: string | null; effective_description: string | null; classification: string | null; inferred_classification: string | null;
@@ -285,7 +297,7 @@ function cardPurchase(row: LookupRow): boolean {
   if (data !== null && (typeof data !== "object" || Array.isArray(data))) return false;
   const payment = (data ?? {}) as { paymentMethod?: unknown; payer?: unknown; receiver?: unknown };
   if (payment.payer || payment.receiver || payment.paymentMethod) return false;
-  const rail = (row.operation_type ?? "").trim().toUpperCase(), notPurchase = (text: string) => notAPurchase(fold(text)) || isCardIssuerCharge("", fold(text));
+  const rail = (row.operation_type ?? "").trim().toUpperCase();
   if (rail && rail !== "PAGAMENTO" && !(rail.startsWith("CARTAO") && !notPurchase(rail))) return false;
   // Each description also with its instalment marker set apart: one glued to a word ("CHARGEBACK03/10") hides it.
   const instalment: Instalment = { number: row.instalment_number, total: row.instalment_total };
@@ -314,7 +326,8 @@ export function searchedName(db: SqliteDatabase, transactionId: string): Searche
   const instalment: Instalment = { number: row.instalment_number, total: row.instalment_total };
   const original = lookupName(row.description_raw?.trim() ? row.description_raw : row.description ?? ""), line = cleanMerchant(original, instalment);
   const name = lookupName(line.slice(0, /[\uD800-\uDBFF]/.test(line.charAt(MAX_LOOKUP_NAME - 1)) ? MAX_LOOKUP_NAME - 1 : MAX_LOOKUP_NAME));
-  if (!/\p{L}/u.test(line)) return { kind: "unknown" };
+  // The text taken from the descriptions, before and after the marker is removed and once cut, is checked again.
+  if (!/\p{L}/u.test(line) || [original, line, name].some(notPurchase)) return { kind: "unknown" };
   const names = readRedactionNames(db), people = [...names.ownerNames, ...(names.personNames ?? [])];
   const known = [...new Set([...people.map(fold), ...people.map(letters)])].filter(Boolean);
   // A name of two words or more also counts inside a longer one ("PIX ENVIADO <name>"); a single word only alone.

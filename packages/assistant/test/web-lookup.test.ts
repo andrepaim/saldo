@@ -242,6 +242,15 @@ describe("company_web_lookup", () => {
     insert.run("t-pix-r8-one-word", "Pix enviado", null, "PIX", pix({ name: "ORVELLA", documentNumber: { type: "CPF", value: cpf("161803398") } }));
     for (const [id, description, raw] of [["t-card-r8-known-glued", "ORVELLA03/10", "ORV COMERCIO"], ["t-card-r8-known-sent", "LOJA ORV", "ORVELLA-7"],
       ["t-card-r8-known-before", "12ORVELLA", "ORV COMERCIO"], ["t-card-r8-known-accent", "ÓRVELLA_03", "ORV COMERCIO"]] as const) card.run(id, description, raw, "DEBIT", null);
+    // Round 8: a return or cancellation beside a neutral raw merchant, in the forms the reviewer sent and others a word
+    // start catches; one in the raw text that is sent; one only in the category; and merchants that must still be searched.
+    for (const [id, text] of [["t-card-r8-valor-devolvido", "VALOR DEVOLVIDO"], ["t-card-r8-compra-devolvida", "COMPRA DEVOLVIDA"], ["t-card-r8-cancelled", "CANCELLED PURCHASE"],
+      ["t-card-r8-canceled", "CANCELED ORDER"], ["t-card-r8-returned", "RETURNED ITEM"], ["t-card-r8-reembolsado", "REEMBOLSADO"], ["t-card-r8-digits-first", "03DEVOLVIDA"],
+      ["t-card-r8-reverso", "REVERSO"], ["t-card-r8-refunded", "Refunded03/10"]] as const) card.run(id, text, "LOJA CENTRAL", "DEBIT", null);
+    card.run("t-card-r8-raw-devolvido", "LOJA CENTRAL", "DEVOLVIDO03/10", "DEBIT", null);
+    card.run("t-card-r8-returns-category", "LOJA CENTRAL", null, "DEBIT", "Purchase returns");
+    card.run("t-card-r8-canela", "CANELA CAFE", null, "DEBIT", null);
+    card.run("t-card-r8-retro", "RETRO MODA", null, "DEBIT", null);
     db.close();
     read = () => ({ databasePath, redact: false, readOnly: null, db: () => openForReadTool(databasePath, [engineMigrations]) });
   });
@@ -437,6 +446,14 @@ describe("company_web_lookup", () => {
     const names: string[] = [], run = recorded(names);
     for (const id of ["t-card-r8-known-glued", "t-card-r8-known-sent", "t-card-r8-known-before", "t-card-r8-known-accent"]) assert.deepEqual(await run(id), { transactionId: id, kind: "individual" }, id);
     assert.deepEqual(names, [], "nothing was searched");
+  });
+
+  it("round 8: never searches a description, a category or the name it would send with a word that starts a return, reversal or cancellation", async () => {
+    const names: string[] = [], run = recorded(names);
+    for (const id of ["t-card-r8-valor-devolvido", "t-card-r8-compra-devolvida", "t-card-r8-cancelled", "t-card-r8-canceled", "t-card-r8-returned", "t-card-r8-reembolsado", "t-card-r8-digits-first",
+      "t-card-r8-reverso", "t-card-r8-refunded", "t-card-r8-raw-devolvido", "t-card-r8-returns-category"]) assert.deepEqual(await run(id), { transactionId: id, kind: "unknown" }, id);
+    assert.deepEqual(names, [], "nothing was searched");
+    for (const [id, name] of [["t-card-r8-canela", "CANELA CAFE"], ["t-card-r8-retro", "RETRO MODA"]]) assert.equal((await run(id!)).searchedFor, name, id);
   });
 
   it("cleans and bounds the name it searches, and takes one id per call", async () => {
