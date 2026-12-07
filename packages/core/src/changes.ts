@@ -548,12 +548,16 @@ function draftReattachment(db: SqliteDatabase, input: { candidateIds: number[]; 
       before: { category: preview.category, classification: preview.classification, excludeFromSpending: Boolean(preview.excludeFromSpending), note: before.note },
       after: effectiveAfter(preview, after), reattach: plan } };
   });
+  // A restored override's category is a canonical one, as sync makes it (seedCategories): one deleted since it was
+  // archived, as an undo does once nothing uses it, is declared, so Apply creates it, records its uid and shows it as
+  // pending, as it does a proposal's. Each item's fingerprint covers the category list, so it is still missing at Apply.
+  const declared = [...new Set(prepared.map((item) => item.after.category).filter((name): name is string => name !== null && name.trim() !== "" && !findCategory(db, name)))];
   const id = randomUUID();
   const createdAt = new Date().toISOString();
   const title = input.title?.trim() || `Re-attach decisions to ${plans.length} re-issued transaction${plans.length === 1 ? "" : "s"}`;
   db.transaction(() => {
-    db.prepare("INSERT INTO change_batches (id, title, summary, source, status, created_categories_json, created_at) VALUES (?, ?, ?, ?, 'draft', '[]', ?)")
-      .run(id, title.slice(0, 120), `Re-attachment candidates ${input.candidateIds.join(", ")}`.slice(0, 500), input.source ?? "cli", createdAt);
+    db.prepare("INSERT INTO change_batches (id, title, summary, source, status, created_categories_json, created_at) VALUES (?, ?, ?, ?, 'draft', ?, ?)")
+      .run(id, title.slice(0, 120), `Re-attachment candidates ${input.candidateIds.join(", ")}`.slice(0, 500), input.source ?? "cli", JSON.stringify(declared), createdAt);
     const insert = db.prepare("INSERT INTO change_batch_items (batch_id, transaction_id, position, before_json, after_json, preview_json) VALUES (?, ?, ?, ?, ?, ?)");
     for (const item of prepared) insert.run(id, item.transactionId, item.position, JSON.stringify(item.before), JSON.stringify(item.after), JSON.stringify(item.preview));
     const link = db.prepare("UPDATE reattachment_candidates SET batch_id=?, updated_at=? WHERE id=?");

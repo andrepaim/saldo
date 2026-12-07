@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
 import { countsAsSpendingSql, getOverview } from "../src/analytics.js";
 import { createCategory, deleteCategory, findCategory } from "../src/categories.js";
-import { applyChangeBatch, applySingleChange, type ChangeBatchInput, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../src/changes.js";
+import { applyChangeBatch, applySingleChange, type ChangeBatchInput, createChangeBatch, createReattachmentBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../src/changes.js";
 import { openDatabase } from "../src/database.js";
 import { runLocalDoctor } from "../src/doctor.js";
 import { SaldoError } from "../src/errors.js";
 import { addLocalRule, deleteLocalRule, listLocalRules } from "../src/local-rules.js";
+import { detachOverlays } from "../src/overlays.js";
+import { listReattachmentCandidates, recordReattachmentCandidates, type RemovedTransaction } from "../src/reattachment.js";
 
 // Invented descriptions only. The rows reuse the date and amounts of changes.test.ts's fixture.
 const CLEANER = "PIX ENVIADO INVENTED CLEANER";
@@ -382,6 +384,46 @@ describe("rules in a change batch", () => {
     assert.equal(findCategory(db, "Invented Desk")?.name, "Invented Desk");
     const recreated = db.prepare("SELECT uid FROM categories WHERE name = 'Invented Desk'").pluck().get();
     assert.ok(typeof recreated === "string" && recreated !== created);
+    assert.equal(integrity(), "pass");
+  });
+
+  it("creates, when re-attaching a re-issued transaction's own category, the category undo deleted meanwhile, and undo removes it again", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
+    applyChangeBatch(db, draft.id, { revision: draft.revision! });
+    // Another purchase, still pending, is given the category; the bank then posts it under a new ID, as sync archives it.
+    insert(db, "pending", "Invented desk shop", { rail: null });
+    applySingleChange(db, "pending", { category: "Invented Desk" }, "dashboard");
+    insert(db, "posted", "Invented desk shop", { rail: null });
+    const removed = db.prepare("SELECT id, transaction_date AS date, description, amount, transaction_type AS type, status FROM transactions WHERE id = 'pending'").get() as RemovedTransaction;
+    detachOverlays(db, "id = ?", ["pending"], "2026-08-02T00:00:00Z");
+    db.prepare("DELETE FROM transactions WHERE id = 'pending'").run();
+    assert.equal(recordReattachmentCandidates(db, { accountId: "bank", removed: [removed], added: ["posted"], detectedAt: "2026-08-02T00:00:00Z" }), 1);
+    // Nothing uses the category once the rule is gone, so undo deletes it.
+    undoChangeBatch(db, draft.id);
+    assert.equal(findCategory(db, "Invented Desk"), undefined);
+    assert.equal(integrity(), "pass");
+
+    const [candidate] = listReattachmentCandidates(db);
+    const reattach = createReattachmentBatch(db, { candidateIds: [candidate.id] });
+    assert.deepEqual(reattach.pendingCategories, ["Invented Desk"]);
+    const applied = applyChangeBatch(db, reattach.id);
+    assert.deepEqual(applied.createdCategories, ["Invented Desk"]);
+    assert.equal(shown(db, "posted").category, "Invented Desk");
+    assert.equal(integrity(), "pass");
+    const undone = undoChangeBatch(db, reattach.id);
+    assert.deepEqual([findCategory(db, "Invented Desk"), undone.keptCategories], [undefined, []]);
+    assert.equal(integrity(), "pass");
+  });
+
+  it("refuses to apply a change to a category deleted after it was drafted", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    createCategory(db, "Invented short-lived");
+    const draft = createChangeBatch(db, { title: "Gone", source: "cli", changes: [{ transactionId: "taxi", category: "Invented short-lived" }] });
+    deleteCategory(db, "Invented short-lived");
+    // Each item's fingerprint covers the category list.
+    assert.throws(() => applyChangeBatch(db, draft.id), /Transaction evidence changed after preview: taxi/);
+    assert.deepEqual([getChangeBatch(db, draft.id)!.status, shown(db, "taxi").category], ["draft", "Transport"]);
     assert.equal(integrity(), "pass");
   });
 
