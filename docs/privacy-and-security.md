@@ -543,7 +543,11 @@ so they never get web search. The lookup is sealed instead:
     can ride along, nor one spelled out in words, whatever word comes before
     it);
   - the name is the owner's (any spelling Saldo knows: the identity record and
-    owner aliases) or holds it, or holds the name of another person the ledger
+    owner aliases) or holds it as whole words, a one-word alias too (so
+    `Dandara (MEI)` is refused when `Dandara` is an alias); or it is, or holds,
+    a name the ledger shows on the owner's side of any payment (the payer of
+    money going out, the receiver of money coming in), which is never left out
+    as the receiver's own; or it holds the name of another person the ledger
     has seen paid to or from a CPF, compared folded and as its letters alone,
     as for a card purchase below (a name of two words or more also inside a
     longer one), the whole name and the name cut to 80 characters alike. The
@@ -554,9 +558,13 @@ so they never get web search. The lookup is sealed instead:
   - the documents are not whole on both sides, or may be the owner's: the
     receiver's must be a whole CPF (its digits alone, any script's decimal
     digits, Arabic-Indic say, read as ASCII digits, exactly eleven with a CPF's
-    valid check digits, and no character such as `*`, `x` or a bullet in place
-    of a digit); the payer's must be a whole CPF the same way or a whole valid
-    CNPJ, and not the receiver's; and the receiver's must be none of the
+    valid check digits, not one digit repeated such as all zeros, and
+    no character such as `*`, `x` or a bullet in place of a digit); the payer's
+    must be a whole CPF the same way or a whole valid CNPJ (never one of a
+    single repeated digit), and not the receiver's. A document that says the
+    label `CPF` before its value is read as a CPF, never as a CNPJ, on the
+    payer's side and in the owner's documents alike (only the label glued to
+    eleven bare digits and nothing else may still be a company's CNPJ); and the receiver's must be none of the
     identity documents Saldo stores for the owner (the identity record's tax
     number and document, an account's holder tax number), equal to one stored
     whole or matching, position by position, one stored masked or incomplete.
@@ -567,8 +575,8 @@ so they never get web search. The lookup is sealed instead:
   - any description, category (the bank's or the effective one), the PIX
     message, operation type or payment method plainly says a transfer between
     the owner's own accounts (`Same person transfer`, `mesma titularidade`,
-    `mesmo titular`, `conta propria`, `contas proprias`, `own account`);
-    wording that may say either, such as `entre contas`, is left to the
+    `mesmo titular`, `conta propria`, `contas proprias`, `own account`), each
+    as whole words, so `Own Accounting software` is not one; wording that may say either, such as `entre contas`, is left to the
     documents and names;
   - any description (the bank's, its raw one, an enrichment's), category (the
     bank's or the effective one), the PIX message, the operation type or the
@@ -607,7 +615,8 @@ so they never get web search. The lookup is sealed instead:
   common name gives wrong matches: the answer is a hint to confirm, never a
   fact. An answer for a person that reports no web search that completed (none at
   all, or only one that failed, only started, or gave no status and no
-  action the API declares as a search, an opened page or a find) is not used: it is a lookup
+  action type, exactly as written, that the API declares as a search, an
+  opened page or a find) is not used: it is a lookup
   error, so the person is never told the web was searched. The
   limits, errors, Stop and the plan's refusal of web search work as for a card
   purchase.
@@ -682,18 +691,23 @@ so they never get web search. The lookup is sealed instead:
   dropped, and such a title is replaced by the site's name, so the masking of
   file paths in tool results never changes it: the model and the person get
   the same list. No CPF comes back either, for a person or a card purchase.
-  Every number of nine digits or more in an answer, its digits apart by any
-  sign or space or none, in any script, is left out and shown as `[number
-  left out]`: a CPF's first nine digits are such a number however they are
-  written, so no CPF survives it, even with its check digits given apart
-  (`doc=…&dv=…`, "DV: 25"). An answer that, once that is done, still may hold
+  Every CPF written with some of its digits masked (`***.982.247-**`,
+  `529.***.***-25`, with `*`, `x`, a bullet, `#` or `_`) is left out of an
+  answer and a source's title first, so two masked fields never add up to a
+  whole CPF. Then every number of nine digits or more in an answer, its digits
+  apart by one sign or space or none, in any script, is left out and shown as
+  `[number left out]`: a CPF's first nine digits are such a number as it is
+  normally written, even with its check digits given apart (`doc=…&dv=…`,
+  "DV: 25"), while numbers apart by a longer gap, such as "2024–2025, 3D", stay. An answer that, once that is done, still may hold
   a CPF (such a number once percent-decoded, a CPF read as text with
   full-width digits folded, or any eleven digits in a row with a CPF's check
   digits once every sign is removed) is a lookup error ("The web lookup's
   answer held a number that may be a person's CPF, so it was left out."), and
   a source whose title or address holds such a number or may hold a CPF is
   dropped. Both are read as given and percent-decoded up to three times
-  (`%2E` for a dot, `%252E` for one escaped twice). Near the end of a question's limit on tool results, a lookup
+  (`%2E` for a dot, `%252E` for one escaped twice), each escape on its own so
+  a stray `%` ("90% sure") changes nothing; text that would still change after
+  a third decoding counts as holding a CPF. Near the end of a question's limit on tool results, a lookup
   result that does not fit loses sources until it does, and the person is
   shown only those the model was given. A source opens in the
   system browser, never in the app window. The chat still renders no link or
@@ -726,6 +740,10 @@ What this does not protect against:
   wrong or written to mislead; the category is a suggestion in a proposal that
   the person still applies or not. A cited page opened in the browser is an
   ordinary web visit.
+- **A CPF in Portuguese number words.** A receiver's name with three or more
+  words for single digits is not searched, but one that reads a CPF in larger
+  numbers (`cem`, `duzentos`, `oitenta e oito`) can be sent, and a CPF
+  written in words in an answer is not recognized.
 - **A person's own name as a merchant.** A small trader can take card
   payments under their own name; when Saldo has never seen that name paid to a
   CPF and no CPF is in it, it cannot tell, and the name is searched.

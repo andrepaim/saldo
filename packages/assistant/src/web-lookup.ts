@@ -18,7 +18,8 @@
  * A person the owner paid by PIX or transfer (money going out to a CPF counterparty, personSearched) may be searched by
  * the one name the bank stored for the receiver, to find whether a business trades under it (many people paid so are
  * sole traders, professionals or service providers). Never the CPF, a description or the PIX message, and never a name
- * with a digit in it, the word CPF or digits spelled out, the payer's, the owner's or another person's the ledger knows,
+ * with a digit in it, the word CPF or digits spelled out, the payer's, the owner's (a name on the owner's side of any
+ * payment included) or another person's the ledger knows,
  * nor unless both documents are whole (the receiver's a whole CPF, the payer's a whole CPF or CNPJ, two different ones)
  * and the receiver's may be none of the owner's, nor money coming in or a payment that is not an expense or whose rail
  * does not say PIX or transfer. A payment that plainly says a transfer between the owner's own accounts, a bill, a
@@ -34,7 +35,7 @@
  * citations, never from its text. Limits enforced here, on the stream: a response that reports more than three searches
  * is rejected (OpenAI runs the searches; Saldo cannot cap how many), and so is one over a byte or item budget, an answer
  * over its length or past a deadline, and a person's answer that reports no search that completed; the turn's Stop ends it. Every
- * run of nine digits or more in an answer is taken out, an answer that still may hold a CPF is never returned, and nor is
+ * masked CPF and every run of nine digits or more in an answer is taken out, an answer that still may hold a CPF is never returned, and nor is
  * a source whose title or URL holds such a run or a CPF. Anything unexpected is a lookup error, never a failure of
  * the turn.
  */

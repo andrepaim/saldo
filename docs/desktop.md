@@ -1183,17 +1183,23 @@ receiver's document is a whole CPF (`wholeCpf`: core's `documentDigitsOf`,
 NFKC and any script's decimal digit as its ASCII digit, gives exactly eleven
 digits with core's `validCpf` check digits, and `bareDocument`, the value with
 a leading `CPF` label and its separators dropped, is those digits and nothing
-else, so no mask); the payer's is a whole CPF the same way or a whole valid
-CNPJ (`normalizeCnpj`), and not the receiver's; the receiver's CPF is none of
+else, so no mask, and not one digit repeated, such as all zeros); the
+payer's is a whole CPF the same way or a whole valid CNPJ (`normalizeCnpj`,
+which refuses one repeated character), never one labelled `CPF`
+(`labelledCpf`: the label before its value, except glued to eleven bare
+digits and nothing else, which stays readable as an alphanumeric CNPJ), and
+not the receiver's; the receiver's CPF is none of
 core's `ownerDocuments` (`identities.tax_number`, `identities.document`,
 `accounts.tax_number`, as stored) by `mayBeOwners`: equal to one held whole
 (eleven digits or more once bare), or `compatible` position by position with
 one masked or incomplete (a pattern of another length: each run of visible
-digits found in it), a whole CNPJ never counting; no
+digits found in it), a whole CNPJ never counting unless it is labelled
+`CPF`, when it is compared as a CPF; no
 description, category, PIX `reason`, `operation_type` or payment method
 matches `OWN_TRANSFER` (core's `SAME_OWNER_TRANSFER_PHRASES`, `mesmo
-titular`, `conta propria`, `contas proprias`, `own account`, words apart or
-joined; nothing that may say either, such as `entre contas`) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
+titular`, `conta propria`, `contas proprias`, `own account(s)`, words apart or
+joined, each ending at a word boundary, so `Own Accounting software` is not
+one; nothing that may say either, such as `entre contas`) or `NOT_A_TRANSFER` (the card path's `BILL_WORDS`,
 `TAX_WORDS`, `CASH_WORDS`, `FEE_WORDS`, `cash` and `troco` as a word start, so
 `PIX_TROCO` and `PIX_SAQUE` are refused, read as `notPurchase` reads text);
 the view's
@@ -1209,10 +1215,15 @@ fewer than three words for digits (`spellsDigits`: `NUMBER_WORDS`, zero to nine
 in Portuguese and English, `um`/`uma`, `dois`/`duas` and `tres` included,
 counted among its folded words of letters alone); not the owner's or another person's name
 by `knownPersonTest` (the card path's matcher, folded and as letters alone,
-a name of two words or more also inside a longer one) over the payer's name, `ownerNames` and
+a name of two words or more also inside a longer one) over the payer's name,
+`ownerSideNames` (the payer's name of every payment going out and the
+receiver's of every payment coming in, by `moneyGoesOut`'s rule, never
+exempted), `ownerNames` and
 `personNames` minus the receiver's own whole name (as stored and as one line,
 never its cut form) in its folded and letters forms, since `personNames` (every
-name paid to or from a CPF) always holds it, checked against the name as stored,
+name paid to or from a CPF) always holds it, and with `ownerNames` also by
+`holdsNameTest` (as whole words, a one-word alias too, so `Dandara (MEI)` is
+refused with the alias `Dandara`), checked against the name as stored,
 as a line and once cut; and no description, category, PIX `reason`,
 `operation_type` or payment method that `readsAsReturn` (the card path's
 `REFUND_WORDS` with, for a person only, `restitui`, `restitution` and
@@ -1225,7 +1236,8 @@ direction rules whatever the words.
 `createWebSearch` returns a person's completed answer with no
 `web_search_call` that completed (`completedSearch`: in the completed list
 and the items `response.output_item.done` streamed together, one whose
-`status` is `completed`, or that has no `status` and whose action type is one
+`status` is `completed`, or that has no `status` and whose action type, as
+given and never cleaned (`search!` does not count), is one
 of `WEB_SEARCH_ACTIONS` in `chatgpt/protocol.ts`, the types the Responses API
 declares for web work: `search`, `open_page`, `find`; one `failed`, only
 started, with no status and any other action or none, or known only from a
@@ -1235,15 +1247,21 @@ status, still counts toward `MAX_SEARCHES`. `lookupCompanyOnWeb` then calls the
 search with subject `"person"` and returns `{ kind: "individual",
 searchedFor, summary, sources, note: PERSON_NOTE }` (many people share a name;
 ask the owner before categorizing on it), or the lookup's error. For a person
-and a card purchase alike, `lookupCompanyOnWeb` replaces every run of nine
-digits or more in a summary (`LONG_NUMBER`: `\p{N}` digits, each apart from
-the next by nothing or by characters that are neither a letter nor a digit,
-so a CPF's first nine digits however written, and any longer number) with
-`NUMBER_LEFT_OUT` (`[number left out]`), and then gives the error
+and a card purchase alike, `lookupCompanyOnWeb` replaces every masked CPF in
+a summary (`MASKED_CPF`: a CPF's 3-3-3-2 shape whose places are digits or the
+mask characters `*`, `x`, `X`, `•`, `#`, `_`, hiding at least one digit, such
+as `***.982.247-**`), and then every run of nine digits or more
+(`LONG_NUMBER`: `\p{N}` digits, each apart from the next by nothing or by one
+character that is neither a letter nor a digit, so a CPF's first nine digits
+as written, and any longer number; a longer gap such as `, ` ends the run)
+with `NUMBER_LEFT_OUT` (`[number left out]`), and then gives the error
 `MAY_HOLD_CPF` when `mayHoldNumber` flags what is left: any of its `decodings`
-(as given and percent-decoded up to three times, stopping once stable and
+(as given and percent-decoded up to three times, each run of valid escapes
+decoded on its own so a stray `%` changes nothing, stopping once stable and
 never throwing, each also with `+` read as a space) that still holds such a
-run, or that `containsCpf` (NFKC) or `mayHoldCpf` flags. `webSource` drops a
+run or a masked CPF, or that `containsCpf` (NFKC) or `mayHoldCpf` flags, and
+any text that still changes after the third decoding. `webSource` takes the
+masked CPFs out of a citation's title first, then drops a
 citation whose title, or whose URL as given or serialized, `mayHoldNumber`
 flags; a URL part that only says `cpf`, with no long number, is a source like
 any other (`/empresa/cpfl-energia`). The bridge
