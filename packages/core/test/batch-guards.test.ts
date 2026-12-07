@@ -67,7 +67,7 @@ describe("change batch guards", () => {
       const batch = applySingleChange(db, "one", { note: "Guarded" }, "cli");
       addChangeBatchGuard(db, batch.id, OWNER, MESSAGE);
       applySingleChange(db, "one", { note: "Later edit" }, "cli");
-      assert.throws(() => undoChangeBatch(db, batch.id, { owner: OWNER }), /changed after this batch was applied/);
+      assert.throws(() => undoChangeBatch(db, batch.id, { owner: OWNER }), /A later change to this transaction is still applied: “Edit transaction one”/);
       assert.equal(guardCount(db), 1);
     } finally { db.close(); }
   });

@@ -361,8 +361,11 @@ Rules are listed under **Remember for next time**, each in plain words, such
 as **Always** "Pix enviado Example Person" → Health, with how many
 transactions it matches now and how many of those will change (one whose
 category you set yourself, or that the proposal itself changes, keeps that
-category), and the latest of them, folded, each with what applying changes
-field by field: its category, its type, and whether it counts as spending.
+category), and the latest of them, folded, each with what applying the
+proposal changes field by field: its category, its type, and whether it counts
+as spending. Below that, where it tells more, is the rule's own part: a change
+the proposal's other rules make without it, a category or type the transaction
+keeps, or a change the proposal itself lists above.
 
 - **Apply** makes the changes and adds the rules. If a transaction changed
   after the proposal was made, or Saldo got a rule for the same description
@@ -378,7 +381,9 @@ field by field: its category, its type, and whether it counts as spending.
   is not needed. For a proposal applied with an older version, Saldo cannot
   tell its category from one created again under the same name since, so the
   card only says it left the category of that name in place. If one of the
-  transactions was changed again since, Saldo refuses and says which. A rule
+  transactions was changed again since by a change that is still applied, even
+  one that set it back to what the proposal set, Saldo refuses and names that
+  change: undo it first. A rule
   that was changed since (from the command line) is left as it is, and the
   card says so.
 

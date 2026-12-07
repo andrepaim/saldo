@@ -390,6 +390,38 @@ describe("rules in a change batch", () => {
     assert.equal(integrity(), "pass");
   });
 
+  it("refuses to undo a batch while a later change to one of its transactions is still applied, even one back to the same value", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    // The reviewer's sequence: a proposal sets the taxi to Desk; the dashboard sets Food, then Desk again.
+    const first = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [{ transactionId: "taxi", category: "Invented Desk" }] });
+    const applied = applyChangeBatch(db, first.id);
+    const food = applySingleChange(db, "taxi", { category: "Food" }, "dashboard");
+    const desk = applySingleChange(db, "taxi", { category: "Invented Desk" }, "dashboard");
+    // Apply times say the order, even within one millisecond.
+    assert.ok(applied.appliedAt! < food.appliedAt! && food.appliedAt! < desk.appliedAt!);
+    const later = (batch: { id: string }) => (error: unknown) => conflict(/^A later change to this transaction is still applied: “Edit transaction taxi” \(batch [0-9a-f-]+\)\. Undo that one first\. Nothing was changed\.$/)(error)
+      && (error as SaldoError).details !== undefined && (error as { details: { batchId: string } }).details.batchId === batch.id;
+    assert.throws(() => undoChangeBatch(db, first.id), later(desk));
+    assert.deepEqual([getChangeBatch(db, first.id)!.status, shown(db, "taxi").category, findCategory(db, "Invented Desk")?.name], ["applied", "Invented Desk", "Invented Desk"]);
+    assert.throws(() => undoChangeBatch(db, food.id), later(desk));
+    assert.equal(integrity(), "pass");
+    // Undone latest first, each one goes.
+    undoChangeBatch(db, desk.id);
+    assert.equal(shown(db, "taxi").category, "Food");
+    undoChangeBatch(db, food.id);
+    undoChangeBatch(db, first.id);
+    assert.deepEqual([shown(db, "taxi").category, findCategory(db, "Invented Desk")], ["Transport", undefined]);
+    assert.equal(integrity(), "pass");
+  });
+
+  it("lets a later change that was itself undone no longer block undo", () => {
+    const first = applySingleChange(db, "taxi", { category: "Health" }, "dashboard");
+    const food = applySingleChange(db, "taxi", { category: "Food" }, "dashboard");
+    undoChangeBatch(db, food.id);
+    assert.equal(undoChangeBatch(db, first.id).status, "undone");
+    assert.equal(shown(db, "taxi").category, "Transport");
+  });
+
   it("creates, when re-attaching a re-issued transaction's own category, the category undo deleted meanwhile, and undo removes it again", () => {
     const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
     const draft = createChangeBatch(db, { title: "Desk", source: "advisor", createCategories: ["Invented Desk"], changes: [], rules: [{ description: CLEANER, category: "Invented Desk" }] });
@@ -416,6 +448,39 @@ describe("rules in a change batch", () => {
     assert.equal(integrity(), "pass");
     const undone = undoChangeBatch(db, reattach.id);
     assert.deepEqual([findCategory(db, "Invented Desk"), undone.keptCategories], [undefined, []]);
+    assert.equal(integrity(), "pass");
+  });
+
+  it("refuses at Apply a re-attachment drafted by an older version without the category it restores, and a fresh draft works", () => {
+    const integrity = () => runLocalDoctor(db).find((check) => check.id === "categories.integrity")!.status;
+    // The reviewer's sequence: a pending purchase's own category is archived when the bank posts it under a new ID, and
+    // the category, unused since, is deleted before the re-attachment is drafted.
+    createCategory(db, "Invented Desk");
+    insert(db, "pending", "Invented desk shop", { rail: null });
+    applySingleChange(db, "pending", { category: "Invented Desk" }, "dashboard");
+    insert(db, "posted", "Invented desk shop", { rail: null });
+    const removed = db.prepare("SELECT id, transaction_date AS date, description, amount, transaction_type AS type, status FROM transactions WHERE id = 'pending'").get() as RemovedTransaction;
+    detachOverlays(db, "id = ?", ["pending"], "2026-08-02T00:00:00Z");
+    db.prepare("DELETE FROM transactions WHERE id = 'pending'").run();
+    assert.equal(recordReattachmentCandidates(db, { accountId: "bank", removed: [removed], added: ["posted"], detectedAt: "2026-08-02T00:00:00Z" }), 1);
+    deleteCategory(db, "Invented Desk");
+    assert.equal(integrity(), "pass");
+
+    // Written as the older version wrote it: no declared category.
+    const [candidate] = listReattachmentCandidates(db);
+    const old = createReattachmentBatch(db, { candidateIds: [candidate.id] });
+    db.prepare("UPDATE change_batches SET created_categories_json = '[]' WHERE id = ?").run(old.id);
+    assert.deepEqual(getChangeBatch(db, old.id)!.pendingCategories, []);
+    assert.throws(() => applyChangeBatch(db, old.id), conflict(/The category Invented Desk no longer exists, and this draft does not create it\. Nothing was changed\. Discard this draft and make it again\./));
+    assert.deepEqual([getChangeBatch(db, old.id)!.status, shown(db, "posted").category, findCategory(db, "Invented Desk")], ["draft", "Food", undefined]);
+    assert.equal(listReattachmentCandidates(db)[0].state, "ready");
+    assert.equal(integrity(), "pass");
+
+    discardChangeBatch(db, old.id);
+    const fresh = createReattachmentBatch(db, { candidateIds: [candidate.id] });
+    assert.deepEqual(fresh.pendingCategories, ["Invented Desk"]);
+    applyChangeBatch(db, fresh.id);
+    assert.equal(shown(db, "posted").category, "Invented Desk");
     assert.equal(integrity(), "pass");
   });
 

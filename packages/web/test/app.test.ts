@@ -37,6 +37,18 @@ describe("change API", () => {
     assert.equal((await app.inject({ method: "GET", url: "/api/transactions/txn" })).json().category, "Shopping");
   });
 
+  it("refuses to undo an edit while a later edit to the same transaction is still applied, and says which", async () => {
+    const edit = async (category: string) => (await app.inject({ method: "PATCH", headers: { "x-saldo-request": "1" }, url: "/api/transactions/txn", payload: { category } })).json().batchId as string;
+    const undo = (id: string) => app.inject({ method: "POST", headers: { "x-saldo-request": "1" }, url: `/api/change-batches/${id}/undo` });
+    const first = await edit("Groceries"), second = await edit("Shopping"), third = await edit("Groceries");
+    const refused = await undo(first);
+    assert.deepEqual([refused.statusCode, refused.json().code, refused.json().details.batchId], [409, "CONFLICT", third]);
+    assert.match(refused.json().error, /^A later change to this transaction is still applied: “.+” \(batch .+\)\. Undo that one first\. Nothing was changed\.$/);
+    assert.equal((await app.inject({ method: "GET", url: "/api/transactions/txn" })).json().category, "Groceries");
+    for (const id of [third, second, first]) assert.equal((await undo(id)).json().status, "undone");
+    assert.equal((await app.inject({ method: "GET", url: "/api/transactions/txn" })).json().category, "Shopping");
+  });
+
   it("reads a draft's rules with what each matches now, from the ledger, and applies and undoes them", async () => {
     const draft = createChangeBatch(db, { title: "Remember the shop", source: "advisor", changes: [], rules: [{ description: "shop", category: "Groceries" }] });
     const read = await app.inject({ method: "GET", url: `/api/change-batches/${draft.id}` });

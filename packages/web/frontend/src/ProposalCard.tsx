@@ -89,25 +89,34 @@ const matchCount = ({ count, changes, own, proposal }: NonNullable<Rule["preview
   own ? `${own === 1 ? "1 keeps the category or type set for it" : `${own} keep the category or type set for them`}.` : "",
   proposal ? `${proposal === 1 ? "1 is" : `${proposal} are`} already changed above.` : "",
 ].filter(Boolean).join(" ");
-// What applying does to a matched transaction, field by field, as the server worked it out with the ledger's own rules:
-// a rule's type can move the category and whether it counts as spending too, and a category the transaction has of its
-// own can keep its type. Each field is said once: what the rule moves, what the transaction keeps, what the proposal's
-// own change (in the table above) sets.
+// What applying the whole proposal does to a matched transaction, field by field, as the server worked it out with the
+// ledger's own rules: a rule's type can move the category and whether it counts as spending too. "No change" only when
+// Apply changes none of them.
 const typeOf = (value: string) => CLASSIFICATIONS[value] ?? value;
+const MATCH_FIELDS = ["category", "classification", "excludedFromSpending"] as const;
 const FIELD_NAMES: Record<MatchField, string> = { category: "category", classification: "type", excludedFromSpending: "counting as spending" };
 const MOVES: Record<MatchField, (match: RuleMatch) => string> = {
   category: (match) => `${match.category} → ${match.after.category}`,
   classification: (match) => `${typeOf(match.classification)} → ${typeOf(match.after.classification)}`,
   excludedFromSpending: (match) => match.after.excludedFromSpending ? "no longer counted as spending" : "counted as spending",
 };
-const outcomeOf = (match: RuleMatch) => {
-  const parts = (["category", "classification", "excludedFromSpending"] as const).flatMap((field) => {
-    const said = match.fields?.[field];
-    return said === "change" ? (match[field] !== match.after[field] ? [MOVES[field](match)] : [])
-      : said === "own" ? [`keeps its own ${FIELD_NAMES[field]}`] : said === "proposal" ? [`${FIELD_NAMES[field]} changed above`] : [];
-  });
-  const text = parts.join("; ");
-  return text ? text[0].toUpperCase() + text.slice(1) : "No change";
+const capital = (text: string) => text && text[0].toUpperCase() + text.slice(1);
+const fieldList = (fields: MatchField[]) => {
+  const names = fields.map((field) => FIELD_NAMES[field]);
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+};
+const outcomeOf = (match: RuleMatch) => capital(MATCH_FIELDS.filter((field) => match[field] !== match.after[field]).map((field) => MOVES[field](match)).join("; ")) || "No change";
+// This rule's part in it, said apart from the outcome, and only where the outcome alone does not tell it: a field the
+// proposal's other rules move anyway (so this one is not credited with it), what the transaction keeps of its own, and
+// what the proposal's own change (in the table above) sets.
+const creditOf = (match: RuleMatch) => {
+  const moved = MATCH_FIELDS.filter((field) => match[field] !== match.after[field]);
+  const others = moved.filter((field) => !match.fields?.[field]), mine = moved.filter((field) => match.fields?.[field] === "change");
+  return capital([
+    others.length ? `its ${fieldList(others)} change${others.length === 1 ? "s" : ""} without this rule too` : "",
+    others.length && mine.length ? `this rule changes its ${fieldList(mine)}` : "",
+    ...MATCH_FIELDS.map((field) => match.fields?.[field] === "own" ? `keeps its own ${FIELD_NAMES[field]}` : match.fields?.[field] === "proposal" ? `${FIELD_NAMES[field]} changed above` : ""),
+  ].filter(Boolean).join("; "));
 };
 // What undo did to a rule it did not remove.
 const LEFT: Record<Exclude<RuleUndo, "removed">, string> = { changed: "Left as it is.", deleted: "It had already been deleted." };
@@ -134,7 +143,7 @@ function RuleRow({ rule, open }: { rule: Rule; open: boolean }) {
           <td className="chat-proposal-date">{match.date ? day(match.date) : ""}</td>
           <td>{match.description || "Transaction"}</td>
           <td className="amount">{match.currency ? moneyLabel(match.amount, match.currency) : match.amount.toFixed(2)}</td>
-          <td>{outcomeOf(match)}</td>
+          <td><span className="chat-proposal-outcome">{outcomeOf(match)}</span>{creditOf(match) && <span className="chat-proposal-credit">{creditOf(match)}</span>}</td>
         </tr>)}</tbody>
       </table>
     </div>}

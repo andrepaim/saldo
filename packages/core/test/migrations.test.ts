@@ -179,12 +179,14 @@ describe("core migrations", () => {
       assert.equal(migrated.prepare("SELECT created_category_uids_json FROM change_batches WHERE id = ?").pluck().get(draft.id), null);
       // Since the upgrade the category was replaced: the transaction's own category cleared, the category deleted and
       // created again under the same name, and the transaction set back to it. Nothing tells the replacement from the
-      // category the batch created, so undo keeps it, and says so.
-      applySingleChange(migrated, "one", { category: null }, "cli");
+      // category the batch created, so undo keeps it, and says so. The later edits are undone first, latest first, as
+      // undo asks while they are still applied.
+      const cleared = applySingleChange(migrated, "one", { category: null }, "cli");
       deleteCategory(migrated, "Groceries");
       createCategory(migrated, "Groceries");
       const replacement = migrated.prepare("SELECT uid FROM categories WHERE name = 'Groceries'").pluck().get();
-      applySingleChange(migrated, "one", { category: "Groceries" }, "cli");
+      const setBack = applySingleChange(migrated, "one", { category: "Groceries" }, "cli");
+      for (const later of [setBack, cleared]) undoChangeBatch(migrated, later.id);
       migrated.close();
       // The command line names it neutrally: it cannot tell whether the batch created it.
       const undo = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, "batch", "undo", draft.id, "--yes"], { cwd: path.resolve("."), encoding: "utf8" });
