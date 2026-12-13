@@ -10,6 +10,11 @@ export const INVENTED_TOKEN = "invented-launch-token-5d1c9e";
 export const INVENTED_CLIENT_ID = "invented-client-0000-7b2e";
 export const INVENTED_SECRET = "InventedPluggySecretWq7Zr3";
 
+export const LOG_MARKERS = {
+  QUESTION: "InventedQuestionQx", ANSWER: "InventedAnswerQx", THROWN: "InventedThrownQx",
+  EVENT_ERROR: "InventedEventErrorQx", HISTORY: "InventedHistoryQx",
+};
+
 export function fakeSync() {
   let status: SyncStatus = { configured: false, running: false, lastRun: null, lastSuccessAt: null, nextRunAt: "2026-09-02T09:00:00.000Z", schedule: { kind: "interval", hours: 24 } };
   const calls = { runs: 0, tests: [] as PluggyAccess[], schedules: [] as SyncSchedule[] };

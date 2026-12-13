@@ -56,15 +56,11 @@ describe("built-artifact smoke script", () => {
     for (const [stall, answer] of [["response", () => {}], ["body", (socket: net.Socket) => socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"ok":')]] as const) {
       const requests: string[] = [];
       const stalled = await occupy((socket) => {
-        // Aborting the deliberately stalled fetch can reset the peer on Windows.
-        // The assertions below still require a health request and the exact timeout.
+        // Aborting a stalled fetch at its deadline can reset the server socket on Windows.
         socket.on("error", (error: NodeJS.ErrnoException) => {
           if (error.code !== "ECONNRESET") throw error;
         });
-        socket.once("data", (request) => {
-          requests.push(request.toString().split("\r\n")[0] ?? "");
-          answer(socket);
-        });
+        socket.once("data", (request) => { requests.push(request.toString().split("\r\n")[0] ?? ""); answer(socket); });
       });
       try {
         const started = Date.now();

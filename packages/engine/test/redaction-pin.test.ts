@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -41,7 +41,8 @@ const corpus = [
   "a".repeat(30) + " " + "9".repeat(20) + " " + "word ".repeat(120),
   "",
 ];
-const sha = (value: unknown) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
+// Checksums of the serialized fixtures, including the redacted provider payloads.
+const sha = (value: unknown) => hash("sha256", typeof value === "string" ? value : JSON.stringify(value));
 
 const features = (id: string, description: string): ClassificationFeatures => ({ id, description, amount: 25, currency: "BRL", date: "2026-08-12",
   accountId: "invented-account", accountType: "CREDIT", transactionType: "DEBIT", rail: "PIX", category: "Shopping", classification: "expense",
@@ -70,8 +71,11 @@ describe("existing redaction outputs stay byte-identical", () => {
 
   it("Jev request payload, full and narrow scopes", () => {
     const input: ClassificationInput = { features: features("target", corpus[1]), categories: ["Shopping", "Groceries", "Restaurants", "Uncategorized", "Álvaro's Projects"], knowledge: [] };
-    pin("jevFull", sha(serializeJevRequest(buildJevRequest(input, jevContext(), secret).payload)));
-    pin("jevNarrow", sha(serializeJevRequest(buildJevRequest(input, jevContext(), secret, "narrow").payload)));
+    for (const scope of [undefined, "narrow"] as const) {
+      const body = serializeJevRequest(buildJevRequest(input, jevContext(), secret, scope).payload);
+      assert.ok(!body.includes(secret), "Jev payload must exclude the API key");
+      pin(scope === "narrow" ? "jevNarrow" : "jevFull", sha(body));
+    }
   });
 
   it("person-name masking", () => {

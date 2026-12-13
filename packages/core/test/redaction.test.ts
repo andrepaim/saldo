@@ -58,6 +58,12 @@ describe("output redaction mode", () => {
     assert.deepEqual(redactor.value(value), { ...value, description: "Pix [TAX_ID]", byCategory: { "[COUNTERPARTY]": 1, "2026-08": 2 } });
   });
 
+  it("preserves adjacent or spaced placeholders and masks a long sequence with a name at the end", () => {
+    const masked = "  [ACCOUNT_OWNER][PERSON] \t[COUNTERPARTY]  ";
+    assert.equal(redactor.field("counterparty", masked), masked);
+    assert.equal(redactor.field("counterparty", "[PERSON] ".repeat(5000) + "Sorrel"), "[COUNTERPARTY]");
+  });
+
   it("masks counterparty fields whole and their values anywhere else in the same result", () => {
     const preview = { rows: [{ counterparty: "Plimth Oswaldine Sorrel", counterpartyKey: "plimth oswaldine sorrel", description: "Pix enviado para Plimth Oswaldine Sorrel" }],
       receiver: { name: "Zorbina Quuxwell" }, enrichedCounterparty: "Invented Shop" };

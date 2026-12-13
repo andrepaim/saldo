@@ -59,7 +59,7 @@ const control = http.createServer((request, response) => {
         } finally { ledger.close(); }
       }
       return reply(404, { error: "Not found" });
-    } catch (error) { return reply(500, { error: error instanceof Error ? error.message : String(error) }); }
+    } catch { return reply(500, { error: "Control request failed" }); }
   });
 });
 await new Promise((resolve) => control.listen(port + CONTROL_PORT_OFFSET, "127.0.0.1", resolve));
