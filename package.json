@@ -61,14 +61,17 @@
   },
   "overrides": {
     "exceljs": {
-      "uuid": "^11.1.1"
+      "uuid": "^11.1.1",
+      "unzipper": "^0.12.5"
     },
-    "app-builder-lib": {
-      "minimatch@^10.0.0": "^11.0.1"
+    "tar@7": "^8.0.2",
+    "node-gyp": {
+      ".": "^13.2.0",
+      "undici": "^7.30.5"
     },
-    "@electron/universal": {
-      "minimatch@^9.0.0": "^11.0.1"
-    }
+    "@electron/asar": "^4.3.4",
+    "glob": "^14.0.6",
+    "minimatch@>=9 <12": "^11.0.10"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

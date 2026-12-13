@@ -112,7 +112,8 @@ const OPAQUE_KEY = /^(?:id|ids)$|[a-z0-9](?:Id|Ids)$|_ids?$|fingerprint|Fingerpr
 const COUNTERPARTY_KEY = /^(?:enriched_?)?counterparty(?:_?key|_?name)?$|^(?:payer|receiver)(?:_?name)?$/i;
 const ISO_DATE = /^\d{4}-\d{2}(?:-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?$/;
 const FIELD_NAME = /^[a-z][A-Za-z0-9_]*$/;
-const PLACEHOLDER_ONLY = /^(?:\s*\[[A-Z_]+\]\s*)+$/;
+// Each gap belongs to just one placeholder, even on a long near-match.
+const PLACEHOLDER_ONLY = /^\s*(?:\[[A-Z_]+\]\s*)+$/;
 
 function textRedactor(names: RedactionNames) {
   const persons = new Set(names.personNames ?? []), organisations = new Set(names.organisationNames ?? []);

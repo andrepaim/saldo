@@ -714,6 +714,11 @@ Chat, and `saldo serve` behaves as before. With one, `host-routes.ts` adds:
 | `GET /api/assistant`, `POST /api/assistant/connect`, `/cancel-connect`, `/disconnect`, `/model` | The ChatGPT account |
 | `POST /api/assistant/turns` | One chat turn as a `text/event-stream` of `TurnEvent`; closing the request cancels it |
 
+After the token check, the backend allows each client IP up to 30 host
+discovery requests and 10 Pluggy connection tests per minute. Each route
+has its own limit. Excess requests get `429` with a `Retry-After` header.
+Polling `GET /api/sync` does not use either allowance.
+
 `SyncService` (`packages/core/src/sync-service.ts`) wraps `runSync` for a
 long-lived host: it takes the Pluggy access from the `SecretStore`, passes it as
 arguments, and keeps failures that never reached `sync_runs` in memory. The
@@ -773,8 +778,8 @@ the `X-Saldo-Token` header to every request the window's session makes to that
 backend's exact origin and to nothing else (`headersToSend`), and adds
 nothing while no backend runs. The page's own script never holds it. With
 `apiToken` set (at least 16 characters), `createApp` answers `401` to any
-`/api` request without it, before a handler runs, comparing SHA-256 digests
-with `timingSafeEqual`. A path that matches no route is also refused, and so is
+`/api` request without it, before a handler runs. It checks the byte length
+and compares equal-length tokens with `timingSafeEqual`. A path that matches no route is also refused, and so is
 one the router refuses before any hook runs (a path it cannot decode, or a
 parameter longer than 100 characters): those go through the same checks, and
 with the token they get `400` or `414` with `no-store`. The existing Host,

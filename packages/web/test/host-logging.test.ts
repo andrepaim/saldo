@@ -3,18 +3,17 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import { openEngineDatabase } from "@saldo/engine/database";
-import { INVENTED_SECRET, INVENTED_TOKEN } from "./host-fakes.js";
+import { INVENTED_SECRET, INVENTED_TOKEN, LOG_MARKERS } from "./host-fakes.js";
 
 // The Pluggy secret must never leave the secret store through the API: not in a response body or header, and not in
 // a log line, whatever the route and however the request fails. Chat questions and answers must not reach the log
 // either. The server logs only when it owns its database file, so it runs in a child process whose stdout is read.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// The child scripts import by file URL: in a bare Windows path the drive letter would be read as a URL scheme.
-const QUESTION = "InventedQuestionQx", ANSWER = "InventedAnswerQx", THROWN = "InventedThrownQx", EVENT_ERROR = "InventedEventErrorQx", HISTORY = "InventedHistoryQx";
+const { QUESTION, ANSWER, THROWN, EVENT_ERROR, HISTORY } = LOG_MARKERS;
 
 describe("host routes: secrets and logging", () => {
   it("keeps the Pluggy secret out of every response and log line, and chat text out of the log", () => {
@@ -22,89 +21,7 @@ describe("host routes: secrets and logging", () => {
     try {
       const databasePath = path.join(dir, "finance.db");
       openEngineDatabase(databasePath).close();
-      const script = path.join(dir, "run.mts");
-      fs.writeFileSync(script, `
-import http from "node:http";
-const { createApp } = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "src", "app.ts")).href)});
-const { fakeHost, INVENTED_CLIENT_ID, INVENTED_SECRET, INVENTED_TOKEN } = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, "test", "host-fakes.ts")).href)});
-const fakes = fakeHost();
-let aborted;
-const cancelled = new Promise((resolve) => { aborted = resolve; });
-fakes.assistant.state.script = async function* ({ question, history, signal }) {
-  const said = question + " " + history.map((message) => message.text).join(" ");
-  if (question.includes("throw")) throw new Error(${JSON.stringify(THROWN)} + " " + said);
-  if (question.includes("fail")) { yield { type: "text", delta: ${JSON.stringify(ANSWER)} }; yield { type: "error", code: "rejected", message: ${JSON.stringify(EVENT_ERROR)} + " " + said }; return; }
-  if (question.includes("leave")) { signal.addEventListener("abort", () => aborted()); yield { type: "text", delta: ${JSON.stringify(ANSWER)} }; await new Promise((resolve) => signal.addEventListener("abort", resolve)); throw new Error(${JSON.stringify(THROWN)} + " " + said); }
-  yield { type: "tool", name: "invented_tool", status: "started" };
-  yield { type: "text", delta: ${JSON.stringify(ANSWER)} + " " + said };
-  yield { type: "done" };
-};
-const app = await createApp({ databasePath: ${JSON.stringify(databasePath)}, frontend: false, host: fakes.host });
-const auth = { "x-saldo-token": INVENTED_TOKEN, "x-saldo-request": "1" };
-const secret = INVENTED_SECRET;
-const responses = [];
-const send = async (method, url, payload, headers = auth) => {
-  const response = await app.inject({ method, url, headers, ...(payload === undefined ? {} : typeof payload === "string" ? { payload, headers: { ...headers, "content-type": "application/json" } } : { payload }) });
-  responses.push({ method, url, statusCode: response.statusCode, headers: response.headers, body: response.body });
-  return response;
-};
-const question = (text) => ({ question: ${JSON.stringify(QUESTION)} + " " + text, history: [{ role: "user", text: ${JSON.stringify(HISTORY)} }], connectionId: "invented-connection-1" });
-
-await send("PUT", "/api/settings/pluggy", { clientId: INVENTED_CLIENT_ID, clientSecret: secret, itemIds: "item-a\\nitem-b" });
-await send("GET", "/api/settings/pluggy");
-await send("GET", "/api/host");
-await send("GET", "/api/sync");
-await send("POST", "/api/settings/pluggy/test", {});
-await send("POST", "/api/settings/pluggy/test", { clientSecret: secret });
-await send("POST", "/api/settings/pluggy/test", { clientSecret: "invented-wrong-secret" });
-await send("PUT", "/api/settings/pluggy", { clientId: INVENTED_CLIENT_ID, itemIds: ["item-c"] });
-await send("PUT", "/api/settings/pluggy", { clientId: INVENTED_CLIENT_ID, clientSecret: secret, itemIds: "item a" });
-await send("PUT", "/api/settings/pluggy", { clientId: INVENTED_CLIENT_ID, clientSecret: secret.repeat(40), itemIds: ["item-a"] });
-await send("PUT", "/api/settings/pluggy", { clientId: secret, clientSecret: 5, itemIds: ["item-a"] });
-await send("PUT", "/api/settings/pluggy", '{"clientId":"' + INVENTED_CLIENT_ID + '","clientSecret":"' + secret + '",');
-await send("POST", "/api/settings/pluggy/test", { clientSecret: secret, itemIds: ["your-" + secret] });
-await send("PUT", "/api/settings/pluggy", { clientId: INVENTED_CLIENT_ID, clientSecret: secret, itemIds: ["item-a"] }, { "x-saldo-request": "1" });
-await send("PUT", "/api/settings/pluggy", { clientId: INVENTED_CLIENT_ID, clientSecret: secret, itemIds: ["item-a"] }, { "x-saldo-token": INVENTED_TOKEN });
-await send("PUT", "/api/settings/start-at-login", { on: true });
-await send("PUT", "/api/sync/schedule", { kind: "interval", hours: 12 });
-await send("PUT", "/api/sync/schedule", { kind: "interval", hours: 5 });
-await send("POST", "/api/sync/run");
-fakes.sync.end("Pluggy refused " + secret);
-await new Promise((resolve) => setImmediate(resolve));
-await send("GET", "/api/sync");
-await send("GET", "/api/assistant");
-await send("POST", "/api/assistant/connect");
-await send("POST", "/api/assistant/cancel-connect");
-await send("POST", "/api/assistant/model", { id: "invented-model-a" });
-await send("POST", "/api/assistant/model", { id: "invented-model-z" });
-await send("POST", "/api/assistant/disconnect");
-await send("POST", "/api/assistant/turns", question("answer"));
-await send("POST", "/api/assistant/turns", question("fail"));
-await send("POST", "/api/assistant/turns", question("throw"));
-await send("POST", "/api/assistant/turns", { question: ${JSON.stringify(QUESTION)}.repeat(500) });
-await send("POST", "/api/assistant/turns", { question: ${JSON.stringify(QUESTION)}, history: [{ role: "system", text: ${JSON.stringify(HISTORY)} }] });
-await send("POST", "/api/assistant/turns", '{"question":"' + ${JSON.stringify(QUESTION)} + '"');
-// A stored value that does not parse is never quoted back.
-await fakes.secrets.set("pluggy", '{"clientId":"x","clientSecret":"' + secret + '"');
-await send("GET", "/api/settings/pluggy");
-await send("POST", "/api/settings/pluggy/test", { clientId: INVENTED_CLIENT_ID, clientSecret: secret, itemIds: [] });
-await send("DELETE", "/api/settings/pluggy");
-
-// A client that leaves mid-answer.
-await app.listen({ host: "127.0.0.1", port: 0 });
-const port = app.server.address().port;
-await new Promise((resolve, reject) => {
-  const client = http.request({ host: "127.0.0.1", port, method: "POST", path: "/api/assistant/turns", headers: { ...auth, host: "127.0.0.1:" + port, "content-type": "application/json" } }, (response) => {
-    response.once("data", () => { client.destroy(); resolve(); });
-  });
-  client.on("error", (error) => { if (!client.destroyed) reject(error); });
-  client.end(JSON.stringify(question("leave")));
-});
-await cancelled;
-await new Promise((resolve) => setTimeout(resolve, 50));
-await app.close();
-process.stderr.write("RESPONSES " + JSON.stringify(responses) + "\\n");
-`);
+      const script = fileURLToPath(new URL("./host-logging-child.mjs", import.meta.url));
       const result = spawnSync(process.execPath, ["--import", "tsx", script], { cwd: repoRoot, encoding: "utf8", timeout: 60_000, env: { ...process.env, SALDO_HOME: dir } });
       assert.equal(result.status, 0, result.stderr);
       const line = result.stderr.split("\n").find((entry) => entry.startsWith("RESPONSES "));

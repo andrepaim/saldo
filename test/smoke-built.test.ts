@@ -55,7 +55,13 @@ describe("built-artifact smoke script", () => {
   it("gives up on a stalled response or body at the HTTP deadline", async () => {
     for (const [stall, answer] of [["response", () => {}], ["body", (socket: net.Socket) => socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"ok":')]] as const) {
       const requests: string[] = [];
-      const stalled = await occupy((socket) => socket.once("data", (request) => { requests.push(request.toString().split("\r\n")[0] ?? ""); answer(socket); }));
+      const stalled = await occupy((socket) => {
+        // Aborting a stalled fetch at its deadline can reset the server socket on Windows.
+        socket.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ECONNRESET") throw error;
+        });
+        socket.once("data", (request) => { requests.push(request.toString().split("\r\n")[0] ?? ""); answer(socket); });
+      });
       try {
         const started = Date.now();
         const result = await smoke({ SALDO_SMOKE_PORT: stalled.port, SALDO_SMOKE_HTTP_TIMEOUT_MS: "1500" }, 30_000);

@@ -30,6 +30,7 @@
     "preview": "cd frontend && vite preview"
   },
   "dependencies": {
+    "@fastify/rate-limit": "^11.3.0",
     "@fastify/static": "^10.1.12",
     "@saldo/assistant": "0.1.0",
     "@saldo/core": "0.1.0",

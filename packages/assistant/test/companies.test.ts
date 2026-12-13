@@ -290,7 +290,7 @@ describe("company_lookup", () => {
       for (const transactionIds of [ids.slice(start, start + 5), ids.slice(start, start + 5).reverse()]) {
         await bridge(registry).run(call({ transactionIds }));
         await bridge(registry).run(call({ transactionIds, extra: "https://elsewhere.example/" }));
-        await bridge(registry).run(call(JSON.stringify({ transactionIds }).replace("]", `,"${DECOY}"]`)));
+        await bridge(registry).run(call({ transactionIds: [...transactionIds, DECOY] }));
       }
     }
     assert.ok(registry.sent.length > 0);

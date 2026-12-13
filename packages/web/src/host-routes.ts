@@ -49,7 +49,9 @@ const pluggyView = (access: PluggyAccess | null) =>
 /** The settings, sync and chat routes a host adds to the API. Registered only when `createApp` is given a host. */
 export function registerHostRoutes(app: FastifyInstance, host: HostServices): void {
   const { secrets, sync, shell, assistant } = host;
-  app.get("/api/host", async () => ({
+  // Host discovery calls the OS, and testing credentials contacts Pluggy. Limit
+  // each separately after the launch-token guard, without slowing sync polling.
+  app.get("/api/host", { onRequest: app.rateLimit({ max: 30, timeWindow: "1 minute" }) }, async () => ({
     desktop: true, version: shell?.version ?? "unknown", features: { assistant: Boolean(assistant) },
     sync: await sync.status(), startAtLogin: shell ? await shell.startAtLogin() : null,
   }));
@@ -72,7 +74,7 @@ export function registerHostRoutes(app: FastifyInstance, host: HostServices): vo
     await secrets.delete(PLUGGY_SECRET);
     return pluggyView(null);
   });
-  app.post("/api/settings/pluggy/test", async (request) => {
+  app.post("/api/settings/pluggy/test", { onRequest: app.rateLimit({ max: 10, timeWindow: "1 minute" }) }, async (request) => {
     const input = pluggyTestInput.parse(request.body ?? {});
     const stored = await readAccess(secrets);
     const clientId = input.clientId || stored?.clientId, clientSecret = input.clientSecret || stored?.clientSecret;
