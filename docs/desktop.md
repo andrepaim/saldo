@@ -31,6 +31,22 @@ as a build artifact named `saldo-windows-installer`, kept for seven days. These 
 builds are unsigned. Use a signed release for your personal ledger. Check
 the installer's Windows digital signature and the published SHA-256.
 
+### Trusting a private release
+
+For a self-signed release, each Windows account needs to trust the public
+certificate once. Obtain the public `.cer` file from the owner and compare
+`Get-FileHash .\Saldo-private.cer -Algorithm SHA256` with the fingerprint
+confirmed separately by the owner. Stop if they differ. Never accept a PFX
+or password to install Saldo.
+
+Use the certificate wizard to import the verified public certificate into
+**Current User → Trusted Root Certification Authorities**. Check the
+thumbprint on the Windows prompt before accepting. This trusts code signed
+by that key across your account, including other programs it might sign.
+To withdraw trust, use `certmgr.msc` to remove only the entry matching that
+thumbprint under Trusted Root Certification Authorities. Keep the signing
+key in Personal if you are the release owner.
+
 ## App updates
 
 Install the first signed version manually if you use 0.1.0. Quit Saldo

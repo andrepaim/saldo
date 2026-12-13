@@ -3,3 +3,5 @@ extends: ./electron-builder.yml
 forceCodeSigning: true
 win:
   signExecutable: true
+  signtoolOptions:
+    signingHashAlgorithms: [sha256]

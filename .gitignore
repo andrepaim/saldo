@@ -8,6 +8,8 @@ Extrato_*.xlsx
 !.env.example
 *.pem
 *.key
+*.pfx
+*.p12
 node_modules/
 dist/
 packages/web/frontend/dist/

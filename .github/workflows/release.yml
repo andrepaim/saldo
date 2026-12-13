@@ -80,9 +80,6 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release: true
-    secrets:
-      WIN_CSC_LINK: ${{ github.event_name == 'push' && secrets.WIN_CSC_LINK || '' }}
-      WIN_CSC_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
 
   # The only job that can write: it creates the release.
   publish:
@@ -142,9 +139,11 @@ jobs:
         shell: pwsh
         env:
           SALDO_SIGNING_CERT_SHA256: ${{ vars.SALDO_SIGNING_CERT_SHA256 }}
+          SALDO_SIGNING_CERT_DER: ${{ vars.SALDO_SIGNING_CERT_DER }}
           SALDO_VERIFY_FILE: ${{ steps.download.outputs.installer }}
           SALDO_VERIFY_VERSION: ${{ needs.source.outputs.version }}
         run: |
+          ./packages/desktop/scripts/prepare-signing.ps1 -DisposableMachine
           ./packages/desktop/assets/verify-signature.ps1
           ./packages/desktop/scripts/installer-check.ps1 -DisposableMachine -Installer $env:SALDO_VERIFY_FILE
 

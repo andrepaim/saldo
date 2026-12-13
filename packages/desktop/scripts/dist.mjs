@@ -14,16 +14,17 @@ import { stage } from "./stage.mjs";
 
 const { flag, unpacked } = platformEntry();
 const sign = process.env.SALDO_SIGN_RELEASE === "true";
-if (sign && (process.platform !== "win32" || !process.env.WIN_CSC_LINK || !process.env.WIN_CSC_KEY_PASSWORD ||
+if (sign && (process.platform !== "win32" || !/^[a-f0-9]{40}$/i.test(process.env.SALDO_SIGNING_THUMBPRINT ?? "") ||
     !/^[a-f0-9]{64}$/i.test(process.env.SALDO_SIGNING_CERT_SHA256 ?? ""))) {
-  throw new Error("Release signing requires Windows, WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD and SALDO_SIGNING_CERT_SHA256.");
+  throw new Error("Release signing requires Windows, SALDO_SIGNING_THUMBPRINT and SALDO_SIGNING_CERT_SHA256.");
 }
 const staged = stage();
 if (sign) fs.writeFileSync(path.join(STAGE, "assets", "update-certificate.sha256"), process.env.SALDO_SIGNING_CERT_SHA256);
 console.log(`staged ${staged.workspaces} workspaces and ${staged.packages} packages`);
 const builder = path.join(path.dirname(createRequire(import.meta.url).resolve("electron-builder/package.json")), "cli.js");
 const args = [builder, "--projectDir", DESKTOP, "--config", sign ? "electron-builder.signed.yml" : "electron-builder.yml", flag, "--x64", "--publish", "never"];
-
+// The Windows store uses SHA-1 as a lookup ID. Signatures and identity checks both use SHA-256.
+if (sign) args.push("-c.win.signtoolOptions.certificateSha1=" + process.env.SALDO_SIGNING_THUMBPRINT);
 
 /** Runs electron-builder, echoing its output, and resolves with the exit code and the output. */
 const run = () => new Promise((resolve, reject) => {

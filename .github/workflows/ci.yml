@@ -8,11 +8,6 @@ on:
   # release.yml runs this whole workflow as its validation, on the tagged
   # commit, and publishes the installer the Windows job uploads.
   workflow_call:
-    secrets:
-      WIN_CSC_LINK:
-        required: false
-      WIN_CSC_KEY_PASSWORD:
-        required: false
     inputs:
       release:
         description: Build the Windows installer whatever the event, for a release
@@ -199,6 +194,10 @@ jobs:
     name: windows (Node 22, installer)
     if: github.event_name != 'push' || inputs.release
     runs-on: windows-latest
+    # Only release tag jobs can enter this tag-restricted environment.
+    environment: ${{ inputs.release && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'windows-signing' || '' }}
+    env:
+      SALDO_SIGN_RELEASE: ${{ inputs.release && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -339,18 +338,27 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: electron-${{ runner.os }}-${{ steps.versions.outputs.electron }}-builder-${{ steps.versions.outputs.builder }}
 
+      - name: Prepare the pinned signing identity
+        id: signing
+        if: env.SALDO_SIGN_RELEASE == 'true'
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          SALDO_SIGNING_CERT_SHA256: ${{ vars.SALDO_SIGNING_CERT_SHA256 }}
+          SALDO_SIGNING_CERT_DER: ${{ vars.SALDO_SIGNING_CERT_DER }}
+        run: ./packages/desktop/scripts/prepare-signing.ps1 -DisposableMachine -SigningKey
+
       # scripts/stage.mjs assembles the app from the built workspaces and
       # their production dependencies; electron-builder packages it into the
       # per-user NSIS installer, and leaves the unpacked app beside it.
       - name: Build the installer
         id: installer
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        # Only the validated release tag receives signing material. Build
-        # output is checked against the expected signing certificate.
+        if: >-
+          !cancelled() && steps.build.outcome == 'success' &&
+          (env.SALDO_SIGN_RELEASE != 'true' || steps.signing.outcome == 'success')
         env:
-          SALDO_SIGN_RELEASE: ${{ inputs.release && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
-          WIN_CSC_LINK: ${{ inputs.release && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.WIN_CSC_LINK || '' }}
-          WIN_CSC_KEY_PASSWORD: ${{ inputs.release && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          SALDO_SIGNING_THUMBPRINT: ${{ steps.signing.outputs.thumbprint }}
           SALDO_SIGNING_CERT_SHA256: ${{ vars.SALDO_SIGNING_CERT_SHA256 }}
         run: npm run dist --workspace @saldo/desktop
 
@@ -363,7 +371,7 @@ jobs:
       # Offered even when a check after the build failed: a person may still
       # want to try it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && hashFiles('packages/desktop/out/Saldo-Setup-*.exe') != '' }}
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' && hashFiles('packages/desktop/out/Saldo-Setup-*.exe') != '' }}
         with:
           name: saldo-windows-installer
           path: packages/desktop/out/Saldo-Setup-*.exe

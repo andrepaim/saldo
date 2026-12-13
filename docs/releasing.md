@@ -16,22 +16,36 @@ Releases page or download an installer.
 
 ## Before a signed release
 
-Configure these GitHub Actions values for the private repository. Keep
-the certificate and password in Actions secrets and out of the checkout.
+Create a GitHub Actions environment named `windows-signing`. Restrict
+deployments to **tags** matching `v*`, with no branch rules. Limit who can
+push those tags or edit workflows. Anyone who can run arbitrary code in
+this environment could sign other programs with this key.
 
 | Setting | Storage | Value |
 | --- | --- | --- |
-| `WIN_CSC_LINK` | Secret | Base64 encoded Windows code-signing PFX |
-| `WIN_CSC_KEY_PASSWORD` | Secret | Password for that PFX |
-| `SALDO_SIGNING_CERT_SHA256` | Variable | 64 hex characters, SHA-256 of the leaf certificate's DER bytes |
+| `WIN_CSC_LINK` | Environment secret | Base64 of a password-protected Windows code-signing PFX |
+| `WIN_CSC_KEY_PASSWORD` | Environment secret | Random password for that PFX |
+| `SALDO_SIGNING_CERT_SHA256` | Repository variable | 64 hex characters, SHA-256 of the leaf certificate's DER bytes |
+| `SALDO_SIGNING_CERT_DER` | Repository variable | For a private self-signed identity only, Base64 of the public DER certificate |
 
-Use a trusted timestamped Authenticode certificate. Protect release tags
-and restrict who can change workflows and signing configuration.
-The [electron-builder signing configuration](https://www.electron.build/docs/features/code-signing/)
-is enabled only for the Windows packaging step on release tags. The
-workflow verifies both executables against the certificate fingerprint.
-Missing signing material fails the tagged build. Local and PR builds use
-the unsigned configuration and omit the updater pin.
+Keep the private key in the Windows user's Personal store. Export a
+password-protected PFX in memory and pass the two secrets over standard
+input to `gh secret set --env windows-signing`. Never commit a private key
+or write it to a release artifact. To replace a lost password, export the
+same key with a new password and replace both secrets together.
+
+On a validated release tag the disposable GitHub-hosted Windows runner
+imports the key into its Personal store. Only that setup step receives
+the PFX and password. Windows looks up the key by thumbprint. The build
+signs with SHA-256 and requires a trusted timestamp, the pinned certificate
+and the correct Saldo version on both the application and the installer.
+Local and PR builds default to unsigned and omit the update pin.
+
+For the private signer, both fresh Windows jobs check the public certificate
+against the SHA-256 pin and require a self-issued, non-CA, code-signing-only
+certificate before trusting it on their temporary machines. The second job
+receives only public information. For a publicly trusted certificate, leave
+`SALDO_SIGNING_CERT_DER` unset and use Windows' normal trust chain.
 
 The desktop updater checks stable releases through the user's GitHub CLI
 sign-in. It verifies the exact signer pinned in the installed build. A
