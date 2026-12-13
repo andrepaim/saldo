@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { daysAgo } from "./fixture.mjs";
 
 // UI-only learned-model fixtures. These routes never call a model, context
 // provider, or production database; the real fixture workflow is tested below.
@@ -169,7 +170,7 @@ test.describe("classification review", () => {
     await page.goto("/#plan");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Plan vs actual");
     await page.evaluate(() => { location.hash = "review"; });
-    const planMonth = new Date().toISOString().slice(0, 7);
+    const planMonth = daysAgo(0).slice(0, 7);
     await expect(page.getByLabel("Review planning month")).toHaveValue(planMonth);
     await expect(page.getByRole("region", { name: "Review scope", exact: true })).toContainText("Planning month: " + planMonth);
     await expect(page.getByLabel("From date")).toHaveCount(0);

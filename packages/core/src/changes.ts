@@ -1,3 +1,4 @@
+import { transactionCurrencySql } from "./currency.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import type { SqliteDatabase } from "./database.js";
@@ -9,7 +10,9 @@ import { getLocalRule, localRuleKey, localRuleMatches, overlappingLocalRule, typ
 import { viewsPath, type MigrationSet } from "./migrations.js";
 import { countsAsSpendingSql } from "./analytics.js";
 
-export const CLASSIFICATIONS = ["expense", "income", "internal_transfer", "investment", "debt_payment", "other"] as const;
+import { CLASSIFICATIONS } from "./activity-filters.js";
+
+export { CLASSIFICATIONS };
 export type Classification = typeof CLASSIFICATIONS[number];
 export type ChangeSource = "dashboard" | "advisor" | "cli";
 
@@ -152,10 +155,10 @@ function transactionPreview(db: SqliteDatabase, transactionId: string) {
   // The amount's currency is the transaction's own, else its account's (a blank code counts as none), else BRL, the
   // same rule analytics applies to the flows.
   const preview = db.prepare(`
-    SELECT id, substr(transaction_date, 1, 10) AS date,
+    SELECT id, date(transaction_date) AS date,
       effective_description AS description,
       ROUND(ABS(amount), 2) AS amount,
-      COALESCE(NULLIF(currency_code, ''), NULLIF((SELECT a.currency_code FROM accounts a WHERE a.id = classified_transactions.account_id), ''), 'BRL') AS currency,
+      ${transactionCurrencySql("classified_transactions")} AS currency,
       account_name AS account,
       category_name AS importedCategory, inferred_classification AS inferredClassification, ${modern ? "inferred_category" : "NULL"} AS inferredCategory,
       effective_category AS category, classification, excluded_from_spending AS excludeFromSpending,
@@ -361,8 +364,8 @@ function previewRules(db: SqliteDatabase, items: ChangeBatch["items"], { rules, 
   if (!rules.length) return { rules: [], revision: null };
   const matched = rules.map((rule) => localRuleMatches(db, rule)), all = [...new Set(matched.flat())];
   const rows = new Map((db.prepare(`
-    SELECT ct.id, substr(ct.transaction_date, 1, 10) AS date, ct.effective_description AS description, ROUND(ABS(ct.amount), 2) AS amount,
-      COALESCE(NULLIF(ct.currency_code, ''), NULLIF((SELECT a.currency_code FROM accounts a WHERE a.id = ct.account_id), ''), 'BRL') AS currency,
+    SELECT ct.id, date(ct.transaction_date) AS date, ct.effective_description AS description, ROUND(ABS(ct.amount), 2) AS amount,
+      ${transactionCurrencySql()} AS currency,
       ct.effective_category AS category, ct.classification, NOT (${countsAsSpendingSql("ct")}) AS excludedFromSpending, o.category_name AS overrideCategory, o.classification AS overrideClassification
     FROM classified_transactions ct LEFT JOIN transaction_overrides o ON o.transaction_id = ct.id
     WHERE ct.id IN (SELECT value FROM json_each(?))

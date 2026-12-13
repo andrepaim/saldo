@@ -4,10 +4,11 @@ import { basename, resolve } from "node:path";
 import { config } from "../config.js";
 import { connectDatabase, openDatabase, openLedgerForReading, type SqliteDatabase } from "../database.js";
 import { migrateDatabase, type MigrationSet } from "../migrations.js";
+import { ACTIVITY_RAILS, activityClassifications, activityRails, textFilters } from "../activity-filters.js";
 import { ACTIVITY_SORT_FIELDS, getActivity, getCardDetail, getCards, getCardSpending, getOverview, getPayments, getPortfolio, getSpendingAudit, getTransaction, type ActivityFilters } from "../analytics.js";
 import { createCategory, deleteCategory, getCategorySummary, getMerchantSummary, listCategories } from "../categories.js";
 import { applyChangeBatch, applySingleChange, CLASSIFICATIONS, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, resetTransaction, undoChangeBatch, type Classification, type OverridePatch } from "../changes.js";
-import { parseRange } from "../dates.js";
+import { localDay, parseDate, resolveDates } from "../dates.js";
 import { SaldoError, validationError } from "../errors.js";
 import { dismissEnrichmentRow, importMagieWorkbook, listEnrichmentImports, listEnrichmentRows, previewMagieWorkbook, removeEnrichmentImport, resolveEnrichmentRow } from "../enrichment.js";
 import { diagnoseSaldo, formatDoctorReport, type DoctorMode, type LocalDoctorCheck } from "../doctor.js";
@@ -49,16 +50,19 @@ export interface SaldoCli {
 }
 
 export const collect = (value: string, previous: string[]) => [...previous, value];
+const collectFilter = (validate: (value: string) => string[]) =>
+  (value: string, previous: string[]) => [...previous, ...validate(value)];
 export const integer = (label: string, min?: number, max?: number) => (value: string) => {
   const parsed = Number(value);
-  if (!Number.isInteger(parsed)) throw validationError(`${label} must be a whole number, received: ${value}`);
+  if (!/^-?\d+$/.test(value)) throw validationError(`${label} must be a whole number, received: ${value}`);
+  if (!Number.isSafeInteger(parsed)) throw validationError(`${label} exceeds the safe integer range, received: ${value}`);
   if (min !== undefined && parsed < min) throw validationError(`${label} must be at least ${min}, received: ${value}`);
   if (max !== undefined && parsed > max) throw validationError(`${label} must be at most ${max}, received: ${value}`);
   return parsed;
 };
 export const decimal = (label: string, min?: number) => (value: string) => {
   const parsed = Number(value);
-  if (!Number.isFinite(parsed) || (min !== undefined && parsed < min)) throw validationError(`${label} must be a number${min === undefined ? "" : ` at least ${min}`}, received: ${value}`);
+  if (!value.trim() || !Number.isFinite(parsed) || (min !== undefined && parsed < min)) throw validationError(`${label} must be a number${min === undefined ? "" : ` at least ${min}`}, received: ${value}`);
   return parsed;
 };
 export const bool = (value: string) => {
@@ -66,15 +70,10 @@ export const bool = (value: string) => {
   if (/^(false|0|no)$/i.test(value)) return false;
   throw validationError(`Expected true or false, received: ${value}`);
 };
-export const dates = (options: { from?: string; to?: string }) => parseRange({ ...(options.from ? { from: options.from } : {}), ...(options.to ? { to: options.to } : {}) });
-export const dateOptions = (command: Command) => command.option("--from <date>", "start date (YYYY-MM-DD)").option("--to <date>", "end date (YYYY-MM-DD)");
-export const currentMonth = () => new Date().toISOString().slice(0, 7);
-
-export function resolveDates(options: { from?: string; to?: string }) {
-  const { from, to } = dates(options);
-  const end = to ?? new Date().toISOString().slice(0, 10);
-  return { from: from ?? `${end.slice(0, 7)}-01`, to: end };
-}
+const dateOptions = (command: Command) => command
+  .option("--from <date>", "start date (YYYY-MM-DD, defaults to the first day of the end month)", (value) => parseDate(value, "from"))
+  .option("--to <date>", "end date (YYYY-MM-DD, defaults to today in local time)", (value) => parseDate(value, "to"));
+export const currentMonth = () => localDay().slice(0, 7);
 
 /** Find a registered subcommand by name. */
 export function findCommand(parent: Command, name: string): Command {
@@ -216,20 +215,20 @@ export function createCoreProgram(): SaldoCli {
     });
 
   dateOptions(program.command("overview").description("show dashboard overview metrics"))
-    .action((options, command) => print(getOverview(db(command), dates(options)), json(command)));
+    .action((options, command) => { const range = resolveDates(options); print(getOverview(db(command), range), json(command)); });
 
   const transaction = program.command("transaction").description("inspect and correct transactions");
   dateOptions(transaction.command("list").description("list exact transaction evidence"))
-    .option("--account <id>", "account ID; repeatable", collect, [])
-    .option("--category <name>", "category; repeatable", collect, [])
-    .option("--classification <type>", "classification; repeatable", collect, [])
-    .option("--rail <rail>", "payment rail; repeatable", collect, [])
-    .option("--search <text>").option("--include-forecast")
-    .option("--limit <number>", "maximum rows", integer("--limit", 1), 100).option("--offset <number>", "rows to skip", integer("--offset", 0), 0)
+    .option("--account <id>", "account ID; repeatable", collectFilter((value) => textFilters("Account", value)), [])
+    .option("--category <name>", "category; repeatable", collectFilter((value) => textFilters("Category", value)), [])
+    .option("--classification <type>", `classification (${CLASSIFICATIONS.join(", ")}); repeatable, case-insensitive`, collectFilter(activityClassifications), [])
+    .option("--rail <rail>", `payment rail (${ACTIVITY_RAILS.join(", ")}); repeatable, case-insensitive. Use --account for cards`, collectFilter(activityRails), [])
+    .option("--search <text>", "search text", (value) => textFilters("Search", value)[0]).option("--include-forecast")
+    .option("--limit <number>", "maximum rows", integer("--limit", 1, 500), 100).option("--offset <number>", "rows to skip", integer("--offset", 0), 0)
     .addOption(new Option("--sort <field>").choices(ACTIVITY_SORT_FIELDS))
     .addOption(new Option("--dir <direction>").choices(["asc", "desc"]))
     .action((options, command) => {
-      const filters: ActivityFilters = { ...dates(options), accountId: options.account, category: options.category, classification: options.classification,
+      const filters: ActivityFilters = { ...resolveDates(options), accountId: options.account, category: options.category, classification: options.classification,
         rail: options.rail, search: options.search, includeForecast: options.includeForecast, limit: options.limit, offset: options.offset, sort: options.sort, dir: options.dir };
       print(getActivity(db(command), filters), json(command));
     });
@@ -299,28 +298,32 @@ export function createCoreProgram(): SaldoCli {
 
   const merchant = program.command("merchant").description("summarize merchants");
   dateOptions(merchant.command("list"))
-    .option("--category <name>").option("--min-count <number>", "minimum occurrences", integer("--min-count", 1), 1).option("--limit <number>", "maximum rows", integer("--limit", 1), 100)
+    .option("--category <name>", "category", (value) => textFilters("Category", value)[0]).option("--min-count <number>", "minimum occurrences", integer("--min-count", 1), 1).option("--limit <number>", "maximum rows", integer("--limit", 1, 500), 100)
     .action((options, command) => { const range = resolveDates(options); print(getMerchantSummary(db(command), { ...range, category: options.category, minCount: options.minCount, limit: options.limit }), json(command)); });
 
   program.command("portfolio").action((_options, command) => print(getPortfolio(db(command)), json(command)));
   const card = program.command("card").description("inspect credit cards");
   card.command("list").action((_options, command) => print(getCards(db(command)), json(command)));
   dateOptions(card.command("spending").description("analyze spending across every card"))
-    .action((options, command) => print(getCardSpending(db(command), dates(options)), json(command)));
+    .action((options, command) => { const range = resolveDates(options); print(getCardSpending(db(command), range), json(command)); });
   dateOptions(card.command("show").argument("<id>"))
     .action((id, options, command) => {
-      const found = getCardDetail(db(command), id, dates(options));
+      const range = resolveDates(options);
+      const found = getCardDetail(db(command), id, range);
       if (!found) throw new SaldoError("NOT_FOUND", `Card not found: ${id}`);
       print(found, json(command));
     });
   const pix = program.command("pix").description("inspect PIX/payment-rail activity");
   dateOptions(pix.command("summary").description("show PIX/payment-rail analysis"))
-    .action((options, command) => print(getPayments(db(command), dates(options)), json(command)));
+    .action((options, command) => { const range = resolveDates(options); print(getPayments(db(command), range), json(command)); });
 
   const spending = program.command("spending").description("audit spending coverage and classification quality");
   dateOptions(spending.command("audit").description("find uncategorized and potentially misclassified spending"))
     .option("--include-forecast")
-    .action((options, command) => print(getSpendingAudit(db(command), { ...dates(options), includeForecast: options.includeForecast }), json(command)));
+    .action((options, command) => {
+      const range = resolveDates(options);
+      print(getSpendingAudit(db(command), { ...range, includeForecast: options.includeForecast }), json(command));
+    });
 
   const enrichment = program.command("enrichment").description("manage optional transaction enrichment sources");
   const magie = enrichment.command("magie").description("preview and import Magie .xlsx statement exports");
@@ -367,7 +370,10 @@ export function createCoreProgram(): SaldoCli {
       const input = manifest as { title?: string; summary?: string; createCategories?: string[]; changes?: Array<{ transactionId: string } & OverridePatch> };
       print(createChangeBatch(db(command), { title: input.title ?? "CLI change batch", summary: input.summary, source: "cli", createCategories: input.createCategories, changes: input.changes ?? [] }), json(command));
     });
-  batch.command("list").option("--status <status>").option("--source <source>").option("--limit <number>", "maximum rows", integer("--limit", 1), 50)
+  batch.command("list")
+    .addOption(new Option("--status <status>").choices(["draft", "applied", "undone", "discarded"]))
+    .addOption(new Option("--source <source>").choices(["cli", "dashboard", "advisor"]))
+    .option("--limit <number>", "maximum rows", integer("--limit", 1, 200), 50)
     .action((options, command) => print(listChangeBatches(db(command), options), json(command)));
   batch.command("show").argument("<id>").action((id, _options, command) => {
     const found = getChangeBatch(db(command), id); if (!found) throw new SaldoError("NOT_FOUND", `Change batch not found: ${id}`); print(found, json(command));

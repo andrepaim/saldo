@@ -67,7 +67,7 @@ describe("tray model", () => {
 
 describe("failure notice", () => {
   it("notifies on the move into failure, with the public error text", () => {
-    assert.deepEqual(failureNotice(status(), status({ lastRun: failedRun() })), { title: "Saldo could not update your accounts", body: "Pluggy refused the keys." });
+    assert.deepEqual(failureNotice(status(), status({ lastRun: failedRun() })), { title: "Saldo could not update your accounts", body: "Pluggy refused the keys. No automatic retry is scheduled. Choose Sync now to retry." });
     assert.ok(failureNotice(null, status({ lastRun: failedRun() })));
   });
 
@@ -87,11 +87,19 @@ describe("failure notice", () => {
     const run = (kind: NonNullable<SyncStatus["lastRun"]>["kind"], error: string) => status({ lastRun: { at: "2026-03-10T11:00:00Z", ok: false, error, kind } });
     assert.equal(failureNotice(status(), run("credentials", "Pluggy did not accept the Client ID and Client Secret."))?.body, "Pluggy did not accept the Client ID and Client Secret. Open Saldo and check the keys in Settings.");
     assert.equal(failureNotice(status(), run("item", "Pluggy could not find the Item ID."))?.body, "Pluggy could not find the Item ID. Open Saldo and check the Item IDs in Settings.");
-    assert.equal(failureNotice(status(), run("network", "Could not reach Pluggy."))?.body, "Could not reach Pluggy.");
+    assert.equal(failureNotice(status(), run("network", "Could not reach Pluggy."))?.body, "Could not reach Pluggy. No automatic retry is scheduled. Choose Sync now to retry.");
     assert.equal(failureNotice(status(), run("busy", "Another sync of this ledger was running.")), null);
   });
 
+  it("offers manual retry when off and a next run only when scheduled", () => {
+    const off = status({ schedule: { kind: "off" }, lastRun: failedRun() });
+    assert.match(failureNotice(status(), off)!.body, /Automatic sync is off. Choose Sync now to retry/);
+    assert.equal(failureNotice(status(), { ...off, configured: false }), null);
+    const scheduled = status({ nextRunAt: now.toISOString(), lastRun: failedRun() });
+    assert.ok(failureNotice(status(), scheduled)!.body.includes(now.toLocaleString()));
+  });
+
   it("falls back to a plain message when the run has no error text", () => {
-    assert.equal(failureNotice(status(), status({ lastRun: { at: "2026-03-10T11:00:00Z", ok: false } }))?.body, "The last sync did not finish. Saldo will try again later.");
+    assert.equal(failureNotice(status(), status({ lastRun: { at: "2026-03-10T11:00:00Z", ok: false } }))?.body, "The last sync did not finish. No automatic retry is scheduled. Choose Sync now to retry.");
   });
 });

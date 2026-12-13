@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { absoluteAmountSql, accountCurrencySql, effectiveCurrencySql, primaryCurrency, transactionCurrencySql, trimSql } from "./currency.js";
+import { activityClassifications, activityRails, textFilters } from "./activity-filters.js";
+import { resolveDates as dates } from "./dates.js";
 import type { SqliteDatabase } from "./database.js";
 import { validationError } from "./errors.js";
 import { isOwnerNameSql } from "./local-rules.js";
@@ -27,12 +30,6 @@ export type ActivityFilters = Omit<Filters, "accountId" | "category" | "classifi
 
 const money = (value: unknown) => Number(Number(value ?? 0).toFixed(2));
 
-function dates(filters: Pick<Filters, "from" | "to">) {
-  const today = new Date().toISOString().slice(0, 10);
-  const defaultFrom = `${today.slice(0, 7)}-01`;
-  return { from: filters.from ?? defaultFrom, to: filters.to ?? today };
-}
-
 function periodWhere(filters: Pick<Filters, "from" | "to" | "includeForecast">, alias = "ct") {
   const { from, to } = dates(filters);
   const clauses = [`date(${alias}.transaction_date) BETWEEN date(@from) AND date(@to)`];
@@ -48,6 +45,7 @@ function previousPeriod(from: string, to: string) {
   const spanDays = Math.max(1, Math.round((end.getTime() - start.getTime()) / dayMs) + 1);
   const prevTo = new Date(start.getTime() - dayMs);
   const prevFrom = new Date(prevTo.getTime() - (spanDays - 1) * dayMs);
+  if (prevFrom.getUTCFullYear() < 0) throw validationError("The previous comparison period would start before 0000-01-01.");
   return { from: prevFrom.toISOString().slice(0, 10), to: prevTo.toISOString().slice(0, 10) };
 }
 
@@ -61,103 +59,101 @@ export function countsAsSpendingSql(alias?: string) {
   return `${column("classification")} = 'expense' AND ${column("excluded_from_spending")} = 0`;
 }
 
-export function getOverview(db: SqliteDatabase, filters: Filters = {}) {
-  const period = periodWhere(filters);
-  const totals = db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN ${countsAsSpendingSql()} THEN ABS(amount) END), 0) AS spending,
-      COALESCE(SUM(CASE WHEN classification = 'income' THEN ABS(amount) END), 0) AS income,
-      COUNT(CASE WHEN ${countsAsSpendingSql()} THEN 1 END) AS expense_count
-    FROM classified_transactions ct WHERE ${period.sql}
-  `).get(period.params) as Record<string, number>;
+function currencyWarnings(currency: string, ...excluded: unknown[][]) {
+  return excluded.some((group) => group.length)
+    ? [`Totals and comparisons in ${currency} exclude other currencies. Amounts are shown separately without conversion.`]
+    : [];
+}
 
+function overviewPeriod(db: SqliteDatabase, filters: Filters) {
+  const period = periodWhere(filters);
   const monthly = db.prepare(`
-    SELECT substr(transaction_date, 1, 7) AS month,
-      ROUND(COALESCE(SUM(CASE WHEN classification = 'expense' AND excluded_from_spending = 0 THEN ABS(amount) END), 0), 2) AS spending,
-      ROUND(COALESCE(SUM(CASE WHEN classification = 'income' THEN ABS(amount) END), 0), 2) AS income,
+    SELECT ${transactionCurrencySql()} AS currency, substr(date(transaction_date), 1, 7) AS month,
+      COUNT(*) AS count, COUNT(CASE WHEN ${countsAsSpendingSql()} THEN 1 END) AS expenseCount,
+      ROUND(COALESCE(SUM(CASE WHEN ${countsAsSpendingSql()} THEN ${absoluteAmountSql()} END), 0), 2) AS spending,
+      ROUND(COALESCE(SUM(CASE WHEN classification = 'income' THEN ${absoluteAmountSql()} END), 0), 2) AS income,
       ROUND(COALESCE(SUM(CASE
         WHEN classification = 'internal_transfer' AND account_type <> 'CREDIT' AND transaction_type = 'CREDIT'
-        THEN ABS(amount) END), 0), 2) AS transfersIn,
+        THEN ${absoluteAmountSql()} END), 0), 2) AS transfersIn,
       ROUND(COALESCE(SUM(CASE
         WHEN classification = 'internal_transfer' AND account_type <> 'CREDIT' AND transaction_type = 'DEBIT'
-        THEN ABS(amount) END), 0), 2) AS transfersOut
-    FROM classified_transactions ct
-    WHERE ${period.sql}
-    GROUP BY month ORDER BY month
-  `).all(period.params) as Array<Record<string, number | string>>;
-
+        THEN ${absoluteAmountSql()} END), 0), 2) AS transfersOut
+    FROM classified_transactions ct WHERE ${period.sql}
+    GROUP BY currency, month ORDER BY month
+  `).all(period.params) as Array<{ currency: string; month: string; count: number; expenseCount: number;
+    spending: number; income: number; transfersIn: number; transfersOut: number }>;
   const categories = db.prepare(`
-    SELECT effective_category AS category, ROUND(SUM(ABS(amount)), 2) AS amount, COUNT(*) AS count
-    FROM classified_transactions ct
-    WHERE ${period.sql} AND classification = 'expense' AND excluded_from_spending = 0
-    GROUP BY effective_category ORDER BY amount DESC LIMIT 12
-  `).all(period.params) as Array<{ category: string; amount: number; count: number }>;
+    SELECT ${transactionCurrencySql()} AS currency, effective_category AS category, ROUND(SUM(${absoluteAmountSql()}), 2) AS amount, COUNT(*) AS count
+    FROM classified_transactions ct WHERE ${period.sql} AND ${countsAsSpendingSql()}
+    GROUP BY currency, effective_category ORDER BY amount DESC, category
+  `).all(period.params) as Array<{ currency: string; category: string; amount: number; count: number }>;
 
-  // Previous equal-length window, so each figure can be shown against its own trend.
-  const prev = previousPeriod(dates(filters).from, dates(filters).to);
-  const prevTotals = db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN classification = 'expense' AND excluded_from_spending = 0 THEN ABS(amount) END), 0) AS spending,
-      COALESCE(SUM(CASE WHEN classification = 'income' THEN ABS(amount) END), 0) AS income
-    FROM classified_transactions ct
-    WHERE date(ct.transaction_date) BETWEEN date(@from) AND date(@to) AND ct.is_forecast = 0
-  `).get(prev) as Record<string, number>;
-  const prevCategoryRows = db.prepare(`
-    SELECT effective_category AS category, ROUND(SUM(ABS(amount)), 2) AS amount
-    FROM classified_transactions ct
-    WHERE date(ct.transaction_date) BETWEEN date(@from) AND date(@to)
-      AND ct.is_forecast = 0 AND classification = 'expense' AND excluded_from_spending = 0
-    GROUP BY effective_category
-  `).all(prev) as Array<{ category: string; amount: number }>;
-  const prevCategoryMap = new Map(prevCategoryRows.map((row) => [row.category, row.amount]));
-  const categoriesWithTrend = categories.map((row) => {
-    const previousAmount = money(prevCategoryMap.get(row.category) ?? 0);
-    return { ...row, previousAmount, deltaPct: pctChange(row.amount, previousAmount) };
-  });
+  const byCurrency = (code: string) => {
+    const rows = monthly.filter((row) => row.currency === code);
+    return {
+      spending: money(rows.reduce((sum, row) => sum + row.spending, 0)),
+      income: money(rows.reduce((sum, row) => sum + row.income, 0)),
+      count: rows.reduce((sum, row) => sum + row.count, 0),
+      expenseCount: rows.reduce((sum, row) => sum + row.expenseCount, 0),
+      monthly: rows.map(({ month, spending, income, transfersIn, transfersOut }) =>
+        ({ month, spending, income, transfersIn, transfersOut, net: money(income - spending) })),
+      categories: categories.filter((row) => row.currency === code),
+    };
+  };
+  return { currencies: monthly.map((row) => row.currency), byCurrency };
+}
 
-  const accounts = db.prepare(`
-    SELECT id, COALESCE(marketing_name, name, 'Account') AS name, type, subtype,
-      ROUND(COALESCE(balance, 0), 2) AS balance, COALESCE(currency_code, 'BRL') AS currency
-    FROM accounts ORDER BY type, balance DESC
-  `).all();
-
+export function getOverview(db: SqliteDatabase, filters: Filters = {}) {
+  const period = dates(filters);
+  const previous = previousPeriod(period.from, period.to);
+  const current = overviewPeriod(db, { ...period, includeForecast: filters.includeForecast });
+  const prior = overviewPeriod(db, previous);
   const portfolio = getPortfolio(db);
-  const spending = money(totals.spending);
-  const income = money(totals.income);
-  const netCashFlow = money(income - spending);
+  const netWorth = new Map(portfolio.otherCurrencies.map((row) => [row.currency, row.summary.netWorth]));
+  netWorth.set(portfolio.currency, portfolio.summary.netWorth);
 
+  // Compare each currency with itself, even if it only occurred in the previous period.
+  const report = (currency: string) => {
+    const { spending, income, expenseCount, count, monthly, categories } = current.byCurrency(currency);
+    const prev = prior.byCurrency(currency);
+    const prevAmounts = new Map(prev.categories.map((row) => [row.category, row.amount]));
+    const netCashFlow = money(income - spending);
+    return {
+      currency, count,
+      totals: {
+        spending, income, netCashFlow,
+        savingsRate: income > 0 ? Number(((netCashFlow / income) * 100).toFixed(1)) : null,
+        expenseCount,
+        netWorth: netWorth.get(currency) ?? 0,
+      },
+      comparison: {
+        period: previous, count: prev.count, spending: prev.spending, income: prev.income,
+        spendingDeltaPct: pctChange(spending, prev.spending), incomeDeltaPct: pctChange(income, prev.income),
+      },
+      monthly,
+      categories: categories.slice(0, 12).map(({ category, amount, count }) => {
+        const previousAmount = prevAmounts.get(category) ?? 0;
+        return { category, amount, count, previousAmount, deltaPct: pctChange(amount, previousAmount) };
+      }),
+    };
+  };
+  const codes = new Set([...current.currencies, ...prior.currencies, ...netWorth.keys()]);
+  codes.delete(portfolio.currency);
+  const otherCurrencies = [...codes].sort().map(report);
   return {
-    period: dates(filters),
-    totals: {
-      spending,
-      income,
-      netCashFlow,
-      savingsRate: income > 0 ? Number(((netCashFlow / income) * 100).toFixed(1)) : null,
-      expenseCount: totals.expense_count,
-      netWorth: portfolio.summary.netWorth,
-    },
-    comparison: {
-      period: prev,
-      spending: money(prevTotals.spending),
-      income: money(prevTotals.income),
-      spendingDeltaPct: pctChange(spending, money(prevTotals.spending)),
-      incomeDeltaPct: pctChange(income, money(prevTotals.income)),
-    },
-    monthly: monthly.map((row) => ({
-      month: String(row.month),
-      spending: money(row.spending),
-      income: money(row.income),
-      transfersIn: money(row.transfersIn),
-      transfersOut: money(row.transfersOut),
-      net: money(Number(row.income) - Number(row.spending)),
-    })),
-    categories: categoriesWithTrend,
-    accounts,
+    period, ...report(portfolio.currency),
+    warnings: currencyWarnings(portfolio.currency, otherCurrencies),
+    otherCurrencies,
+    accounts: db.prepare(`
+      SELECT id, COALESCE(marketing_name, name, 'Account') AS name, type, subtype,
+        ROUND(COALESCE(balance, 0), 2) AS balance, ${accountCurrencySql("currency_code")} AS currency
+      FROM accounts ORDER BY type, balance DESC
+    `).all(),
     upcomingBills: db.prepare(`
       SELECT b.id, b.due_date AS dueDate, b.state, ROUND(COALESCE(b.total_amount, 0), 2) AS amount,
-        COALESCE(a.marketing_name, a.name, 'Card') AS account
+        COALESCE(a.marketing_name, a.name, 'Card') AS account, ${effectiveCurrencySql("b.currency_code", "a.currency_code")} AS currency
       FROM bills b JOIN accounts a ON a.id = b.account_id
-      WHERE date(b.due_date) >= date('now') ORDER BY b.due_date LIMIT 8
+      WHERE date(b.due_date) >= date('now', 'localtime') ORDER BY b.due_date LIMIT 8
     `).all(),
   };
 }
@@ -165,21 +161,15 @@ export function getOverview(db: SqliteDatabase, filters: Filters = {}) {
 // Whitelist of sortable columns → SQL expressions. Keys are the only accepted `sort` values,
 // so the value never comes from user input and cannot be used for injection.
 const ACTIVITY_SORT = {
-  date: "transaction_date",
+  date: "julianday(transaction_date)",
   description: "effective_description",
   category: "effective_category",
   account: "account_name",
   classification: "classification",
-  amount: "ABS(amount)",
+  amount: absoluteAmountSql("ct.amount"),
 } as const;
 
 export const ACTIVITY_SORT_FIELDS = Object.keys(ACTIVITY_SORT) as Array<keyof typeof ACTIVITY_SORT>;
-
-/** A transaction's effective currency: its own, else its account's, else BRL, a blank code counting as none. The
- * proposal preview in changes.ts writes the same rule; keep the two identical. */
-const effectiveCurrencySql = (transaction: string, account: string) => `COALESCE(NULLIF(${transaction}, ''), NULLIF(${account}, ''), 'BRL')`;
-/** An account's currency, a blank code counting as none. */
-const accountCurrencySql = (account: string) => `COALESCE(NULLIF(${account}, ''), 'BRL')`;
 
 // A card number may come as text or as a JSON integer; only its final digits are ever read.
 const cardTailSql = (column: string, path: string) => jsonScalarSql(column, path, ["text", "integer"]);
@@ -192,13 +182,13 @@ const counterpartyExpression = (alias = "ct") => `COALESCE(
 )`;
 
 // One transaction as the activity table shows it (alias ct), shared by every list of transactions.
-const ACTIVITY_COLUMNS = `id, transaction_date AS date, effective_description AS description,
+const ACTIVITY_COLUMNS = `id, date(transaction_date) AS date, transaction_date AS postedAt, effective_description AS description,
       COALESCE(description, description_raw, 'Transaction') AS importedDescription,
-      ROUND(amount, 2) AS rawAmount, ROUND(ABS(amount), 2) AS amount, COALESCE(currency_code, 'BRL') AS currency,
+      ROUND(amount, 2) AS rawAmount, ${absoluteAmountSql()} AS amount, ${transactionCurrencySql()} AS currency,
       effective_category AS category, category_name AS importedCategory,
       classification, inferred_classification AS inferredClassification, status,
       account_id AS accountId, account_name AS account, account_type AS accountType, account_subtype AS accountSubtype,
-      operation_type AS rail, transaction_type AS transactionType, ${counterpartyExpression()} AS counterparty,
+      upper(operation_type) AS rail, transaction_type AS transactionType, ${counterpartyExpression()} AS counterparty,
       ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
       is_forecast AS isForecast, has_override AS hasOverride, excluded_from_spending AS excludeFromSpending,
       (SELECT note FROM transaction_overrides WHERE transaction_id = ct.id) AS note,
@@ -207,53 +197,54 @@ const ACTIVITY_COLUMNS = `id, transaction_date AS date, effective_description AS
       enriched_institution AS enrichedInstitution, enrichment_confidence AS enrichmentConfidence,
       suggested_category AS suggestedCategory`;
 
-// Payment rails accepted by the `rail` filter; membership check keeps the value off the SQL string.
-const ACTIVITY_RAILS = new Set(["PIX", "TED", "BOLETO", "DOC"]);
-
 // Uncategorized is one class: no category, a blank one, or any spelling of "uncategorized". Spending and Income,
 // the spending audit and a search for the category "Uncategorized" all use this one test, so they agree on the rows.
 const UNCATEGORIZED = "Uncategorized";
-// What JavaScript's trim() strips (ECMAScript WhiteSpace and LineTerminator), so the SQL and the filter input agree.
-const TRIMMED = [9, 10, 11, 12, 13, 32, 160, 5760, ...Array.from({ length: 11 }, (_, i) => 8192 + i), 8232, 8233, 8239, 8287, 12288, 65279];
-const BLANKS = `char(${TRIMMED.join(", ")})`;
-const uncategorizedSql = (column: string) => `(${column} IS NULL OR trim(${column}, ${BLANKS}) = '' OR lower(trim(${column}, ${BLANKS})) = 'uncategorized')`;
+const uncategorizedSql = (column: string) => `(${column} IS NULL OR ${trimSql(column)} = '' OR lower(${trimSql(column)}) = 'uncategorized')`;
 const namesUncategorized = (category: string) => category.trim().toLowerCase() === "uncategorized";
 
 export function getActivity(db: SqliteDatabase, filters: ActivityFilters = {}) {
   const period = periodWhere(filters);
   const clauses = [period.sql];
   const params: Record<string, unknown> = { ...period.params };
-  const asList = (value?: string | string[]) => (value == null ? [] : Array.isArray(value) ? value : [value]).map(String).filter((v) => v !== "");
+  const accountId = textFilters("Account", filters.accountId);
+  const categoryFilter = textFilters("Category", filters.category);
+  const classification = activityClassifications(filters.classification);
+  const rail = activityRails(filters.rail);
+  textFilters("Search", filters.search);
   // Build a safe `col IN (@p0, @p1, …)` clause: column names are compile-time constants, every value is a bound param.
   const inClause = (column: string, values: string[], prefix: string) => {
     if (!values.length) return;
     const keys = values.map((value, i) => { params[`${prefix}${i}`] = value; return `@${prefix}${i}`; });
     clauses.push(`${column} IN (${keys.join(", ")})`);
   };
-  inClause("ct.account_id", asList(filters.accountId), "acct");
+  inClause("ct.account_id", accountId, "acct");
   // The category "Uncategorized", in any case, finds every uncategorized row, blank and missing categories included.
-  const categoryFilter = asList(filters.category);
   if (categoryFilter.some(namesUncategorized)) {
     const named = categoryFilter.filter((category) => !namesUncategorized(category));
     named.forEach((category, i) => { params[`cat${i}`] = category; });
     clauses.push(`(${uncategorizedSql("ct.effective_category")}${named.length ? ` OR ct.effective_category IN (${named.map((_, i) => `@cat${i}`).join(", ")})` : ""})`);
   } else inClause("ct.effective_category", categoryFilter, "cat");
-  inClause("ct.classification", asList(filters.classification), "cls");
-  inClause("ct.operation_type", asList(filters.rail).filter((rail) => ACTIVITY_RAILS.has(rail)), "rail");
+  inClause("ct.classification", classification, "cls");
+  inClause("upper(ct.operation_type)", rail, "rail");
   if (filters.search) {
     clauses.push("(ct.effective_description LIKE @search OR ct.description LIKE @search OR ct.description_raw LIKE @search OR ct.effective_category LIKE @search)");
     params.search = `%${filters.search}%`;
   }
-  const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
-  const offset = Math.max(filters.offset ?? 0, 0);
+  const limit = filters.limit ?? 100;
+  const offset = filters.offset ?? 0;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw validationError("Limit must be an integer from 1 to 500.");
+  if (!Number.isSafeInteger(offset) || offset < 0) throw validationError("Offset must be a nonnegative safe integer.");
   params.limit = limit;
   params.offset = offset;
   const where = clauses.join(" AND ");
-  const sortColumn = filters.sort && Object.hasOwn(ACTIVITY_SORT, filters.sort) ? filters.sort as keyof typeof ACTIVITY_SORT : "date";
+  if (filters.sort !== undefined && !Object.hasOwn(ACTIVITY_SORT, filters.sort)) throw validationError("Unknown sort field.");
+  if (filters.dir !== undefined && filters.dir !== "asc" && filters.dir !== "desc") throw validationError("Direction must be asc or desc.");
+  const sortColumn = (filters.sort ?? "date") as keyof typeof ACTIVITY_SORT;
   const sortExpr = ACTIVITY_SORT[sortColumn];
   const sortDir = filters.dir === "asc" ? "ASC" : "DESC";
   // Stable tiebreak (recent first, then id) so paging is deterministic under any sort.
-  const orderBy = `${sortExpr} ${sortDir}, transaction_date DESC, id DESC`;
+  const orderBy = `${sortExpr} ${sortDir}, julianday(transaction_date) DESC, id DESC`;
   const rows = db.prepare(`
     SELECT ${ACTIVITY_COLUMNS}
     FROM classified_transactions ct WHERE ${where}
@@ -262,70 +253,72 @@ export function getActivity(db: SqliteDatabase, filters: ActivityFilters = {}) {
   const total = (db.prepare(`SELECT COUNT(*) AS count FROM classified_transactions ct WHERE ${where}`).get(params) as { count: number }).count;
   const categories = db.prepare("SELECT DISTINCT effective_category AS category FROM classified_transactions ORDER BY category").all();
   const accounts = db.prepare("SELECT id, COALESCE(marketing_name, name, 'Account') AS name FROM accounts ORDER BY name").all();
-  return { period: dates(filters), total, limit, offset, sort: sortColumn, dir: sortDir.toLowerCase(), rows, categories, accounts };
+  return { period: period.params, total, limit, offset, sort: sortColumn, dir: sortDir.toLowerCase(),
+    filters: { accountId, category: categoryFilter, classification, rail, hasSearch: Boolean(filters.search), includeForecast: filters.includeForecast ?? false },
+    rows, categories, accounts };
 }
 
 export function getTransaction(db: SqliteDatabase, id: string) {
-  return db.prepare(`
-    SELECT id, substr(transaction_date, 1, 10) AS date,
-      effective_description AS description,
-      COALESCE(description, description_raw, 'Transaction') AS importedDescription,
-      ROUND(amount, 2) AS rawAmount, ROUND(ABS(amount), 2) AS amount,
-      currency_code AS currency, effective_category AS category, category_name AS importedCategory,
-      classification, inferred_classification AS inferredClassification, status,
-      account_id AS accountId, account_name AS account, account_type AS accountType, account_subtype AS accountSubtype,
-      operation_type AS rail, transaction_type AS transactionType,
-      ${counterpartyExpression("classified_transactions")} AS counterparty,
-      ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
-      is_forecast AS isForecast, has_override AS hasOverride,
-      excluded_from_spending AS excludeFromSpending,
-      (SELECT note FROM transaction_overrides WHERE transaction_id = classified_transactions.id) AS note,
-      enrichment_source AS enrichmentSource, enriched_counterparty AS enrichedCounterparty,
-      enriched_institution AS enrichedInstitution, enrichment_confidence AS enrichmentConfidence,
-      suggested_category AS suggestedCategory
-    FROM classified_transactions WHERE id = ?
-  `).get(id) ?? null;
+  return db.prepare(`SELECT ${ACTIVITY_COLUMNS} FROM classified_transactions ct WHERE ct.id = ?`).get(id) ?? null;
 }
 
 export function getPortfolio(db: SqliteDatabase) {
   const accounts = db.prepare(`
     SELECT id, COALESCE(marketing_name, name, 'Account') AS name, type, subtype,
-      ROUND(COALESCE(balance, 0), 2) AS balance, COALESCE(currency_code, 'BRL') AS currency
+      ROUND(COALESCE(balance, 0), 2) AS balance, ${accountCurrencySql("currency_code")} AS currency
     FROM accounts ORDER BY balance DESC
-  `).all() as Array<{ type: string; balance: number }>;
+  `).all() as Array<{ type: string; balance: number; currency: string }>;
   const investments = db.prepare(`
     SELECT id, type, subtype, name, issuer, ROUND(COALESCE(amount, balance, 0), 2) AS value,
       ROUND(COALESCE(amount_original, 0), 2) AS principal,
       ROUND(COALESCE(amount, balance, 0) - COALESCE(amount_original, 0), 2) AS gain,
-      currency_code AS currency, due_date AS dueDate
+      ${accountCurrencySql("currency_code")} AS currency, due_date AS dueDate
     FROM investments ORDER BY value DESC
-  `).all() as Array<Record<string, unknown>>;
+  `).all() as Array<{ value: number; currency: string }>;
   const loans = db.prepare(`
     SELECT id, type, product_name AS name, ROUND(COALESCE(balance_due, 0), 2) AS balanceDue,
-      currency_code AS currency, due_date AS dueDate FROM loans ORDER BY balance_due DESC
-  `).all() as Array<{ balanceDue: number }>;
-  const cash = accounts.filter((a) => a.type !== "CREDIT").reduce((sum, a) => sum + a.balance, 0);
-  const cardDebt = accounts.filter((a) => a.type === "CREDIT").reduce((sum, a) => sum + Math.abs(a.balance), 0);
-  const invested = investments.reduce((sum, row) => sum + Number(row.value), 0);
-  const loanDebt = loans.reduce((sum, row) => sum + Number(row.balanceDue), 0);
-  return {
-    summary: {
-      cash: money(cash),
-      investments: money(invested),
-      cardDebt: money(cardDebt),
-      loanDebt: money(loanDebt),
-      assets: money(cash + invested),
-      liabilities: money(cardDebt + loanDebt),
-      netWorth: money(cash + invested - cardDebt - loanDebt),
-    },
-    allocation: [
-      { name: "Cash", value: money(cash) },
-      { name: "Fixed income", value: money(invested) },
-    ].filter((item) => item.value > 0),
-    accounts,
-    investments,
-    loans,
+      ${accountCurrencySql("currency_code")} AS currency, due_date AS dueDate FROM loans ORDER BY balance_due DESC
+  `).all() as Array<{ balanceDue: number; currency: string }>;
+  const currency = primaryCurrency(db);
+  const balances = new Map<string, { cash: number; cardDebt: number; invested: number; loanDebt: number; count: number }>();
+  function bucket(code: string) {
+    const bucket = balances.get(code) ?? { cash: 0, cardDebt: 0, invested: 0, loanDebt: 0, count: 0 };
+    balances.set(code, bucket);
+    return bucket;
+  }
+  for (const account of accounts) {
+    const entry = bucket(account.currency);
+    if (account.type === "CREDIT") entry.cardDebt += Math.abs(account.balance);
+    else entry.cash += account.balance;
+    entry.count++;
+  }
+  for (const row of investments) {
+    const entry = bucket(row.currency);
+    entry.invested += row.value;
+    entry.count++;
+  }
+  for (const row of loans) {
+    const entry = bucket(row.currency);
+    entry.loanDebt += row.balanceDue;
+    entry.count++;
+  }
+  const report = (currency: string) => {
+    const { cash, invested, cardDebt, loanDebt, count } = bucket(currency);
+    return {
+      currency, count,
+      summary: {
+        cash: money(cash), investments: money(invested), cardDebt: money(cardDebt), loanDebt: money(loanDebt),
+        assets: money(cash + invested), liabilities: money(cardDebt + loanDebt),
+        netWorth: money(cash + invested - cardDebt - loanDebt),
+      },
+      allocation: [
+        { name: "Cash", value: money(cash) },
+        { name: "Fixed income", value: money(invested) },
+      ].filter((item) => item.value > 0),
+    };
   };
+  const otherCurrencies = [...balances.keys()].filter((code) => code !== currency).sort().map(report);
+  return { ...report(currency), warnings: currencyWarnings(currency, otherCurrencies), otherCurrencies, accounts, investments, loans };
 }
 
 // --- Credit-card deep-dive -------------------------------------------------
@@ -434,38 +427,42 @@ export function getCardDetail(db: SqliteDatabase, id: string, filters: Filters =
   const { from, to } = dates(filters);
   // Only purchases in the card's own currency add up; a trip abroad would otherwise sum yen into reais.
   const scope = { id, from, to, currency: summary.currency };
-  const spendWhere = `account_id = @id AND classification = 'expense' AND excluded_from_spending = 0
-    AND is_forecast = 0 AND date(transaction_date) BETWEEN date(@from) AND date(@to)
-    AND COALESCE(NULLIF(currency_code, ''), @currency) = @currency`;
-
-  const totals = db.prepare(`
-    SELECT COALESCE(SUM(ABS(amount)), 0) AS spending, COUNT(*) AS txnCount
-    FROM classified_transactions WHERE ${spendWhere}
-  `).get(scope) as { spending: number; txnCount: number };
-  const spending = money(totals.spending);
+  const purchases = `account_id = @id AND ${countsAsSpendingSql()}
+    AND is_forecast = 0 AND date(transaction_date) BETWEEN date(@from) AND date(@to)`;
+  const currency = effectiveCurrencySql("currency_code", "@currency");
+  const spendWhere = `${purchases} AND ${currency} = @currency`;
+  const byCurrency = db.prepare(`
+    SELECT ${currency} AS currency, ROUND(SUM(${absoluteAmountSql()}), 2) AS amount, COUNT(*) AS count,
+      MIN(date(transaction_date)) AS firstDate, MAX(date(transaction_date)) AS lastDate
+    FROM classified_transactions WHERE ${purchases}
+    GROUP BY currency ORDER BY count DESC, currency
+  `).all(scope) as ForeignCardTotal[];
+  const foreign = byCurrency.filter((row) => row.currency !== summary.currency);
+  const { amount: spending, count: txnCount } = byCurrency.find((row) => row.currency === summary.currency) ?? { amount: 0, count: 0 };
 
   const categories = db.prepare(`
-    SELECT effective_category AS category, ROUND(SUM(ABS(amount)), 2) AS amount, COUNT(*) AS count
+    SELECT effective_category AS category, ROUND(SUM(${absoluteAmountSql()}), 2) AS amount, COUNT(*) AS count
     FROM classified_transactions WHERE ${spendWhere}
     GROUP BY effective_category ORDER BY amount DESC LIMIT 12
   `).all(scope) as Array<{ category: string; amount: number; count: number }>;
 
   const monthly = db.prepare(`
-    SELECT substr(transaction_date, 1, 7) AS month, ROUND(SUM(ABS(amount)), 2) AS amount
+    SELECT substr(date(transaction_date), 1, 7) AS month, ROUND(SUM(${absoluteAmountSql()}), 2) AS amount
     FROM classified_transactions WHERE ${spendWhere}
     GROUP BY month ORDER BY month
   `).all(scope) as Array<{ month: string; amount: number }>;
 
   const statements = (db.prepare(`
-    SELECT substr(due_date, 1, 7) AS month, due_date AS dueDate, ROUND(COALESCE(total_amount, 0), 2) AS amount
+    SELECT substr(date(due_date), 1, 7) AS month, due_date AS dueDate, ROUND(COALESCE(total_amount, 0), 2) AS amount,
+      ${transactionCurrencySql("bills")} AS currency
     FROM bills WHERE account_id = ? ORDER BY due_date DESC LIMIT 12
-  `).all(id) as Array<{ month: string; dueDate: string; amount: number }>).reverse();
+  `).all(id) as Array<{ month: string | null; dueDate: string | null; amount: number; currency: string }>).reverse();
 
   // Grouped by the effective description itself: a GROUP BY on the alias would name the view's own description column,
   // which is null for every row whose bank gave only a raw description, and so join those merchants into one.
   const merchantRows = db.prepare(`
     SELECT effective_description AS description, ${instalmentSql("raw_json")},
-      ROUND(SUM(ABS(amount)), 2) AS amount, COUNT(*) AS count
+      ROUND(SUM(${absoluteAmountSql()}), 2) AS amount, COUNT(*) AS count
     FROM classified_transactions WHERE ${spendWhere}
     GROUP BY effective_description, instalmentNumber, instalmentTotal
   `).all(scope) as Array<{ description: string; amount: number; count: number } & InstalmentColumns>;
@@ -479,12 +476,14 @@ export function getCardDetail(db: SqliteDatabase, id: string, filters: Filters =
   }
   const merchants = [...merchantMap.values()].sort((a, b) => b.amount - a.amount).slice(0, 10);
 
-  const installments = getCardInstallments(db, id);
+  const installments = getCardInstallments(db, id, summary.currency);
 
   return {
     card: shapeCard(summary),
     period: { from, to },
-    totals: { spending, txnCount: totals.txnCount, avgTxn: totals.txnCount ? money(spending / totals.txnCount) : 0 },
+    totals: { spending, txnCount, avgTxn: txnCount ? money(spending / txnCount) : 0 },
+    foreign,
+    warnings: currencyWarnings(summary.currency, foreign, installments.foreign),
     categories,
     monthly: monthly.map((row) => ({ month: row.month, amount: money(row.amount) })),
     statements,
@@ -497,24 +496,26 @@ export function getCardDetail(db: SqliteDatabase, id: string, filters: Filters =
 // (installment number, total, amount) rather than Pluggy's billForecastDate, whose month tagging is
 // unreliable. "remaining" counts installments still dated in the future; "paid" is derived from the
 // plan size so it stays correct even when a purchase's early installments predate the synced history.
-function getCardInstallments(db: SqliteDatabase, id: string) {
+function getCardInstallments(db: SqliteDatabase, id: string, currency: string) {
   const rows = db.prepare(`
     SELECT
       ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")} AS purchaseDate,
       ${jsonCountSql("raw_json", "$.creditCardMetadata.totalInstallments")} AS total,
       ${jsonCountSql("raw_json", "$.creditCardMetadata.installmentNumber")} AS number,
       COALESCE(description, description_raw, 'Purchase') AS description,
-      ROUND(ABS(amount), 2) AS amount,
+      ${absoluteAmountSql()} AS amount, ${transactionCurrencySql("transactions")} AS currency,
       (datetime(transaction_date) > datetime('now')) AS isFuture
     FROM transactions
     WHERE account_id = ?
       AND ${jsonCountSql("raw_json", "$.creditCardMetadata.totalInstallments")} > 1
-  `).all(id) as Array<{ purchaseDate: string | null; total: number; number: number | null; description: string; amount: number; isFuture: number }>;
+  `).all(id) as Array<{ purchaseDate: string | null; total: number; number: number | null; description: string; amount: number; currency: string; isFuture: number }>;
 
   type Plan = { description: string; totalInstallments: number; paid: number; remaining: number; perInstallment: number; remainingAmount: number };
   const plans = new Map<string, Plan>();
   let committedTotal = 0;
+  const foreign = otherCurrencyTotals(rows.filter((row) => row.isFuture), currency);
   for (const row of rows) {
+    if (row.currency !== currency) continue;
     const description = cleanMerchant(row.description, { number: row.number, total: row.total });
     const key = `${row.purchaseDate ?? "?"}|${row.total}|${description}`;
     const plan = plans.get(key) ?? {
@@ -533,7 +534,7 @@ function getCardInstallments(db: SqliteDatabase, id: string) {
     .map((plan) => ({ ...plan, paid: plan.totalInstallments - plan.remaining, perInstallment: money(plan.remainingAmount / plan.remaining) }))
     .sort((a, b) => b.remainingAmount - a.remainingAmount)
     .slice(0, 12);
-  return { committedTotal, plans: active };
+  return { committedTotal, plans: active, foreign };
 }
 
 // --- Card spending across every card ---------------------------------------
@@ -555,8 +556,11 @@ function monthsBetween(from: string, to: string) {
   const months: string[] = [];
   const cursor = new Date(`${from.slice(0, 7)}-01T00:00:00Z`);
   const last = to.slice(0, 7);
-  while (cursor.toISOString().slice(0, 7) <= last) {
-    months.push(cursor.toISOString().slice(0, 7));
+  // Stop before incrementing past December 9999, when ISO years gain a sign.
+  while (true) {
+    const month = cursor.toISOString().slice(0, 7);
+    months.push(month);
+    if (month === last) break;
     cursor.setUTCMonth(cursor.getUTCMonth() + 1);
   }
   return months;
@@ -568,12 +572,28 @@ function cardPurchases(db: SqliteDatabase, from: string, to: string) {
       substr(${cardTailSql("ct.raw_json", "$.creditCardMetadata.cardNumber")}, -4) AS cardNumber, -- final digits only
       ${effectiveCurrencySql("ct.currency_code", "a.currency_code")} AS currency,
       date(ct.transaction_date) AS date, ct.effective_description AS description, ${instalmentSql("ct.raw_json")},
-      COALESCE(ct.effective_category, 'Uncategorized') AS category, ABS(ct.amount) AS amount
+      COALESCE(ct.effective_category, 'Uncategorized') AS category, ${absoluteAmountSql("ct.amount")} AS amount
     FROM classified_transactions ct JOIN accounts a ON a.id = ct.account_id
     WHERE ct.account_type = 'CREDIT' AND ct.classification = 'expense' AND ct.excluded_from_spending = 0
       AND ct.is_forecast = 0 AND date(ct.transaction_date) BETWEEN date(@from) AND date(@to)
-    ORDER BY ct.transaction_date
+    ORDER BY julianday(ct.transaction_date), ct.id
   `).all({ from, to }) as CardSpendingRow[];
+}
+
+type ForeignCardTotal = { currency: string; amount: number; count: number; firstDate: string; lastDate: string };
+
+function foreignCardTotals(rows: CardSpendingRow[], currency: string) {
+  const foreignMap = new Map<string, ForeignCardTotal>();
+  for (const row of rows) {
+    if (row.currency === currency) continue;
+    const entry = foreignMap.get(row.currency) ?? { currency: row.currency, amount: 0, count: 0, firstDate: row.date, lastDate: row.date };
+    entry.amount = money(entry.amount + row.amount);
+    entry.count += 1;
+    if (row.date < entry.firstDate) entry.firstDate = row.date;
+    if (row.date > entry.lastDate) entry.lastDate = row.date;
+    foreignMap.set(row.currency, entry);
+  }
+  return [...foreignMap.values()].sort((a, b) => b.count - a.count || a.currency.localeCompare(b.currency));
 }
 
 // Spending on every credit card together. Amounts are only added within one currency: the cards'
@@ -582,10 +602,7 @@ function cardPurchases(db: SqliteDatabase, from: string, to: string) {
 // payload), but nothing reads it yet.
 export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from" | "to"> = {}) {
   const { from, to } = dates(filters);
-  const currency = (db.prepare(`
-    SELECT ${accountCurrencySql("currency_code")} AS currency FROM accounts WHERE type = 'CREDIT'
-    GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1
-  `).get() as { currency: string } | undefined)?.currency ?? "BRL";
+  const currency = primaryCurrency(db, true);
   const rows = cardPurchases(db, from, to);
   const local = rows.filter((row) => row.currency === currency);
   const months = monthsBetween(from, to);
@@ -596,7 +613,8 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
 
   const spending = money(local.reduce((sum, row) => sum + row.amount, 0));
   const previous = previousPeriod(from, to);
-  const previousSpending = money(cardPurchases(db, previous.from, previous.to)
+  const previousRows = cardPurchases(db, previous.from, previous.to);
+  const previousSpending = money(previousRows
     .filter((row) => row.currency === currency).reduce((sum, row) => sum + row.amount, 0));
 
   const cardMap = new Map<string, { id: string; name: string; spending: number; count: number }>();
@@ -667,28 +685,22 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
     }));
   const fees = [...feeMap.values()].sort((a, b) => b.amount - a.amount);
 
-  const foreignMap = new Map<string, { currency: string; amount: number; count: number; firstDate: string; lastDate: string }>();
-  for (const row of rows) {
-    if (row.currency === currency) continue;
-    const entry = foreignMap.get(row.currency) ?? { currency: row.currency, amount: 0, count: 0, firstDate: row.date, lastDate: row.date };
-    entry.amount = money(entry.amount + row.amount);
-    entry.count += 1;
-    if (row.date < entry.firstDate) entry.firstDate = row.date;
-    if (row.date > entry.lastDate) entry.lastDate = row.date;
-    foreignMap.set(row.currency, entry);
-  }
+  const foreign = foreignCardTotals(rows, currency);
+  const previousForeign = foreignCardTotals(previousRows, currency);
 
   // What was actually billed: the card statements falling due in the period, in the cards' currency.
   const statementRows = db.prepare(`
     SELECT date(b.due_date) AS dueDate, b.account_id AS accountId, COALESCE(a.marketing_name, a.name, 'Card') AS accountName,
-      ROUND(COALESCE(b.total_amount, 0), 2) AS amount
+      ROUND(COALESCE(b.total_amount, 0), 2) AS amount, ${effectiveCurrencySql("b.currency_code", "a.currency_code")} AS currency
     FROM bills b JOIN accounts a ON a.id = b.account_id
-    WHERE a.type = 'CREDIT' AND ${effectiveCurrencySql("b.currency_code", "a.currency_code")} = @currency
+    WHERE a.type = 'CREDIT'
       AND date(b.due_date) BETWEEN date(@from) AND date(@to)
     ORDER BY b.due_date
-  `).all({ currency, from, to }) as Array<{ dueDate: string; accountId: string; accountName: string; amount: number }>;
+  `).all({ from, to }) as Array<{ dueDate: string; accountId: string; accountName: string; amount: number; currency: string }>;
+  const foreignStatements = otherCurrencyTotals(statementRows, currency);
   const statementMap = new Map<string, { month: string; total: number; byCard: Record<string, number> }>();
   for (const row of statementRows) {
+    if (row.currency !== currency) continue;
     const key = row.dueDate.slice(0, 7);
     const entry = statementMap.get(key) ?? { month: key, total: 0, byCard: {} };
     entry.total = money(entry.total + row.amount);
@@ -722,7 +734,8 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
     recurring,
     recurringMonths,
     fees,
-    foreign: [...foreignMap.values()].sort((a, b) => b.count - a.count),
+    foreign, previousForeign, foreignStatements,
+    warnings: currencyWarnings(currency, foreign, previousForeign, foreignStatements),
   };
 }
 
@@ -730,37 +743,51 @@ export function getCardSpending(db: SqliteDatabase, filters: Pick<Filters, "from
 
 export function getPayments(db: SqliteDatabase, filters: Filters = {}) {
   const { from, to } = dates(filters);
-  const scope = { from, to };
+  const currency = primaryCurrency(db);
+  const scope = { from, to, currency };
   const period = "date(transaction_date) BETWEEN date(@from) AND date(@to) AND is_forecast = 0";
+  const effective = transactionCurrencySql("classified_transactions");
   // 1/0 flag for "counterparty is the account owner", using the classification view's owner-name
   // set and normalization. JSON paths are literal constants, never user input.
   const selfExpr = (path: string) =>
     `CASE WHEN ${isOwnerNameSql(`json_extract(payment_data_json, '${path}')`)} THEN 1 ELSE 0 END`;
-  const pixWhere = `operation_type = 'PIX' AND ${period}`;
+  const pix = `upper(operation_type) = 'PIX' AND ${period}`;
+  const pixWhere = `${pix} AND ${effective} = @currency`;
 
   const rails = db.prepare(`
-    SELECT CASE WHEN operation_type IN ('PIX','TED','BOLETO','DOC') THEN operation_type ELSE 'Other' END AS rail,
-      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ABS(amount) END),0),2) AS sent,
-      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ABS(amount) END),0),2) AS received,
+    SELECT ${effective} AS currency, CASE WHEN upper(operation_type) IN ('PIX','TED','BOLETO','DOC') THEN upper(operation_type) ELSE 'Other' END AS rail,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ${absoluteAmountSql()} END),0),2) AS sent,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ${absoluteAmountSql()} END),0),2) AS received,
       COUNT(*) AS count
     FROM classified_transactions
     WHERE account_type <> 'CREDIT' AND ${period}
-    GROUP BY rail ORDER BY (sent + received) DESC
-  `).all(scope) as Array<{ rail: string; sent: number; received: number; count: number }>;
+    GROUP BY currency, rail ORDER BY (sent + received) DESC
+  `).all(scope) as Array<{ currency: string; rail: string; sent: number; received: number; count: number }>;
 
-  const totalsRow = db.prepare(`
-    SELECT
-      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ABS(amount) END),0),2) AS sent,
-      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ABS(amount) END),0),2) AS received,
+  const totals = db.prepare(`
+    SELECT ${effective} AS currency,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ${absoluteAmountSql()} END),0),2) AS sent,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ${absoluteAmountSql()} END),0),2) AS received,
       COUNT(*) AS count,
-      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' AND ${selfExpr("$.receiver.name")}=0 THEN ABS(amount) END),0),2) AS externalSent
-    FROM classified_transactions WHERE ${pixWhere}
-  `).get(scope) as { sent: number; received: number; count: number; externalSent: number };
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' AND ${selfExpr("$.receiver.name")}=0 THEN ${absoluteAmountSql()} END),0),2) AS externalSent
+    FROM classified_transactions WHERE ${pix} GROUP BY currency
+  `).all(scope) as Array<{ currency: string; sent: number; received: number; count: number; externalSent: number }>;
+  const report = (currency: string) => {
+    const { sent, received, count, externalSent } = totals.find((row) => row.currency === currency)
+      ?? { sent: 0, received: 0, count: 0, externalSent: 0 };
+    return {
+      currency, totals: { sent, received, net: money(received - sent), count, externalSent },
+      rails: rails.filter((row) => row.currency === currency),
+    };
+  };
+  const codes = new Set([...totals, ...rails].map((row) => row.currency));
+  codes.delete(currency);
+  const otherCurrencies = [...codes].sort().map(report);
 
   const monthly = db.prepare(`
-    SELECT substr(transaction_date,1,7) AS month,
-      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ABS(amount) END),0),2) AS sent,
-      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ABS(amount) END),0),2) AS received
+    SELECT substr(date(transaction_date),1,7) AS month,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='DEBIT' THEN ${absoluteAmountSql()} END),0),2) AS sent,
+      ROUND(COALESCE(SUM(CASE WHEN transaction_type='CREDIT' THEN ${absoluteAmountSql()} END),0),2) AS received
     FROM classified_transactions WHERE ${pixWhere}
     GROUP BY month ORDER BY month
   `).all(scope) as Array<{ month: string; sent: number; received: number }>;
@@ -771,13 +798,13 @@ export function getPayments(db: SqliteDatabase, filters: Filters = {}) {
         WHEN classification='investment' THEN 'Investments'
         WHEN ${selfExpr("$.receiver.name")}=1 THEN 'To myself'
         ELSE 'Other people' END AS name,
-      ROUND(SUM(ABS(amount)),2) AS value
+      ROUND(SUM(${absoluteAmountSql()}),2) AS value
     FROM classified_transactions WHERE ${pixWhere} AND transaction_type='DEBIT'
     GROUP BY name ORDER BY value DESC
   `).all(scope) as Array<{ name: string; value: number }>;
 
   const spendingByCategory = db.prepare(`
-    SELECT effective_category AS category, ROUND(SUM(ABS(amount)),2) AS amount, COUNT(*) AS count
+    SELECT effective_category AS category, ROUND(SUM(${absoluteAmountSql()}),2) AS amount, COUNT(*) AS count
     FROM classified_transactions
     WHERE ${pixWhere} AND classification='expense' AND excluded_from_spending=0
     GROUP BY category ORDER BY amount DESC LIMIT 10
@@ -785,7 +812,7 @@ export function getPayments(db: SqliteDatabase, filters: Filters = {}) {
 
   const leaderboard = (dir: "DEBIT" | "CREDIT", namePath: string) => db.prepare(`
     SELECT ${jsonTextSql("payment_data_json", namePath)} AS party,
-      ROUND(SUM(ABS(amount)),2) AS amount, COUNT(*) AS count
+      ROUND(SUM(${absoluteAmountSql()}),2) AS amount, COUNT(*) AS count
     FROM classified_transactions
     WHERE ${pixWhere} AND transaction_type='${dir}'
       AND ${jsonTextSql("payment_data_json", namePath)} IS NOT NULL
@@ -795,12 +822,9 @@ export function getPayments(db: SqliteDatabase, filters: Filters = {}) {
 
   return {
     period: { from, to },
-    totals: {
-      sent: money(totalsRow.sent), received: money(totalsRow.received),
-      net: money(totalsRow.received - totalsRow.sent), count: totalsRow.count,
-      externalSent: money(totalsRow.externalSent),
-    },
-    rails,
+    ...report(currency),
+    otherCurrencies,
+    warnings: currencyWarnings(currency, otherCurrencies),
     monthly,
     outflowSplit,
     spendingByCategory,
@@ -813,21 +837,21 @@ type AuditAggregate = { currency: string; count: number; amount: number };
 
 function auditIssue(db: SqliteDatabase, periodSql: string, condition: string, params: Record<string, unknown>) {
   const totals = db.prepare(`
-    SELECT COALESCE(ct.currency_code, 'BRL') AS currency, COUNT(*) AS count, ROUND(SUM(ABS(ct.amount)), 2) AS amount
+    SELECT ${transactionCurrencySql()} AS currency, COUNT(*) AS count, ROUND(SUM(${absoluteAmountSql("ct.amount")}), 2) AS amount
     FROM classified_transactions ct WHERE ${periodSql} AND (${condition})
     GROUP BY currency ORDER BY currency
   `).all(params) as AuditAggregate[];
   const rows = db.prepare(`
-    SELECT ct.id, ct.transaction_date AS date, ct.effective_description AS description,
-      ROUND(ABS(ct.amount), 2) AS amount, COALESCE(ct.currency_code, 'BRL') AS currency,
+    SELECT ct.id, date(ct.transaction_date) AS date, ct.transaction_date AS postedAt, ct.effective_description AS description,
+      ${absoluteAmountSql("ct.amount")} AS amount, ${transactionCurrencySql()} AS currency,
       ct.effective_category AS category, ct.classification, ct.account_id AS accountId,
-      ct.account_name AS account, ct.account_type AS accountType, ct.operation_type AS rail,
+      ct.account_name AS account, ct.account_type AS accountType, upper(ct.operation_type) AS rail,
       ct.transaction_type AS transactionType, ${counterpartyExpression()} AS counterparty,
       ct.is_forecast AS isForecast, ct.has_override AS hasOverride,
       ct.excluded_from_spending AS excludeFromSpending,
       (SELECT note FROM transaction_overrides WHERE transaction_id=ct.id) AS note
     FROM classified_transactions ct WHERE ${periodSql} AND (${condition})
-    ORDER BY ABS(ct.amount) DESC, ct.transaction_date DESC, ct.id DESC LIMIT 20`).all(params);
+    ORDER BY ${absoluteAmountSql("ct.amount")} DESC, julianday(ct.transaction_date) DESC, ct.id DESC LIMIT 20`).all(params);
   return { count: totals.reduce((sum, row) => sum + row.count, 0), totalsByCurrency: totals, sample: rows };
 }
 
@@ -837,8 +861,8 @@ export function getSpendingAudit(db: SqliteDatabase, filters: Pick<ActivityFilte
   const conditions = {
     uncategorized: `ct.classification='expense' AND ct.excluded_from_spending=0 AND ${uncategorizedSql("ct.effective_category")}`,
     excludedExpenses: "ct.classification='expense' AND ct.excluded_from_spending=1",
-    externalPixOutsideSpending: `ct.operation_type='PIX' AND ct.transaction_type='DEBIT' AND COALESCE((${selfReceiver}), 0)=0 AND ct.classification<>'expense'`,
-    selfPixAsSpending: `ct.operation_type='PIX' AND ct.transaction_type='DEBIT' AND (${selfReceiver}) AND ct.classification='expense' AND ct.excluded_from_spending=0`,
+    externalPixOutsideSpending: `upper(ct.operation_type)='PIX' AND ct.transaction_type='DEBIT' AND COALESCE((${selfReceiver}), 0)=0 AND ct.classification<>'expense'`,
+    selfPixAsSpending: `upper(ct.operation_type)='PIX' AND ct.transaction_type='DEBIT' AND (${selfReceiver}) AND ct.classification='expense' AND ct.excluded_from_spending=0`,
     possibleCardPayments: `
     ct.account_type<>'CREDIT' AND ct.classification='expense' AND ct.excluded_from_spending=0 AND (
       lower(ct.effective_category) LIKE '%credit card%' OR lower(ct.effective_category) LIKE '%cartão%' OR
@@ -851,7 +875,7 @@ export function getSpendingAudit(db: SqliteDatabase, filters: Pick<ActivityFilte
   const selfPixAsSpending = auditIssue(db, period.sql, conditions.selfPixAsSpending, period.params);
   const possibleCardPayments = auditIssue(db, period.sql, conditions.possibleCardPayments, period.params);
   const data = db.prepare(`
-    SELECT MAX(CASE WHEN is_forecast=0 THEN substr(transaction_date,1,10) END) AS dataThrough,
+    SELECT MAX(CASE WHEN is_forecast=0 THEN date(transaction_date) END) AS dataThrough,
       COUNT(CASE WHEN status='PENDING' THEN 1 END) AS pendingCount
     FROM classified_transactions ct WHERE date(transaction_date) BETWEEN date(@from) AND date(@to)
   `).get(period.params) as { dataThrough: string | null; pendingCount: number };
@@ -859,12 +883,12 @@ export function getSpendingAudit(db: SqliteDatabase, filters: Pick<ActivityFilte
   const issues = { uncategorized, excludedExpenses, externalPixOutsideSpending, selfPixAsSpending, possibleCardPayments };
   const findingCount = Object.values(issues).reduce((sum, issue) => sum + issue.count, 0);
   const summary = db.prepare(`
-    SELECT COALESCE(ct.currency_code, 'BRL') AS currency,
+    SELECT ${transactionCurrencySql()} AS currency,
       COUNT(CASE WHEN ct.classification='expense' THEN 1 END) AS expenseCount,
       COUNT(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN 1 END) AS spendingCount,
-      ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN ABS(ct.amount) END), 0), 2) AS spendingAmount,
+      ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN ${absoluteAmountSql("ct.amount")} END), 0), 2) AS spendingAmount,
       COUNT(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=1 THEN 1 END) AS excludedCount,
-      ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=1 THEN ABS(ct.amount) END), 0), 2) AS excludedAmount
+      ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=1 THEN ${absoluteAmountSql("ct.amount")} END), 0), 2) AS excludedAmount
     FROM classified_transactions ct WHERE ${period.sql}
     GROUP BY currency ORDER BY currency
   `).all(period.params);
@@ -873,7 +897,7 @@ export function getSpendingAudit(db: SqliteDatabase, filters: Pick<ActivityFilte
       AND (${Object.values(conditions).map((condition) => `(${condition})`).join(" OR ")})
   `).get(period.params) as { count: number }).count;
   return {
-    period: dates(filters), dataThrough: data.dataThrough, pendingCount: data.pendingCount, latestSync,
+    period: period.params, dataThrough: data.dataThrough, pendingCount: data.pendingCount, latestSync,
     summary: { totalsByCurrency: summary },
     findingCount, uniqueTransactionsToReview,
     issues,
@@ -902,7 +926,7 @@ export type FlowFilters = Pick<Filters, "from" | "to"> & { direction: FlowDirect
 export type FlowTransactionFilters = FlowFilters & { limit?: number; offset?: number; sort?: typeof FLOW_SORT_FIELDS[number]; dir?: "asc" | "desc" };
 
 type FlowRow = {
-  id: string; postedAt: string; date: string; amount: number; currency: string; category: string | null; uncategorized: 0 | 1;
+  id: string; postedAt: number; date: string; amount: number; currency: string; category: string | null; uncategorized: 0 | 1;
   accountId: string; accountType: string | null; rail: string; description: string; counterparty: string | null;
 } & InstalmentColumns;
 type Tally = { amount: number; count: number };
@@ -931,7 +955,7 @@ function flowRows(db: SqliteDatabase, direction: FlowDirection, from: string, to
   // The same rows and the same amounts as the overview's spending and income totals, never a forecast.
   const kind = direction === "spending" ? "ct.classification = 'expense' AND ct.excluded_from_spending = 0" : "ct.classification = 'income'";
   return db.prepare(`
-    SELECT ct.id, ct.transaction_date AS postedAt, date(ct.transaction_date) AS date, ABS(ct.amount) AS amount,
+    SELECT ct.id, julianday(ct.transaction_date) AS postedAt, date(ct.transaction_date) AS date, ${absoluteAmountSql("ct.amount")} AS amount,
       ${effectiveCurrencySql("ct.currency_code", "a.currency_code")} AS currency, ct.effective_category AS category,
       CASE WHEN ${uncategorizedSql("ct.effective_category")} THEN 1 ELSE 0 END AS uncategorized,
       ct.account_id AS accountId, ct.account_type AS accountType, upper(COALESCE(ct.operation_type, '')) AS rail,
@@ -959,10 +983,7 @@ const flowMerchant = (row: FlowRow) => (row.counterparty && collapseSpaces(row.c
 // What a request's filters select, and the ledger facts every flow read shares: the main currency (the one most
 // accounts use, so amounts are only ever added within one currency) and the card accounts that can be sources.
 function flowScope(db: SqliteDatabase, filters: FlowFilters) {
-  const currency = (db.prepare(`
-    SELECT ${accountCurrencySql("currency_code")} AS currency FROM accounts
-    GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1
-  `).get() as { currency: string } | undefined)?.currency ?? "BRL";
+  const currency = primaryCurrency(db);
   const cards = new Map((db.prepare(`SELECT id, COALESCE(marketing_name, name, 'Account') AS name FROM accounts WHERE type = 'CREDIT'`)
     .all() as Array<{ id: string; name: string }>).map((card) => [card.id, card.name.trim()]));
   const label = (key: string) => key.startsWith("method:") ? FLOW_METHODS[key.slice(7) as keyof typeof FLOW_METHODS] : cards.get(key.slice(8));
@@ -982,6 +1003,13 @@ const tally = <K>(map: Map<K, Tally>, key: K, amount: number) => {
   map.set(key, entry);
 };
 
+function otherCurrencyTotals(rows: Array<{ amount: number; currency: string }>, currency: string) {
+  const foreign = new Map<string, Tally>();
+  for (const row of rows) if (row.currency !== currency) tally(foreign, row.currency, row.amount);
+  return [...foreign.entries()].map(([currency, value]) => ({ currency, amount: money(value.amount), count: value.count }))
+    .sort((a, b) => b.count - a.count || a.currency.localeCompare(b.currency));
+}
+
 // Spending or income for a period, narrowed by source, category and merchant. The breakdown is by category at the top,
 // by merchant inside a category, and absent once a merchant is chosen, where the transactions are all that is left.
 // Uncategorized rows are counted apart from the ranked categories. The source totals ignore the source filter, so the
@@ -994,8 +1022,8 @@ export function getFlows(db: SqliteDatabase, filters: FlowFilters) {
   const local = rows.filter((row) => row.currency === scope.currency);
   const amount = money(local.reduce((sum, row) => sum + row.amount, 0));
   const previous = previousPeriod(from, to);
-  const previousAmount = money(flowRows(db, filters.direction, previous.from, previous.to)
-    .filter((row) => row.currency === scope.currency && scope.matches(row)).reduce((sum, row) => sum + row.amount, 0));
+  const previousRows = flowRows(db, filters.direction, previous.from, previous.to).filter((row) => scope.matches(row));
+  const previousAmount = money(previousRows.filter((row) => row.currency === scope.currency).reduce((sum, row) => sum + row.amount, 0));
 
   const monthMap = new Map(monthsBetween(from, to).map((month) => [month, { amount: 0, count: 0 }]));
   for (const row of local) { const bucket = monthMap.get(row.date.slice(0, 7)); if (bucket) { bucket.amount += row.amount; bucket.count += 1; } }
@@ -1040,8 +1068,8 @@ export function getFlows(db: SqliteDatabase, filters: FlowFilters) {
       .sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label)),
   } : undefined;
 
-  const foreign = new Map<string, Tally>();
-  for (const row of rows) if (row.currency !== scope.currency) tally(foreign, row.currency, row.amount);
+  const otherCurrencies = otherCurrencyTotals(rows, scope.currency);
+  const previousOtherCurrencies = otherCurrencyTotals(previousRows, scope.currency);
 
   return {
     period: { from, to },
@@ -1053,8 +1081,8 @@ export function getFlows(db: SqliteDatabase, filters: FlowFilters) {
     selected,
     ...(breakdown ? { breakdown } : {}),
     uncategorized: { amount: money(uncategorized.amount), count: uncategorized.count },
-    otherCurrencies: [...foreign.entries()].map(([currency, value]) => ({ currency, amount: money(value.amount), count: value.count }))
-      .sort((a, b) => b.count - a.count || a.currency.localeCompare(b.currency)),
+    otherCurrencies, previousOtherCurrencies,
+    warnings: currencyWarnings(scope.currency, otherCurrencies, previousOtherCurrencies),
   };
 }
 
@@ -1075,8 +1103,6 @@ export function getFlowTransactions(db: SqliteDatabase, filters: FlowTransaction
   const ids = page.map((row) => row.id);
   const params = Object.fromEntries(ids.map((id, index) => [`id${index}`, id]));
   const byId = new Map(ids.length ? (db.prepare(`SELECT ${ACTIVITY_COLUMNS} FROM classified_transactions ct WHERE ct.id IN (${ids.map((_, index) => `@id${index}`).join(", ")})`)
-    .all(params) as Array<{ id: string }>).map((row) => [row.id, row]) : []);
-  // Each row carries the currency the totals counted it in, its account's when it has none of its own, not the
-  // activity row's default.
-  return { total: matched.length, rows: page.flatMap((flow) => { const row = byId.get(flow.id); return row ? [{ ...row, currency: flow.currency }] : []; }) };
+    .all(params) as Array<{ id: string; currency: string }>).map((row) => [row.id, row]) : []);
+  return { total: matched.length, rows: ids.flatMap((id) => byId.get(id) ?? []) };
 }

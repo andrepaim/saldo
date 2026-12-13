@@ -7,7 +7,7 @@ import { TransactionDrawer, type Transaction } from "./TransactionDrawer";
 
 type FlexibleTransaction = {
   id: string; date: string; description: string; amount: number; category: string; classification: string;
-  accountId: string; account: string; accountType: string; rail: string | null; status: string; projectId?: string | null;
+  accountId: string; account: string; accountType: string; rail: string | null; status: string | null; projectId?: string | null;
 };
 type PaymentBreakdown = { method: string; count: number; amount: number };
 type FlexibleCategory = {
@@ -22,6 +22,7 @@ type FlexibleGroup = {
 type Source = { name: string; count: number; amount: number; share: number };
 type AccountSource = Source & { id: string; type: string };
 type FlexibleData = {
+  warnings?: string[];
   month: string; asOf: string;
   summary: { planned: number; actual: number; forecast: number; remaining: number; projectedRemaining: number; variance: number; transactionCount: number };
   groups: FlexibleGroup[];
@@ -207,6 +208,7 @@ export function FlexibleSpendingPage({ month, onMonthChange, dataVersion, onActi
   const pageRows = sortedTransactions.slice(page * pageSize, (page + 1) * pageSize);
 
   return <div className="page-stack flexible-page">
+    {data.warnings?.map((warning) => <p className="error-inline" role="alert" key={warning}>{warning}</p>)}
     <div className="plan-toolbar">
       <div className="month-switcher"><button aria-label="Previous month" onClick={() => onMonthChange(moveMonth(month, -1))}>←</button><strong>{monthLong(month)}</strong><button aria-label="Next month" onClick={() => onMonthChange(moveMonth(month, 1))}>→</button></div>
       <nav className="flex-breadcrumb" aria-label="Selection">

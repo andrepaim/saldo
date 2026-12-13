@@ -116,7 +116,7 @@ const isBusy = (error: unknown) => error instanceof SaldoError && error.code ===
 /** A short sentence for the app. It is built from the error's code and status only, never its text or Pluggy's body. */
 function describeFailure(error: unknown, items?: { index: number; total: number }): string {
   if (isAuthFailure(error)) return "Pluggy did not accept the Client ID and Client Secret.";
-  if (isBusy(error)) return "Another sync of this ledger was running. Saldo will try again later.";
+  if (isBusy(error)) return "Another sync of this ledger was running.";
   if (!(error instanceof PluggyError)) return "The sync failed; nothing was imported.";
   if (error.code === "PLUGGY_UNREACHABLE") return "Could not reach Pluggy. Check the internet connection and try again.";
   if (error.code === "INTERRUPTED") return "The sync was stopped before anything was written.";
@@ -184,7 +184,7 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
     }
     for (const entry of Array.isArray(failures) ? failures.slice(-KEPT_FAILURES) as Array<{ at?: unknown; error?: unknown; kind?: unknown }> : []) {
       const when = isoDate(entry?.at);
-      if (when && typeof entry.error === "string" && entry.error.length <= 200 && typeof entry.kind === "string" && FAILURE_KINDS.has(entry.kind)) localFailures.push({ at: when, view: { error: entry.error, kind: entry.kind as FailureView["kind"] } });
+      if (when && typeof entry.error === "string" && entry.error.length <= 200 && typeof entry.kind === "string" && FAILURE_KINDS.has(entry.kind)) localFailures.push({ at: when, view: { error: entry.kind === "busy" ? "Another sync of this ledger was running." : entry.error, kind: entry.kind as FailureView["kind"] } });
     }
   })().catch((error) => { restored = null; throw error; });
   /** Whether what was kept is known. Until it is, nothing runs on its own and nothing kept is written over. */

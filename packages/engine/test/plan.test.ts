@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
 import { openEngineDatabase } from "../src/database.js";
+import { planSummary } from "../src/mcp.js";
 import { getFlexibleSpending } from "../src/flexible.js";
-import { assignPlanProject, assignPlanTransaction, createPlanLine, ensurePlanMonth, getPlan, ignorePlanTransaction, initializePlan, updatePlanLine } from "../src/plan.js";
+import { assignPlanProject, assignPlanTransaction, createPlanLine, deletePlanLine, ensurePlanMonth, getPlan, ignorePlanTransaction, initializePlan, removePlanAssignment, removePlanProjectAssignment, updatePlanLine } from "../src/plan.js";
 
 const finalChartActual = (result: ReturnType<typeof getPlan>) =>
   result.chart.filter((point) => point.actual !== null).pop()?.actual ?? null;
@@ -264,5 +265,162 @@ describe("monthly plan", () => {
     db.prepare("INSERT INTO plan_project_assignments (transaction_id, month, line_id, created_at) SELECT 'project', '2026-08', id, '2026-08-18' FROM plan_month_lines WHERE name='Restoration'").run();
     assert.throws(() => ignorePlanTransaction(db, "2026-08", "project"), /refused/);
     assert.deepEqual(db.prepare("SELECT transaction_id FROM plan_ignored_transactions").all(), []);
+  });
+});
+
+describe("audit regressions for planning", () => {
+  it("rejects income assigned to an expense and keeps the plan balanced", () => {
+    const db = fixture(); opened.push(db);
+    const target = createPlanLine(db, "2026-08", { name: "Utilities", direction: "expense", amount: 100 });
+    assert.throws(() => assignPlanTransaction(db, "2026-08", "salary", target.id), { code: "VALIDATION_ERROR" });
+    const after = getPlan(db, "2026-08");
+    assert.equal(after.reconciliation.difference, 0);
+    assert.equal(after.summary.actualNet, -225);
+  });
+
+  it("rejects income assigned to a project that will only count expenses", () => {
+    const db = fixture(); opened.push(db);
+    const target = getPlan(db, "2026-08").projects[0];
+    assert.throws(() => assignPlanProject(db, "2026-08", "salary", target.id), { code: "VALIDATION_ERROR" });
+  });
+
+  it("keeps a future edit out of an earlier month first viewed later", () => {
+    const db = fixture(); opened.push(db);
+    const rent = (month: string) => getPlan(db, month).lines.find((line) => line.name === "Rent")!;
+    updatePlanLine(db, rent("2026-10").id, { amount: 750 }, "future");
+    assert.equal(rent("2026-09").currentAmount, 500);
+    assert.equal(rent("2026-11").currentAmount, 750);
+  });
+
+  it("includes a new recurring item even if next month was previewed", () => {
+    const db = fixture(); opened.push(db);
+    ensurePlanMonth(db, "2026-09");
+    createPlanLine(db, "2026-08", { name: "Water", direction: "expense", amount: 90 });
+    const water = (month: string) => getPlan(db, month).lines.filter((line) => line.name === "Water");
+    assert.equal(water("2026-10").length, 1);
+    assert.equal(water("2026-09").length, 1);
+  });
+
+  it("preserves a later month’s custom name during a future amount edit", () => {
+    const db = fixture(); opened.push(db);
+    const rent = (month: string) => getPlan(db, month).lines.find((line) => line.name === "Rent")!;
+    const september = rent("2026-09");
+    updatePlanLine(db, september.id, { name: "Temporary rent" }, "month");
+    updatePlanLine(db, rent("2026-08").id, { amount: 600 }, "future");
+    assert.equal(getPlan(db, "2026-09").lines.find((line) => line.id === september.id)?.name, "Temporary rent");
+  });
+
+  it("rejects an expense as income without losing a valid assignment", () => {
+    const db = fixture(); opened.push(db);
+    const expense = createPlanLine(db, "2026-08", { name: "Lease", direction: "expense", amount: 500 });
+    const income = createPlanLine(db, "2026-08", { name: "Extra", direction: "income", amount: 0 });
+    assignPlanTransaction(db, "2026-08", "rent", expense.id);
+    const before = getPlan(db, "2026-08");
+    assert.throws(() => assignPlanTransaction(db, "2026-08", "rent", income.id), { code: "VALIDATION_ERROR" });
+    assert.throws(() => assignPlanTransaction(db, "2026-08", "card-payment", expense.id), { code: "VALIDATION_ERROR" });
+    const after = getPlan(db, "2026-08");
+    assert.deepEqual(after, before);
+    assert.equal(after.summary.actualNet, -225);
+  });
+
+  it("leaves incompatible stored links for review and reconciles the corrected rows", () => {
+    const db = fixture(); opened.push(db);
+    const expense = createPlanLine(db, "2026-08", { name: "Lease", direction: "expense", amount: 500 });
+    assignPlanTransaction(db, "2026-08", "rent", expense.id);
+    assignPlanProject(db, "2026-08", "other", getPlan(db, "2026-08").projects[0].id);
+    updatePlanLine(db, expense.id, { direction: "income" }, "month");
+    db.exec(`INSERT INTO transaction_overrides (transaction_id,classification,category_name,exclude_from_spending,updated_at)
+      VALUES ('other','income','Salary',1,'2026-08-18')`);
+    const after = getPlan(db, "2026-08", { asOf: "2026-09-01" });
+    assert.equal(after.summary.actualIncome, 1025);
+    assert.equal(after.summary.actualExpenses, 1200);
+    assert.equal(after.summary.projectActual, 200);
+    assert.equal(finalChartActual(after), after.summary.actualExpenses);
+    assert.equal(after.reconciliation.difference, 0);
+    assert.deepEqual(after.conflicts.map((row) => [row.id, row.assignmentScope]), [["rent", "household"], ["other", "project"]]);
+    assert.match(planSummary(after).warnings.join(" "), /manual assignments/);
+    assert.equal(db.prepare("SELECT line_id FROM plan_transaction_assignments WHERE transaction_id='rent'").pluck().get(), expense.id);
+  });
+
+  it("reports assignments across a corrected month boundary without counting movements twice", () => {
+    const db = fixture(); opened.push(db);
+    const plan = getPlan(db, "2026-08");
+    assignPlanTransaction(db, "2026-08", "rent", plan.lines.find((line) => line.name === "Rent")!.id);
+    assignPlanProject(db, "2026-08", "other", plan.projects[0].id);
+    db.exec("UPDATE transactions SET transaction_date='2026-08-31T23:30:00-03:00' WHERE id IN ('rent','other')");
+    for (const month of ["2026-08", "2026-09"]) {
+      const result = getPlan(db, month);
+      assert.deepEqual(result.conflicts.map((row) => [row.id, row.assignmentScope]), [["rent", "household"], ["other", "project"]]);
+      assert.match(result.conflicts[0].reason, /2026-08.*2026-09/);
+      assert.equal(result.summary.actualExpenses, month === "2026-08" ? 700 : 525);
+      assert.equal(result.reconciliation.difference, 0);
+    }
+    removePlanAssignment(db, "rent");
+    removePlanProjectAssignment(db, "other");
+    assert.deepEqual(getPlan(db, "2026-09").conflicts, []);
+  });
+
+  it("excludes foreign movements from BRL plan and flexible totals, warning about both account and explicit currencies", () => {
+    const db = fixture(); opened.push(db);
+    db.exec(`UPDATE accounts SET currency_code='EUR' WHERE id='card';
+      UPDATE transactions SET currency_code='   ' WHERE id='card-purchase';
+      UPDATE transactions SET currency_code='usd' WHERE id='other'`);
+    const plan = getPlan(db, "2026-08");
+    assert.equal(plan.summary.actualExpenses, 1100);
+    assert.equal(plan.summary.projectActual, 0);
+    assert.equal(plan.currency, "BRL");
+    assert.deepEqual(plan.foreign.map(({currency, amount, count}) => [currency, amount, count]), [["EUR", 300, 2], ["USD", 25, 1]]);
+    const flexible = getFlexibleSpending(db, "2026-08");
+    assert.equal(flexible.summary.actual, 500);
+    assert.deepEqual(flexible.foreign, plan.foreign);
+    assert.match(planSummary(plan).warnings[0], /EUR 300.00.*USD 25.00/);
+    assert.throws(() => assignPlanProject(db, "2026-08", "other", plan.projects[0].id), { code: "VALIDATION_ERROR" });
+  });
+
+  it("gives the same recurring values with forward, backward or sparse month previews", () => {
+    const months = ["2026-08", "2026-09", "2026-10", "2026-11", "2026-12"];
+    function read(order: string[]) {
+      const db = fixture(); opened.push(db);
+      for (const month of order) ensurePlanMonth(db, month);
+      const rent = (month: string) => getPlan(db, month).lines.find((line) => line.budgetCategory === "Rent")!;
+      updatePlanLine(db, rent("2026-10").id, { amount: 750 }, "future");
+      updatePlanLine(db, rent("2026-11").id, { name: "Temporary", dueDay: 9 }, "month");
+      updatePlanLine(db, rent("2026-08").id, { amount: 650, name: "Lease", dueDay: 12 }, "future");
+      return months.map((month) => {
+        const line = rent(month);
+        return [line.name, line.currentAmount, line.dueDay];
+      });
+    }
+    const expected = [["Lease", 650, 12], ["Lease", 650, 12], ["Lease", 750, 12], ["Temporary", 750, 9], ["Lease", 750, 12]];
+    assert.deepEqual(read(months), expected);
+    assert.deepEqual(read([...months].reverse()), expected);
+    assert.deepEqual(read([]), expected);
+  });
+
+  it("promotes a monthly override when that field is explicitly repeated with future scope", () => {
+    const db = fixture(); opened.push(db);
+    const rent = (month: string) => getPlan(db, month).lines.find((line) => line.budgetCategory === "Rent")!;
+    const september = rent("2026-09");
+    updatePlanLine(db, september.id, { name: "Temporary", amount: 900 }, "month");
+    updatePlanLine(db, september.id, { amount: 900 }, "future");
+    assert.equal(rent("2026-10").currentAmount, 900);
+    assert.equal(rent("2026-10").name, "Rent");
+    assert.equal(rent("2026-08").currentAmount, 500);
+  });
+
+  it("respects cadence, one-off items and deleted occurrences across previews", () => {
+    const db = fixture(); opened.push(db);
+    for (const month of ["2026-09", "2026-10", "2026-11"]) ensurePlanMonth(db, month);
+    const bill = createPlanLine(db, "2026-08", { name: "Bill", direction: "expense", amount: 75, cadence: "quarterly", cadenceMonths: [2, 5, 8, 11] });
+    createPlanLine(db, "2026-08", { name: "Bill", direction: "expense", amount: 80, recurring: false });
+    const bills = (month: string) => getPlan(db, month).lines.filter((line) => line.name === "Bill");
+    assert.equal(bills("2026-09").length, 0);
+    assert.equal(bills("2026-11").length, 1);
+    deletePlanLine(db, bills("2026-11")[0].id, "month");
+    updatePlanLine(db, bill.id, { cadence: "monthly" }, "future");
+    assert.equal(bills("2026-09").length, 1);
+    assert.equal(bills("2026-10").length, 1);
+    assert.equal(bills("2026-11").length, 0);
+    assert.equal(bills("2026-12").length, 1);
   });
 });

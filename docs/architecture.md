@@ -80,7 +80,7 @@ data live in separate tables, so a correction never changes an imported row.
 | core: local knowledge and enrichment | `local_rules`, `owner_aliases`, `enrichment_imports`, `enrichment_rows`, `transaction_enrichments` |
 | core: outside reference data | `company_registry` (what the public company registry said about a CNPJ, cached for the Chat's company lookup; no view reads it) |
 | core: snapshots | `account_balance_snapshots`, `investment_balance_snapshots` (balances as of each sync, kept for net-worth history; no command reads them yet) |
-| engine: plans | `plan_series`, `plan_months`, `plan_month_lines`, `plan_revisions`, `plan_transaction_assignments`, `plan_project_assignments`, `plan_project_exclusions`, `plan_transaction_months`, `plan_transaction_month_revisions`, `plan_ignored_transactions` |
+| engine: plans | `plan_series`, `plan_series_changes`, `plan_months`, `plan_month_lines`, `plan_revisions`, `plan_transaction_assignments`, `plan_project_assignments`, `plan_project_exclusions`, `plan_transaction_months`, `plan_transaction_month_revisions`, `plan_ignored_transactions` |
 | engine: classification | `classification_jobs`, `classification_proposals`, `classification_reviews`, `classification_knowledge` |
 | core: bookkeeping | `schema_migrations` (one row per applied migration of any owner), `schema_metadata` |
 

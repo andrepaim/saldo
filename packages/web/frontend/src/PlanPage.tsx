@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api } from "./api";
-import { brl, brlPrecise, compact, dayShortDateOnly, monthLong } from "./format";
+import { brl, brlPrecise, compact, dayShortDateOnly, moneyLabel, monthLong } from "./format";
 
 type MatchRule = { category?: string; description?: string };
-type PlanTransaction = { id: string; date: string; description: string; amount: number; category: string; classification: string; account: string; planMatch?: "manual" | "rule"; projectId?: string | null };
+type PlanTransaction = { id: string; currency: string; date: string; description: string; amount: number; category: string; classification: string; account: string; planMatch?: "manual" | "rule"; projectId?: string | null };
 type PlanLine = {
   id: string; name: string; direction: "income" | "expense"; scope: "household" | "project";
   mode: "fixed" | "variable" | "reserve"; baselineAmount: number; currentAmount: number; actual: number; forecast: number;
@@ -22,6 +22,7 @@ type FlexibleExpenseGroup = {
   categories: CategoryGroup[]; transactions: PlanTransaction[]; paymentBreakdown: Array<{ method: string; count: number; amount: number }>;
 };
 type PlanData = {
+  warnings?: string[];
   month: string; modelVersion?: 2; asOf: string; status: string;
   summary: {
     plannedIncome: number; plannedExpenses: number; plannedNet: number; actualIncome: number; actualExpenses: number;
@@ -32,7 +33,7 @@ type PlanData = {
   zeroBudgetCategories?: CategoryGroup[]; zeroBudgetFlexibleGroups?: FlexibleExpenseGroup[];
   reconciliation?: { eligibleAmount: number; namedAmount?: number; categoryAmount: number; flexibleGroupAmount?: number; flexibleGroupDifference?: number; paymentAmount: number; recurringAmount: number; projectAmount: number; ignoredAmount: number; difference: number };
   lines: PlanLine[]; namedItems?: PlanLine[]; projects: PlanLine[]; unplanned: PlanTransaction[];
-  conflicts: Array<PlanTransaction & { reason: string; candidateLineIds: string[] }>;
+  conflicts: Array<PlanTransaction & { reason: string; candidateLineIds: string[]; assignmentScope?: "project" | "household" }>;
   ignoredTransactions: PlanTransaction[];
   chart: Array<{ day: number; planned: number; actual: number | null; projected: number }>;
   revisions: Array<{ id: number; name: string; propagation: string; createdAt: string }>;
@@ -92,6 +93,7 @@ export function PlanPage({ month, onMonthChange, dataVersion, onActivity }: {
   const displayedNet = isClosed ? summary.actualNet : summary.projectedNet;
   return <div className="page-stack plan-page">
     {actionError && <p className="error-inline" role="alert">{actionError}</p>}
+    {data.warnings?.map((warning) => <p className="error-inline" role="alert" key={warning}>{warning}</p>)}
     <div className="plan-toolbar">
       <div className="month-switcher"><button aria-label="Previous month" onClick={() => onMonthChange(moveMonth(month, -1))}>←</button><strong>{monthLong(month)}</strong><button aria-label="Next month" onClick={() => onMonthChange(moveMonth(month, 1))}>→</button></div>
       <button className="primary" onClick={() => { setPrefill(undefined); setEditing("new"); }}>+ Add plan item</button>
@@ -130,7 +132,7 @@ export function PlanPage({ month, onMonthChange, dataVersion, onActivity }: {
       <PlanSection title="Reserves" subtitle="Named provisions for irregular expenses" actionLabel="+ Reserve item" forecastLabel={forecastLabel} onAdd={() => { setPrefill({ scope: "household", direction: "expense", mode: "reserve" }); setEditing("new"); }} lines={(data.namedItems ?? []).filter((line) => line.mode === "reserve")} expanded={expanded} setExpanded={setExpanded} onEdit={setEditing} onUnassign={unassign} onIgnore={ignore} />
       {(data.incomeCategories?.length ?? 0) > 0 && <CategorySection title="Other income by category" subtitle="Income not captured by a named item" forecastLabel={forecastLabel} groups={data.incomeCategories ?? []} projects={data.projects} onAssignProject={assign} onRemoveProject={(transactionId) => unassign(transactionId, "project")} onEdit={setEditing} onSetBudget={(category, direction) => { setPrefill({ name: category, budgetCategory: category, direction, scope: "household", mode: "variable" }); setEditing("new"); }} />}
       <FlexibleExpenseSection groups={data.flexibleExpenseGroups ?? []} projects={data.projects} forecastLabel={forecastLabel} onAssignProject={assign} onEdit={setEditing} onSetBudget={(category) => { setPrefill({ name: category, budgetCategory: category, direction: "expense", scope: "household", mode: "variable" }); setEditing("new"); }} />
-      {data.reconciliation && <section className="card"><div className="card-heading"><div><h2>Spending reconciliation</h2><p>Named items plus flexible groups account for every eligible cent once</p></div><b className={data.reconciliation.difference === 0 && (data.reconciliation.flexibleGroupDifference ?? 0) === 0 ? "good-money" : "bad-money"}>{brlPrecise.format(data.reconciliation.difference)}</b></div><div className="reliability-grid"><div><span>Eligible</span><b>{brlPrecise.format(data.reconciliation.eligibleAmount)}</b></div><div><span>Named items</span><b>{brlPrecise.format(data.reconciliation.namedAmount ?? 0)}</b></div><div><span>Flexible groups</span><b>{brlPrecise.format(data.reconciliation.flexibleGroupAmount ?? data.reconciliation.categoryAmount)}</b><small>category difference {brlPrecise.format(data.reconciliation.flexibleGroupDifference ?? 0)}</small></div></div></section>}
+      {data.reconciliation && <section className="card"><div className="card-heading"><div><h2>Spending reconciliation</h2><p>Compare named items and flexible groups against eligible spending.</p></div><b className={data.reconciliation.difference === 0 && (data.reconciliation.flexibleGroupDifference ?? 0) === 0 ? "good-money" : "bad-money"}>{brlPrecise.format(data.reconciliation.difference)}</b></div><div className="reliability-grid"><div><span>Eligible</span><b>{brlPrecise.format(data.reconciliation.eligibleAmount)}</b></div><div><span>Named items</span><b>{brlPrecise.format(data.reconciliation.namedAmount ?? 0)}</b></div><div><span>Flexible groups</span><b>{brlPrecise.format(data.reconciliation.flexibleGroupAmount ?? data.reconciliation.categoryAmount)}</b><small>category difference {brlPrecise.format(data.reconciliation.flexibleGroupDifference ?? 0)}</small></div></div></section>}
     </>
 
     <section className="card">
@@ -141,12 +143,14 @@ export function PlanPage({ month, onMonthChange, dataVersion, onActivity }: {
     {data.conflicts.length > 0 && <section className="card attention-card">
       <div className="card-heading"><div><h2>Matching conflicts</h2><p>Resolve these to improve plan coverage and forecast quality</p></div></div>
       <div className="attention-list">
-        {data.conflicts.map((row) => <div className="attention-row conflict" key={row.id}><div><span className="attention-kind">Conflict</span><strong>{row.description}</strong><small>{row.reason} · {row.category} · {dayShortDateOnly(row.date)}</small></div><b>{brlPrecise.format(row.amount)}</b><button className="secondary" onClick={() => onActivity({ search: row.description })}>Review</button></div>)}
+        {data.conflicts.map((row) => <div className="attention-row conflict" key={`${row.id}-${row.assignmentScope}-${row.reason}`}><div><span className="attention-kind">Conflict</span><strong>{row.description}</strong><small>{row.reason} · {row.category} · {dayShortDateOnly(row.date)}</small></div><b>{moneyLabel(row.amount, row.currency)}</b>{row.assignmentScope
+          ? <button className="secondary" onClick={() => unassign(row.id, row.assignmentScope)}>Unassign</button>
+          : <button className="secondary" onClick={() => onActivity({ search: row.description })}>Review</button>}</div>)}
       </div>
       <ListTotal label="Total needing attention" rows={data.conflicts} />
     </section>}
 
-    {data.ignoredTransactions.length > 0 && <details className="card ignored-card"><summary>{data.ignoredTransactions.length} ignored movement{data.ignoredTransactions.length === 1 ? "" : "s"}</summary><div className="attention-list">{data.ignoredTransactions.map((row) => <div className="attention-row" key={row.id}><div><strong>{row.description}</strong><small>{row.category} · {dayShortDateOnly(row.date)}</small></div><b>{brlPrecise.format(row.amount)}</b><button className="secondary" onClick={() => restore(row.id)}>Restore</button></div>)}</div><ListTotal label="Total ignored" rows={data.ignoredTransactions} /></details>}
+    {data.ignoredTransactions.length > 0 && <details className="card ignored-card"><summary>{data.ignoredTransactions.length} ignored movement{data.ignoredTransactions.length === 1 ? "" : "s"}</summary><div className="attention-list">{data.ignoredTransactions.map((row) => <div className="attention-row" key={row.id}><div><strong>{row.description}</strong><small>{row.category} · {dayShortDateOnly(row.date)}</small></div><b>{moneyLabel(row.amount, row.currency)}</b><button className="secondary" onClick={() => restore(row.id)}>Restore</button></div>)}</div><ListTotal label="Total ignored" rows={data.ignoredTransactions} /></details>}
 
     {editing && <PlanEditor month={month} line={editing === "new" ? undefined : editing} prefill={prefill} onClose={() => { setEditing(null); setPrefill(undefined); }} onSaved={() => { setEditing(null); setPrefill(undefined); load(); }} />}
   </div>;
@@ -226,8 +230,9 @@ function PlanTable({ lines, forecastLabel, expanded, setExpanded, onEdit, onUnas
 }
 
 function ListTotal({ label, rows }: { label: string; rows: PlanTransaction[] }) {
-  const amount = rows.reduce((total, row) => total + row.amount, 0);
-  return <div className="list-total" aria-label={label}><span><strong>{label}</strong><small>{rows.length} movement{rows.length === 1 ? "" : "s"}</small></span><b>{brlPrecise.format(amount)}</b></div>;
+  const totals = new Map<string, number>();
+  for (const row of rows) totals.set(row.currency, (totals.get(row.currency) ?? 0) + row.amount);
+  return <div className="list-total" aria-label={label}><span><strong>{label}</strong><small>{rows.length} movement{rows.length === 1 ? "" : "s"}</small></span><b>{Array.from(totals, ([currency, amount]) => moneyLabel(amount, currency)).join(" · ")}</b></div>;
 }
 
 type EditorValue = {
@@ -260,8 +265,13 @@ function PlanEditor({ month, line, prefill, onClose, onSaved }: { month: string;
     const body = { name: value.name, amount: Number(value.amount), direction: value.direction, scope: value.scope, mode: value.mode, dueDay: value.dueDay, budgetCategory: value.scope === "household" ? value.budgetCategory || null : null, matchRules, recurring: value.recurring };
     try {
       let lineId = line?.id;
-      if (line) await api(`/api/plan/lines/${line.id}`, { method: "PATCH", body: JSON.stringify({ ...body, propagation: value.propagation }) });
-      else { const created = await api<{ id: string }>("/api/plan/lines", { method: "POST", body: JSON.stringify({ month, ...body }) }); lineId = created.id; }
+      if (line) {
+        // Send only edited fields. A full form would promote this month's exceptions to future defaults.
+        const original = { ...line, amount: line.currentAmount };
+        const patch = Object.fromEntries(Object.entries(body).filter(([key, field]) =>
+          key !== "recurring" && JSON.stringify(field) !== JSON.stringify(original[key as keyof typeof original])));
+        await api(`/api/plan/lines/${line.id}`, { method: "PATCH", body: JSON.stringify({ ...patch, propagation: value.propagation }) });
+      } else { const created = await api<{ id: string }>("/api/plan/lines", { method: "POST", body: JSON.stringify({ month, ...body }) }); lineId = created.id; }
       if (value.transactionId && lineId) await api(value.scope === "project" ? "/api/plan/project-assignments" : "/api/plan/assignments", { method: "POST", body: JSON.stringify({ month, transactionId: value.transactionId, lineId }) });
       onSaved();
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); setSaving(false); }

@@ -25,7 +25,11 @@ registers asset filenames at start-up.
 
 The sidebar has two pages, **Spending** (the default) and **Income**, plus Chat
 and Settings inside the desktop app. Both pages share one layout and the date
-range in the top bar:
+range in the top bar. Presets use your computer's local calendar and update
+when the day changes. Rolling ranges start on the last available day when
+the earlier month is shorter. A custom range stays fixed. While a date is
+incomplete or the range is reversed, the dashboard keeps the last valid
+period and tells you which dates the figures cover.
 
 - **Paid with** (Spending) or **Received through** (Income): filter buttons, one
   per credit card and one each for PIX, Boleto, Transfer (TED and DOC) and

@@ -78,7 +78,7 @@ Plain `doctor` and `doctor --deep` also call Pluggy (read-only); run them only w
 
 Run `query schema` first and use only what it returns. Send exactly one `SELECT` or `WITH` through stdin or `--file`, never as an argument: `saldo --json query run --file /tmp/q.sql` (`--max-rows` up to 5000, `--timeout-ms` up to 30000). It runs on a fresh sanitized in-memory snapshot, never on the ledger file. Check `truncated` in the receipt and aggregate instead of summing a truncated set.
 
-For spending totals use `transactions.spending_amount`, drop `is_forecast=1` unless forecasts were asked for, and group every sum by `currency`. Use `transaction_date` as the posting basis and `purchase_date` only for when a card purchase happened. Report confirmed and possible matches separately, and keep zero-`spending_amount` candidates out of the confirmed total.
+For spending totals use `transactions.spending_amount`, drop `is_forecast=1` unless forecasts were asked for, and group every sum by `currency`. Use `posting_day` to group or filter postings, `transaction_date` for their original timestamp and `purchase_date` only for when a card purchase happened. Report confirmed and possible matches separately, and keep zero-`spending_amount` candidates out of the confirmed total.
 
 Before calling an answer precise, run `spending audit` over the same period and inspect the non-zero findings (Uncategorized expenses, external PIX outside spending, self-PIX counted as spending, card payments counted as purchases). `uniqueTransactionsToReview` deduplicates; use the sample IDs with `transaction show`.
 

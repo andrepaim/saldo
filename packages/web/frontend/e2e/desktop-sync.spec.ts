@@ -52,7 +52,7 @@ test.describe("desktop sync status", () => {
     await page.goto("/");
     const banner = page.locator(".sync-banner");
     await expect(banner).toContainText("Could not reach Pluggy. Check the internet connection and try again.");
-    await expect(banner).toContainText("When this computer is back online, choose Sync now, or Saldo will try again later. Your data was last updated 3 hours ago.");
+    await expect(banner).toContainText("Next sync in 5 hours. You can also choose Sync now. Your data was last updated 3 hours ago.");
     await expect(banner.getByRole("button")).toHaveCount(0);
   });
 
@@ -61,7 +61,7 @@ test.describe("desktop sync status", () => {
     await mockDesktopHost(page, { sync: syncStatus({ lastRun: { at: minutesAgo(10), ok: false, error: "Pluggy refused a request (HTTP 401). Try again later.", kind: "other" }, lastSuccessAt: minutesAgo(3 * 60) }) });
     await page.goto("/");
     const banner = page.locator(".sync-banner");
-    await expect(banner).toContainText("Saldo will try again later. You can also choose Sync now. Your data was last updated 3 hours ago.");
+    await expect(banner).toContainText("Next sync in 5 hours. You can also choose Sync now. Your data was last updated 3 hours ago.");
     await expect(banner.getByRole("button")).toHaveCount(0);
   });
 

@@ -9,12 +9,10 @@
 // name is classified as a transfer to myself.
 const OWNER = "Jose Carvalho Neto";
 
-const iso = (date) => date.toISOString().slice(0, 10);
 export function daysAgo(count) {
-  const date = new Date();
-  date.setUTCHours(12, 0, 0, 0);
-  date.setUTCDate(date.getUTCDate() - count);
-  return iso(date);
+  // Start from the local day the dashboard opens on. Use UTC for day arithmetic to avoid DST shifts.
+  const now = new Date();
+  return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - count)).toISOString().slice(0, 10);
 }
 const daysAhead = (count) => daysAgo(-count);
 

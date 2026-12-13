@@ -169,12 +169,12 @@ tell you to do:
   last updated.
 - **Busy** (`busy`): another sync, such as one run from the command line, was
   already updating the ledger. This one raises no Windows notification.
-- **Other** (`other`): anything else, such as Pluggy having trouble. The notice
-  says Saldo will try again later and that you can choose **Sync now**.
+- **Other** (`other`) covers failures such as a temporary Pluggy outage.
 
-Apart from the key failure, Saldo tries again about an hour after the failure.
-If that also fails, it waits the normal interval before each further try.
-**Sync now** works at any time.
+With automatic sync off, choose **Sync now** to retry. With it enabled,
+check the next scheduled time in Settings. After a temporary failure Saldo
+normally retries in about an hour and then resumes the usual interval. A
+failed key check requires correcting the keys first.
 
 A sync that fails changes nothing in the ledger; your data stays as it was.
 
@@ -630,7 +630,7 @@ old file is kept first, beside it, as `secrets.bin.unreadable-<number>`.
 | --- | --- |
 | "Pluggy did not accept the Client ID and Client Secret." | The keys are wrong, or were regenerated. Copy them again from your application in the Pluggy dashboard, in Settings click **Change keys or Item IDs**, paste the Client ID and Client Secret, and save. Saldo then resumes its schedule |
 | "Pluggy could not find the Item ID." or "Pluggy could not find Item ID 2 of 3." | That Item ID is wrong or cut short, or the bank connection ended. Copy the Item IDs again with **Copiar Item ID**, or reconnect the bank at <https://meu.pluggy.ai>. The number counts the IDs in the order you entered them |
-| "Could not reach Pluggy. Check the internet connection and try again." | No connection to Pluggy. Saldo retries on its own about an hour later, or click **Sync now** |
+| "Could not reach Pluggy. Check the internet connection and try again." | No connection to Pluggy. Click **Sync now** when back online, or check Settings for the next scheduled attempt |
 | "Pluggy is not responding properly right now (HTTP 503). Try again later." | Pluggy has trouble. Wait and try again. The number may differ |
 | "Pluggy sent a reply Saldo could not read. Try again later." | Same: wait and try again |
 | "Your ChatGPT plan's usage limit for apps has been reached." | Your plan's allowance for apps such as Saldo is used up for now; it may be a limit for apps only, not your whole plan. Wait, or check Usage in ChatGPT's settings. Chat offers no **Try again** here |

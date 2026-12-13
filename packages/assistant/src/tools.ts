@@ -9,6 +9,7 @@
  * search, company_web_lookup (web-lookup.ts), likewise.
  */
 import { z } from "zod";
+import { primaryCurrency } from "@saldo/core/currency";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { SaldoError } from "@saldo/core/errors";
 import type { Capability, CapabilityContext } from "@saldo/core/mcp/registry";
@@ -206,8 +207,8 @@ export function createToolBridge(capabilities: Capability[], context: () => Capa
 export async function ledgerCurrency(context: () => CapabilityContext): Promise<string | null> {
   try {
     return await withLedger(context, (ledger) => {
-      const row = ledger.db().prepare("SELECT currency_code FROM accounts WHERE currency_code IS NOT NULL AND currency_code <> '' GROUP BY currency_code ORDER BY COUNT(*) DESC, currency_code LIMIT 1").get() as { currency_code?: string } | undefined;
-      return row?.currency_code && /^[A-Z]{3}$/.test(row.currency_code) ? row.currency_code : null;
+      const currency = primaryCurrency(ledger.db());
+      return /^[A-Z]{3}$/.test(currency) ? currency : null;
     });
   } catch { return null; }
 }

@@ -30,6 +30,38 @@ describe("compiled saldo CLI", () => {
     await workbook.xlsx.writeFile(workbookPath);
   });
   after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  it("audit regressions: a historical end date defaults to that month", () => {
+    const result = JSON.parse(run(["--redact", "--read-only", "transaction", "list", "--to", "2026-08-31"]));
+    assert.deepEqual(result.period, { from: "2026-08-01", to: "2026-08-31" });
+    assert.equal(result.total, 1);
+  });
+
+  for (const [key, value] of [["--rail", "PIXX"], ["--from", ""], ["--offset", "1e30"]]) {
+    it(`audit regressions: reject invalid ${key} without returning rows`, () => {
+      const result = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, "--json", "--redact",
+        "--read-only", "transaction", "list", "--to", "2026-08-31", key, value], { encoding: "utf8" });
+      assert.equal(result.status, 2);
+      assert.equal(JSON.parse(result.stderr).error.code, "VALIDATION_ERROR");
+      assert.equal(result.stdout, "");
+    });
+  }
+
+  it("validates each filter before opening a missing ledger", () => {
+    const absent = path.join(tempDir, "absent.db");
+    const reports = [["overview"], ["pix", "summary"], ["card", "spending"], ["card", "show", "example"], ["spending", "audit"]];
+    const filters = [["--rail", "card"], ["--classification", "unknown"], ["--search", "", "--search", "market"]];
+    for (const args of [
+      ...reports.map((report) => [...report, "--from", "2026-10-31", "--to", "2026-10-01"]),
+      ...filters.map((filter) => ["transaction", "list", ...filter]),
+    ]) {
+      const result = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", absent, "--json", "--read-only",
+        ...args], { encoding: "utf8" });
+      assert.equal(result.status, 2);
+      assert.equal(JSON.parse(result.stderr).error.code, "VALIDATION_ERROR");
+      assert.equal(result.stdout, "");
+    }
+    assert.equal(fs.existsSync(absent), false);
+  });
 
   const run = (args: string[], input?: string) => execFileSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, "--json", ...args], { cwd: path.resolve("."), encoding: "utf8", input });
 
@@ -110,6 +142,37 @@ describe("compiled saldo CLI", () => {
     const result = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", databasePath, "--json", ...args], { cwd: path.resolve("."), encoding: "utf8" });
     return { status: result.status, ...JSON.parse(result.stderr) as { error: { code: string; message: string } } };
   };
+
+  it("normalizes activity filters without dropping a filter or broadening a mixed list", () => {
+    const list = ["--read-only", "transaction", "list", "--to", "2026-08-31"];
+    const selected = JSON.parse(run([...list, "--classification", "EXPENSE"]));
+    assert.equal(selected.total, 1);
+    assert.deepEqual(selected.filters.classification, ["expense"]);
+    const pix = JSON.parse(run([...list, "--rail", "pix"]));
+    assert.equal(pix.total, 0);
+    assert.deepEqual(pix.filters.rail, ["PIX"]);
+    for (const args of [
+      ["--rail", "PIX", "--rail", "PIXX"], ["--rail", "CARD"], ["--rail", ""],
+      ["--classification", "expense", "--classification", "expenses"], ["--search", " "],
+      ["--category", ""], ["--account", ""], ["--to", ""], ["--limit", "501"],
+      ["--offset", String(Number.MAX_SAFE_INTEGER + 1)], ["--offset", ""],
+    ]) {
+      const failure = fails([...list, ...args]);
+      assert.equal(failure.status, 2, args.join(" "));
+      assert.equal(failure.error.code, "VALIDATION_ERROR");
+      if (args[0] === "--rail") assert.match(failure.error.message, /PIX, TED, BOLETO, DOC.*--account/);
+    }
+  });
+
+  it("checks plan months before requesting write access", () => {
+    const read = (month: string) => fails(["--read-only", "plan", "summary", "--month", month]);
+    for (const month of ["2026-00", "2026-13", "2026-1", ""]) {
+      const failure = read(month);
+      assert.equal(failure.status, 2);
+      assert.equal(failure.error.code, "VALIDATION_ERROR");
+    }
+    assert.equal(read("2099-12").error.code, "READ_ONLY");
+  });
 
   it("rejects malformed dates instead of reporting an empty period", () => {
     for (const args of [

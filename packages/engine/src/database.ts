@@ -26,7 +26,11 @@ function planNamesCategory(db: SqliteDatabase, name: string) {
   if (tables !== 2) return false;
   const names = (table: string) => `SELECT budget_category FROM ${table}
     UNION ALL SELECT json_extract(rule.value, '$.category') FROM ${table}, json_each(CASE WHEN json_valid(match_rules_json) THEN match_rules_json ELSE '[]' END) rule`;
-  return (db.prepare(`${names("plan_series")} UNION ALL ${names("plan_month_lines")}`).pluck().all() as unknown[])
+  const versions = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plan_series_changes'").get()
+    ? `UNION ALL SELECT json_extract(future_json, '$.budgetCategory') FROM plan_series_changes
+       UNION ALL SELECT json_extract(rule.value, '$.category') FROM plan_series_changes, json_each(future_json, '$.matchRules') rule`
+    : "";
+  return (db.prepare(`${names("plan_series")} UNION ALL ${names("plan_month_lines")} ${versions}`).pluck().all() as unknown[])
     .some((named) => typeof named === "string" && named !== "" && sameCategory(named, name));
 }
 

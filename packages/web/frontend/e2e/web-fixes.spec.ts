@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { seeded } from "./fixture.mjs";
+import { daysAgo, seeded } from "./fixture.mjs";
 
 const MARK = { "X-Saldo-Request": "1" };
-const currentMonth = () => new Date().toISOString().slice(0, 7);
+const currentMonth = () => daysAgo(0).slice(0, 7);
 
 async function createPlanLine(page: Page, body: Record<string, unknown>) {
   const response = await page.request.post("/api/plan/lines", { headers: MARK, data: { month: currentMonth(), ...body } });

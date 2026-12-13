@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { Loading } from "./components";
-import { day } from "./format";
+import { day, localToday } from "./format";
 import { FlexibleSpendingPage } from "./FlexibleSpendingPage";
 import { PlanPage } from "./PlanPage";
 import { ClassificationReviewPage } from "./ClassificationReviewPage";
@@ -19,11 +19,20 @@ import type { Period } from "./types";
 
 type Page = "spending" | "income" | "activity" | "cards" | "plan" | "flexible" | "review" | "chat" | "settings";
 
-function initialPeriod(): Period {
-  const to = new Date().toISOString().slice(0, 10);
-  const start = new Date(`${to}T12:00:00Z`);
-  start.setUTCMonth(start.getUTCMonth() - 6);
-  return { from: start.toISOString().slice(0, 10), to };
+function useToday() {
+  const [today, setToday] = useState(localToday);
+  useEffect(() => {
+    const refresh = () => setToday(localToday());
+    const timer = window.setInterval(refresh, 30_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+  return today;
 }
 
 const icons: Record<Page, ReactNode> = {
@@ -114,11 +123,14 @@ function App() {
   const ledgerVersion = useLedgerVersion();
   const [focusRequest, setFocusRequest] = useState(0);
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const [period, setPeriod] = useState(initialPeriod);
-  const [planMonth, setPlanMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const today = useToday();
+  const [choice, changePeriod] = useState<Period | Preset>("6M");
+  const presets = useMemo(() => quickRanges(today), [today]);
+  const period = typeof choice === "string" ? presets[choice] : choice;
+  const [customMonth, setPlanMonth] = useState<string | null>(null);
+  const planMonth = customMonth ?? today.slice(0, 7);
   const [reviewMonth, setReviewMonth] = useState<string | null>(null);
   const [meta, setMeta] = useState<LedgerMeta | null>(null);
-  const changePeriod = (value: Period) => setPeriod(value);
   const [activityPreset, setActivityPreset] = useState<ActivityPreset | null>(null);
   const openActivity = (filters: ActivityFilters, selectedMonth?: string) => {
     if (selectedMonth) changePeriod(periodForMonth(selectedMonth));
@@ -130,6 +142,16 @@ function App() {
   });
   const [isDark, setIsDark] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(() => (typeof localStorage !== "undefined" ? localStorage.getItem("saldo-rail") : null) === "collapsed");
+
+  // A snapped desktop window can temporarily fold the rail without changing the saved preference.
+  const [compactRail, setCompactRail] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 761px) and (max-width: 1050px)");
+    const update = () => setCompactRail(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     const refreshMeta = () => api<NonNullable<typeof meta>>("/api/meta").then(setMeta).catch(() => undefined);
@@ -197,7 +219,7 @@ function App() {
     const label = PAGE_LABELS[item];
     return <button key={item} className={page === item ? "active" : ""} aria-current={page === item ? "page" : undefined} onClick={() => { open(item); if (item === page && location.hash !== `#${item}`) location.hash = item; }} title={label}><Icon page={item} /><span className="nav-label">{label}</span></button>;
   };
-  return <div className={`shell${host ? " desktop" : ""}${railCollapsed ? " rail-collapsed" : ""}`} data-testid="saldo-dashboard">
+  return <div className={`shell${host ? " desktop" : ""}${railCollapsed || compactRail ? " rail-collapsed" : ""}`} data-testid="saldo-dashboard">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">S</div><div className="nav-label"><strong>Saldo</strong><span>Personal finance</span></div></div>
       <nav>
@@ -207,7 +229,7 @@ function App() {
       {desktopPages.includes("settings") && <div className="sidebar-end">{navButton("settings")}</div>}
       <div className="sidebar-foot">
         <div className="privacy-note"><span className="privacy-dot" />Local & private<div>Your database stays on this machine.</div></div>
-        <RailToggle collapsed={railCollapsed} onToggle={() => setRailCollapsed((value) => !value)} />
+        {!compactRail && <RailToggle collapsed={railCollapsed} onToggle={() => setRailCollapsed((value) => !value)} />}
       </div>
     </aside>
     <main className={page === "review" ? "review-main" : page === "chat" ? "chat-main" : undefined}>
@@ -218,7 +240,7 @@ function App() {
             ? <SyncIndicator status={sync.status} busy={sync.busy} onSync={() => void sync.runNow()} />
             : <div className="sync"><span />{meta?.lastSyncedAt ? `Synced ${day(meta.lastSyncedAt)}` : "Local data"}</div>}
           {themeToggle}
-          {(DATED_PAGES.includes(page) || (page === "review" && !reviewMonth)) && <DateRange period={period} onChange={changePeriod} />}
+          {(DATED_PAGES.includes(page) || (page === "review" && !reviewMonth)) && <DateRange period={period} presets={presets} choice={choice} onChange={changePeriod} />}
         </div>
       </header>
       {host && sync.status && <SyncProblem status={sync.status} actionError={sync.actionError} onSettings={page === "settings" ? undefined : () => goTo("settings")} />}
@@ -238,32 +260,50 @@ function App() {
   </div>;
 }
 
-function quickRanges(): Array<{ key: string; label: string; from: string; to: string }> {
-  const now = new Date();
-  const to = now.toISOString().slice(0, 10);
-  const y = now.getUTCFullYear(), m = now.getUTCMonth();
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  const rolling = (months: number) => { const s = new Date(`${to}T12:00:00Z`); s.setUTCMonth(s.getUTCMonth() - months); return s.toISOString().slice(0, 10); };
-  return [
-    { key: "thisMonth", label: "This month", from: iso(new Date(Date.UTC(y, m, 1))), to },
-    { key: "lastMonth", label: "Last month", from: iso(new Date(Date.UTC(y, m - 1, 1))), to: iso(new Date(Date.UTC(y, m, 0))) },
-    { key: "3m", label: "3M", from: rolling(3), to },
-    { key: "6m", label: "6M", from: rolling(6), to },
-    { key: "ytd", label: "YTD", from: iso(new Date(Date.UTC(y, 0, 1))), to },
-  ];
+// Do arithmetic on date-only values, clamping to the last day of short months.
+function quickRanges(to: string) {
+  const [year, month, date] = to.split("-").map(Number);
+  const iso = (m: number, d: number) => new Date(Date.UTC(year, m - 1, d)).toISOString().slice(0, 10);
+  const rolling = (months: number) => {
+    const target = month - months;
+    const last = new Date(Date.UTC(year, target, 0)).getUTCDate();
+    return { from: iso(target, Math.min(date, last)), to };
+  };
+  return {
+    "This month": { from: iso(month, 1), to },
+    "Last month": { from: iso(month - 1, 1), to: iso(month, 0) },
+    "3M": rolling(3),
+    "6M": rolling(6),
+    YTD: { from: iso(1, 1), to },
+  };
 }
+type Preset = keyof ReturnType<typeof quickRanges>;
 
-function DateRange({ period, onChange }: { period: Period; onChange: (value: Period) => void }) {
-  const presets = quickRanges();
-  return <div className="daterange-wrap">
+function DateRange({ period, presets, choice, onChange }: {
+  period: Period; presets: ReturnType<typeof quickRanges>; choice: Period | Preset; onChange: (value: Period | Preset) => void;
+}) {
+  const [draft, setDraft] = useState<Period | null>(null);
+  const shown = draft ?? period;
+  const change = (next: Period) => {
+    if (!next.from || !next.to || next.from > next.to || next.from < "0100-01-01" || next.to.length !== 10 || next.from.length !== 10) {
+      setDraft(next);
+      return;
+    }
+    setDraft(null);
+    onChange(next);
+  };
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return <div className="daterange-wrap" title={`Presets use local time (${zone})`}>
     <div className="range-presets">
-      {presets.map((p) => <button key={p.key} className={period.from === p.from && period.to === p.to ? "active" : ""} onClick={() => onChange({ from: p.from, to: p.to })}>{p.label}</button>)}
+      {(Object.keys(presets) as Preset[]).map((preset) => <button key={preset} className={!draft && choice === preset ? "active" : ""}
+        onClick={() => { setDraft(null); onChange(preset); }}>{preset}</button>)}
     </div>
     <div className="date-range">
-      <input aria-label="From date" type="date" value={period.from} onChange={(e) => onChange({ ...period, from: e.target.value })} />
+      <input aria-label="From date" type="date" value={shown.from} aria-invalid={Boolean(draft)} onChange={(e) => change({ ...shown, from: e.target.value })} />
       <span>to</span>
-      <input aria-label="To date" type="date" value={period.to} onChange={(e) => onChange({ ...period, to: e.target.value })} />
+      <input aria-label="To date" type="date" value={shown.to} aria-invalid={Boolean(draft)} onChange={(e) => change({ ...shown, to: e.target.value })} />
     </div>
+    {draft && <small role="alert" className="range-warning">Enter a valid range. Showing {period.from} to {period.to}.</small>}
   </div>;
 }
 

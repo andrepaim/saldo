@@ -11,10 +11,11 @@
  */
 import { z } from "zod";
 import type { SqliteDatabase } from "../database.js";
+import { ACTIVITY_RAILS } from "../activity-filters.js";
 import { ACTIVITY_SORT_FIELDS, getActivity, getCardDetail, getCards, getCardSpending, getOverview, getPayments, getPortfolio, getSpendingAudit, getTransaction } from "../analytics.js";
 import { getCategorySummary, getMerchantSummary, listCategories } from "../categories.js";
 import { applyChangeBatch, CLASSIFICATIONS, createChangeBatch, discardChangeBatch, getChangeBatch, listChangeBatches, undoChangeBatch } from "../changes.js";
-import { parseRange } from "../dates.js";
+import { resolveDates } from "../dates.js";
 import { SaldoError } from "../errors.js";
 import { listLocalRules } from "../local-rules.js";
 import { getSafeQuerySchema, runSafeQuery, SAFE_QUERY_DEFAULT_MAX_ROWS, SAFE_QUERY_DEFAULT_TIMEOUT_MS, SAFE_QUERY_MAX_ROWS, SAFE_QUERY_MAX_TIMEOUT_MS } from "../query.js";
@@ -48,15 +49,8 @@ export function defineCapability<Input extends z.ZodObject>(capability: Capabili
 }
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
-const range = { from: date.optional().describe("start date (YYYY-MM-DD)"), to: date.optional().describe("end date (YYYY-MM-DD)") };
+const range = { from: date.optional().describe("start date (YYYY-MM-DD, defaults to the first day of the end month)"), to: date.optional().describe("end date (YYYY-MM-DD, defaults to today in local time)") };
 const id = (what: string) => z.string().min(1).max(200).describe(`${what} ID`);
-const dates = (args: { from?: string; to?: string }) => parseRange({ ...(args.from ? { from: args.from } : {}), ...(args.to ? { to: args.to } : {}) });
-/** As the CLI's summaries: the month to date unless a range is given. */
-const monthToDate = (args: { from?: string; to?: string }) => {
-  const { from, to } = dates(args);
-  const end = to ?? new Date().toISOString().slice(0, 10);
-  return { from: from ?? `${end.slice(0, 7)}-01`, to: end };
-};
 const found = <T>(value: T | null | undefined, what: string, key: string): T => {
   if (value == null) throw new SaldoError("NOT_FOUND", `${what} not found: ${key}`);
   return value;
@@ -76,16 +70,16 @@ export const coreCapabilities: Capability[] = [
     handler: (_args, context) => getLedgerStatus(context.db(), context.databasePath, context.readOnly) }),
   defineCapability({ name: "overview", title: "Overview", access: "read", input: z.object(range),
     description: "Income, spending, balances and category totals for a period (saldo overview).",
-    handler: (args, context) => getOverview(context.db(), dates(args)) }),
+    handler: (args, context) => getOverview(context.db(), resolveDates(args)) }),
   defineCapability({ name: "transaction_search", title: "Search transactions", access: "read",
     description: "List exact transaction evidence with filters, sorting and paging (saldo transaction list).",
     input: z.object({ ...range,
       account: z.array(z.string()).optional(), category: z.array(z.string()).optional(),
-      classification: z.array(z.enum(CLASSIFICATIONS)).optional(), rail: z.array(z.enum(["PIX", "TED", "BOLETO", "DOC"])).optional(),
+      classification: z.array(z.enum(CLASSIFICATIONS)).optional(), rail: z.array(z.enum(ACTIVITY_RAILS)).optional(),
       search: z.string().max(200).optional(), includeForecast: z.boolean().optional(),
       limit: z.number().int().min(1).max(500).optional(), offset: z.number().int().min(0).optional(),
       sort: z.enum(ACTIVITY_SORT_FIELDS as [string, ...string[]]).optional(), dir: z.enum(["asc", "desc"]).optional() }),
-    handler: (args, context) => getActivity(context.db(), { ...dates(args), accountId: args.account, category: args.category, classification: args.classification,
+    handler: (args, context) => getActivity(context.db(), { ...resolveDates(args), accountId: args.account, category: args.category, classification: args.classification,
       rail: args.rail, search: args.search, includeForecast: args.includeForecast, limit: args.limit ?? 100, offset: args.offset ?? 0,
       sort: args.sort as never, dir: args.dir }) }),
   defineCapability({ name: "transaction_show", title: "Transaction detail", access: "read", input: z.object({ id: id("transaction") }),
@@ -96,26 +90,26 @@ export const coreCapabilities: Capability[] = [
     handler: (_args, context) => listCategories(context.db()) }),
   defineCapability({ name: "category_summary", title: "Category summary", access: "read", input: z.object(range),
     description: "Spending by category for a period; the month to date by default (saldo category summary).",
-    handler: (args, context) => { const period = monthToDate(args); return getCategorySummary(context.db(), period.from, period.to); } }),
+    handler: (args, context) => { const period = resolveDates(args); return getCategorySummary(context.db(), period.from, period.to); } }),
   defineCapability({ name: "merchant_list", title: "Merchant summary", access: "read",
     input: z.object({ ...range, category: z.string().optional(), minCount: z.number().int().min(1).optional(), limit: z.number().int().min(1).max(500).optional() }),
     description: "Spending grouped by merchant for a period; the month to date by default (saldo merchant list).",
-    handler: (args, context) => getMerchantSummary(context.db(), { ...monthToDate(args), category: args.category, minCount: args.minCount ?? 1, limit: args.limit ?? 100 }) }),
+    handler: (args, context) => getMerchantSummary(context.db(), { ...resolveDates(args), category: args.category, minCount: args.minCount ?? 1, limit: args.limit ?? 100 }) }),
   defineCapability({ name: "card_list", title: "Credit cards", access: "read", input: z.object({}),
     description: "Credit cards with limits and current statements (saldo card list).",
     handler: (_args, context) => getCards(context.db()) }),
   defineCapability({ name: "card_spending", title: "Card spending", access: "read", input: z.object(range),
     description: "Spending across every card for a period (saldo card spending).",
-    handler: (args, context) => getCardSpending(context.db(), dates(args)) }),
+    handler: (args, context) => getCardSpending(context.db(), resolveDates(args)) }),
   defineCapability({ name: "card_show", title: "Card detail", access: "read", input: z.object({ id: id("card account"), ...range }),
     description: "One card's statements and spending (saldo card show).",
-    handler: (args, context) => found(getCardDetail(context.db(), args.id, dates(args)), "Card", args.id) }),
+    handler: (args, context) => found(getCardDetail(context.db(), args.id, resolveDates(args)), "Card", args.id) }),
   defineCapability({ name: "pix_summary", title: "PIX summary", access: "read", input: z.object(range),
     description: "PIX and payment-rail activity for a period (saldo pix summary).",
-    handler: (args, context) => getPayments(context.db(), dates(args)) }),
+    handler: (args, context) => getPayments(context.db(), resolveDates(args)) }),
   defineCapability({ name: "spending_audit", title: "Spending audit", access: "read", input: z.object({ ...range, includeForecast: z.boolean().optional() }),
     description: "Uncategorized and possibly misclassified spending for a period (saldo spending audit).",
-    handler: (args, context) => getSpendingAudit(context.db(), { ...dates(args), includeForecast: args.includeForecast }) }),
+    handler: (args, context) => getSpendingAudit(context.db(), { ...resolveDates(args), includeForecast: args.includeForecast }) }),
   defineCapability({ name: "portfolio", title: "Portfolio", access: "read", input: z.object({}),
     description: "Accounts, investments and loans with current balances (saldo portfolio).",
     handler: (_args, context) => getPortfolio(context.db()) }),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseDate, parseRange } from "../src/dates.js";
+import { localDay, parseDate, parseRange, resolveDates } from "../src/dates.js";
 import { SaldoError } from "../src/errors.js";
 
 const invalid = (pattern: RegExp) => (error: unknown) => error instanceof SaldoError && error.code === "VALIDATION_ERROR" && error.exitCode === 2 && pattern.test(error.message);
@@ -48,5 +48,19 @@ describe("date validation", () => {
     const range = parseRange({ ...filters, from: "2026-08-01", to: "2026-08-31" });
     assert.deepEqual(range, { ...filters, from: "2026-08-01", to: "2026-08-31" });
     assert.deepEqual(parseRange({ ...filters, to: undefined }), { ...filters, to: undefined });
+  });
+});
+
+describe("reporting periods", () => {
+  it("uses the local day and resolves starts from the selected end month", () => {
+    const now = new Date(2026, 9, 31, 22, 30);
+    assert.equal(localDay(now), "2026-10-31");
+    assert.deepEqual(resolveDates({}, now), { from: "2026-10-01", to: "2026-10-31" });
+    assert.deepEqual(resolveDates({ to: "2024-02-29" }, now), { from: "2024-02-01", to: "2024-02-29" });
+    assert.deepEqual(resolveDates({ to: "2027-01-01" }, now), { from: "2027-01-01", to: "2027-01-01" });
+    assert.deepEqual(resolveDates({ from: "2026-09-30" }, now), { from: "2026-09-30", to: "2026-10-31" });
+    assert.throws(() => resolveDates({ from: "2026-11-01" }, now), invalid(/must not be after/));
+    assert.throws(() => resolveDates({ from: "" }, now), invalid(/^from must/));
+    assert.throws(() => resolveDates({ to: "" }, now), invalid(/^to must/));
   });
 });

@@ -24,4 +24,9 @@ export function Empty({ small, message }: { small?: boolean; message?: string })
 }
 
 export function Loading() { return <div className="loading"><span/><p>Reading your financial data…</p></div>; }
-export function ErrorState({ message }: { message: string }) { return <div className="empty error"><h2>Couldn’t load this view</h2><p>{message}</p></div>; }
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return <div className="empty error" role="alert">
+    <h2>Couldn’t load this view</h2><p>{message}</p>
+    {onRetry && <button type="button" className="secondary" onClick={onRetry}>Try again</button>}
+  </div>;
+}

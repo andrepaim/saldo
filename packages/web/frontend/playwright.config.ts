@@ -29,6 +29,7 @@ export default defineConfig({
     trace: CI ? "retain-on-failure" : "off",
     baseURL: `http://127.0.0.1:${PORT}`,
     headless: true,
+    timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
     launchOptions: executablePath ? { executablePath } : {},
   },
   webServer: {

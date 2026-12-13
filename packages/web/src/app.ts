@@ -206,9 +206,10 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     const query = z.object({
       ...dateFields,
       accountId: multi, category: multi, classification: multi, rail: multi, search: z.string().optional(),
-      includeForecast: z.coerce.boolean().optional(), limit: z.coerce.number().int().optional(), offset: z.coerce.number().int().optional(),
+      includeForecast: z.enum(["false", "0", "true", "1"]).optional().transform((flag) => flag === "true" || flag === "1"),
+      limit: z.coerce.number().int().min(1).max(500).optional(), offset: z.coerce.number().int().min(0).optional(),
       sort: z.enum(ACTIVITY_SORT_FIELDS).optional(), dir: z.enum(["asc", "desc"]).optional(),
-    }).transform(parseRange).parse(request.query);
+    }).strict().transform(parseRange).parse(request.query);
     return getActivity(db, query);
   });
   app.get("/api/transactions/:id", async (request, reply) => {

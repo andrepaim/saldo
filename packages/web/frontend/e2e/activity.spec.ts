@@ -84,7 +84,7 @@ test.describe("activity", () => {
     await expect(drawer).toContainText("Checking");
     await expect(drawer.getByLabel("Classification")).toHaveValue("expense");
     await expect(drawer.getByLabel("Category")).toHaveValue("Transport");
-    await drawer.getByRole("button", { name: "×" }).click();
+    await drawer.getByRole("button", { name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
   });
 });

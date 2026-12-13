@@ -4,7 +4,7 @@ import { createCategory, deleteCategory, findCategory } from "@saldo/core/catego
 import { applyChangeBatch, createChangeBatch, undoChangeBatch } from "@saldo/core/changes";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { engineMigrations, openEngineDatabase } from "../src/database.js";
-import { createPlanLine, getPlan } from "../src/plan.js";
+import { createPlanLine, deletePlanLine, getPlan, updatePlanLine } from "../src/plan.js";
 
 // Invented names only. A category a batch created stays on undo while the plan refers to it.
 describe("categories the plan refers to", () => {
@@ -34,6 +34,15 @@ describe("categories the plan refers to", () => {
     const id = applied();
     createPlanLine(db, "2026-08", { name: "Invented desk line", direction: "expense", amount: 100, matchRules: [{ category: "Invented Desk" }], recurring: false });
     assert.deepEqual(undoChangeBatch(db, id, { migrations: [engineMigrations] }).keptCategories, ["Invented Desk"]);
+  });
+
+  it("keeps a recurring rule when its edited occurrence is removed for one month", () => {
+    const id = applied();
+    const line = createPlanLine(db, "2026-08", { name: "Invented desk line", direction: "expense", amount: 100 });
+    updatePlanLine(db, line.id, { matchRules: [{ category: "Invented Desk" }] }, "future");
+    deletePlanLine(db, line.id, "month");
+    assert.deepEqual(undoChangeBatch(db, id, { migrations: [engineMigrations] }).keptCategories, ["Invented Desk"]);
+    assert.deepEqual(getPlan(db, "2026-09").lines[0].matchRules, [{ category: "Invented Desk" }]);
   });
 
   it("undo deletes a category the plan does not name, once given the engine's check", () => {

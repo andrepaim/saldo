@@ -26,7 +26,7 @@ export function useSync(enabled: boolean) {
     const onFocus = () => { if (!busyRef.current) getSyncStatus().then((next) => { if (current) setStatus(next); }).catch(() => undefined); };
     window.addEventListener("focus", onFocus);
     return () => { current = false; window.clearTimeout(timer); window.removeEventListener("focus", onFocus); };
-  }, [enabled, running]);
+  }, [enabled, running, status?.configured]);
   // A run that starts later (scheduled, or from another button) supersedes an earlier refusal to start.
   useEffect(() => { if (running) setActionError(""); }, [running]);
   const runNow = async (): Promise<{ status: SyncStatus | null; error: string; kind?: SyncFailureKind }> => {
@@ -72,6 +72,9 @@ export function SyncProblem({ status, actionError, onSettings }: { status: SyncS
   if (!error) return null;
   const cause = actionError ? undefined : failedRun?.kind;
   const where = onSettings ? "in Settings" : "under Pluggy connection below";
+  const retry = status.schedule.kind === "off" ? "Automatic sync is off. Choose Sync now to retry."
+    : status.nextRunAt ? `Next sync ${friendlyTime(status.nextRunAt)}. You can also choose Sync now.`
+    : "No automatic retry is scheduled. Choose Sync now to retry.";
   const lastUpdated = status.lastSuccessAt ? ` Your data was last updated ${friendlyTime(status.lastSuccessAt)}.` : "";
   return <div className="sync-banner" role="alert">
     <div>
@@ -79,8 +82,7 @@ export function SyncProblem({ status, actionError, onSettings }: { status: SyncS
       <p>{sentence(error)}</p>
       <p>{cause === "credentials" ? `Your Pluggy Client ID or Client Secret may have changed. Check them ${where}.`
         : cause === "item" ? `An Item ID may be wrong, or a bank connection may have ended. Check your Item IDs ${where}.`
-        : cause === "network" ? `When this computer is back online, choose Sync now, or Saldo will try again later.${lastUpdated}`
-        : `Saldo will try again later. You can also choose Sync now.${lastUpdated}`}</p>
+        : `${retry}${lastUpdated}`}</p>
     </div>
     {(cause === "credentials" || cause === "item") && onSettings && <button type="button" className="secondary" onClick={onSettings}>Open Settings</button>}
   </div>;

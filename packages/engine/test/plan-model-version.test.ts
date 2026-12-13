@@ -70,7 +70,7 @@ describe("plan model version lifecycle", () => {
       initializePlan(original, "2026-07", [{ name: "Salary", direction: "income", amount: 1000, matchRules: [{ category: "Salary" }] }]);
       ensurePlanMonth(original, "2026-08");
       original.prepare("UPDATE plan_months SET model_version=1 WHERE month='2026-07'").run();
-      original.prepare("DELETE FROM schema_migrations WHERE owner='engine' AND version=5").run();
+      original.prepare("DELETE FROM schema_migrations WHERE owner='engine' AND version>=5").run();
       original.close();
 
       assert.throws(() => openEngineDatabase(databasePath).close(), /still has plan months on plan model v1.*No engine migration was applied/);
@@ -94,12 +94,12 @@ describe("plan model version lifecycle", () => {
       const original = openEngineDatabase(databasePath);
       initializePlan(original, "2026-07", [{ name: "Salary", direction: "income", amount: 1000, matchRules: [{ category: "Salary" }] }]);
       const before = original.prepare("SELECT * FROM plan_months ORDER BY month").all();
-      original.prepare("DELETE FROM schema_migrations WHERE owner='engine' AND version=5").run();
+      original.prepare("DELETE FROM schema_migrations WHERE owner='engine' AND version>=5").run();
       original.close();
 
       const upgraded = openEngineDatabase(databasePath);
       try {
-        assert.deepEqual(engineVersions(upgraded), [1, 2, 3, 4, 5]);
+        assert.deepEqual(engineVersions(upgraded), [1, 2, 3, 4, 5, 6]);
         assert.deepEqual(upgraded.prepare("SELECT * FROM plan_months ORDER BY month").all(), before);
         assert.equal(upgraded.prepare("SELECT 1 FROM sqlite_temp_master WHERE type='trigger'").get(), undefined);
         const written = (upgraded.prepare("SELECT total_changes() AS n").get() as { n: number }).n;

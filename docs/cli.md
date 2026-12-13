@@ -139,10 +139,25 @@ saldo --json portfolio
 saldo --json spending audit --from 2026-08-01 --to 2026-08-31
 ```
 
+Reports use an inclusive period. If you omit `--to`, it defaults to today
+on the computer's local calendar. If you omit `--from`, it defaults to the
+first day of the end month. For example, `--to 2026-10-15` covers October
+1–15. Empty dates and reversed periods are errors. For a future start,
+supply an end date too. MCP reports use the same defaults. The posting day
+is the SQLite `date()` of the imported timestamp, which normalizes offsets
+to UTC. Transaction results use `date` for this day and `postedAt` for the
+original timestamp.
+
 `transaction list` takes repeatable `--account`, `--category`,
 `--classification` and `--rail`, plus `--search`, `--include-forecast`,
 `--sort`, `--dir`, `--limit` (default 100, at most 500) and `--offset`.
-`--search` matches the stored text, not the redacted output.
+Rails are `PIX`, `TED`, `BOLETO` and `DOC`. Use `--account <card-id>` for a
+card. Classifications are `expense`, `income`, `internal_transfer`,
+`investment`, `debt_payment` and `other`. Both filters accept either case.
+A single invalid entry rejects the whole command with exit 2. The JSON
+result includes the effective `period`, normalized `filters`, sort order
+and pagination. `--search` matches stored text even with redaction enabled.
+The response indicates an active search with `hasSearch` and omits its text.
 `--category Uncategorized`, in any case, also finds transactions with a blank
 or missing category, as the dashboard's Spending and Income and `spending
 audit` count them; any other category matches exactly.
@@ -152,10 +167,20 @@ classifications (`internal_transfer`, `debt_payment`, `investment`), so they do
 not count as spending. Category and merchant rollups report the gross `amount`
 next to `spendingAmount` and `excludedAmount`.
 
-`card spending` and `card show` add up only purchases in the cards' own
-currency and list purchases billed in another currency apart, unconverted.
-`overview`, `category summary`, `merchant list` and the plan do not separate
-currencies (see [Known limits](../README.md#known-limits)).
+The transaction's currency takes precedence over its account's. Missing
+or blank codes fall back to the account currency, then BRL. No exchange
+rate is applied.
+
+- `overview`, `portfolio` and `pix summary` use the most common account
+  currency, breaking ties alphabetically. Check `currency`, `warnings` and
+  `otherCurrencies`. Overview keeps comparisons and trends in the same
+  currency, including currencies present only in the previous period.
+- `category summary` and `merchant list` return separate rows per currency.
+- `card spending` uses the most common card currency. `card show` uses the
+  selected card's own currency. Both report excluded purchases under
+  `foreign` with amounts, counts and first and last posting days.
+- `plan show` and `plan summary` use BRL and list foreign movements under
+  `foreign` and `foreignHistory`. Check `warnings` before using a forecast.
 
 `spending audit` reports data freshness and currency-separated findings:
 uncategorized expenses, excluded expenses, external PIX outside spending,
@@ -193,8 +218,10 @@ Rules for spending questions:
 - Use `transactions.spending_amount` for confirmed spending and drop
   `is_forecast = 1` unless forecasts were asked for.
 - Group every sum by `currency`.
-- Use `transaction_date` as the posting basis and `purchase_date` only for when
-  a card purchase happened.
+- Filter and group by `posting_day`. Use `transaction_date` for the original
+  timestamp and `purchase_date` only for when a card purchase happened.
+- Snapshot categories have one row per name and currency. Match both
+  columns when joining category totals to transactions.
 - Report confirmed amounts and possible matches (Uncategorized descriptions,
   PIX counterparties, look-alike card descriptions) separately, and use
   `transaction show` on returned IDs when the evidence is ambiguous.
@@ -376,7 +403,16 @@ saldo --json plan item show <line-id>
 
 The plan views are read-only for a month that already exists. Viewing a month
 for the first time creates its plan lines from the recurring series, which is
-a write.
+a write. The default month follows the computer's local calendar.
+
+A recurring item also appears in eligible months you already opened.
+`--one-off` limits it to the selected month. `--apply-to future` takes
+effect in the edited month. Later edits and monthly exceptions are kept
+per field. For instance, changing the August rent amount leaves a September
+name change intact. Engine migration 6 also recovers older future
+edits when a field's saved revisions form a complete chronological history.
+It preserves saved months and keeps the existing template for fields with
+missing or conflicting history.
 
 Change items and attribution:
 
@@ -423,8 +459,11 @@ How matching works:
   category and a description, plan output lists only those two fields, and
   replacing an item's rules removes the older conditions. Flexible buckets and
   projects never match on account type or rail.
-- A manual assignment to a flexible bucket must stay within the transaction's
-  effective category.
+- Manual assignments require eligible BRL income or expenses in the same
+  direction as the line. Projects accept expenses only. A flexible bucket
+  must match the effective category. If a correction makes a saved link
+  incompatible, the plan skips the link and flags it in `plan conflicts`.
+  The transaction still follows the regular matching rules.
 - Projects are a separate ledger, one project per transaction. Project
   transactions appear only under the project and are left out of monthly
   actuals, forecast, trajectory, reconciliation and final balance; report

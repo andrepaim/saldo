@@ -111,9 +111,9 @@ test.describe("shell navigation", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "This month", exact: true }).click();
     const today = new Date();
-    const firstOfMonth = `${today.getUTCFullYear()}-${String(today.getUTCMonth() + 1).padStart(2, "0")}-01`;
+    const firstOfMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`;
     await expect(page.getByLabel("From date")).toHaveValue(firstOfMonth);
     await page.getByRole("button", { name: "YTD", exact: true }).click();
-    await expect(page.getByLabel("From date")).toHaveValue(`${today.getUTCFullYear()}-01-01`);
+    await expect(page.getByLabel("From date")).toHaveValue(`${today.getFullYear()}-01-01`);
   });
 });

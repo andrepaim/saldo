@@ -10,9 +10,9 @@ export function parseDate(value: string, label: string) {
   if (typeof value !== "string" || !ISO_DATE.test(value)) {
     throw validationError(`${label} must be a date in YYYY-MM-DD format, received: ${String(value)}`);
   }
-  const [year, month, day] = value.split("-").map(Number);
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
+  // Date.UTC treats 00–99 as 1900–1999, including computed comparison periods.
+  const parsed = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
     throw validationError(`${label} is not a real calendar date: ${value}`);
   }
   return value;
@@ -25,4 +25,18 @@ export function parseRange<T extends { from?: string; to?: string }>(range: T) {
     throw validationError(`from (${from}) must not be after to (${to}).`);
   }
   return { ...range, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
+}
+
+/** Calendar presets use the host's local day. Stored posting timestamps are
+ * independently normalized by SQLite date() when selecting ledger rows. */
+export function localDay(now = new Date()) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+/** Resolve both ends before checking their order. An omitted start follows
+ * the selected end month, including when only a historical end was given. */
+export function resolveDates(range: { from?: string; to?: string }, now = new Date()) {
+  const to = range.to === undefined ? localDay(now) : parseDate(range.to, "to");
+  const from = range.from === undefined ? `${to.slice(0, 7)}-01` : range.from;
+  return parseRange({ from, to });
 }

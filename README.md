@@ -319,11 +319,10 @@ batches, rules and plans.
   never arrive. Run `saldo doctor --deep` now and then: failed
   `pluggy.transactions.*` checks mean `saldo sync --full` is due, and an
   occasional full sync is normal upkeep ([docs/sync.md](docs/sync.md)).
-- **Foreign-currency purchases are added at face value.** `overview`,
-  `category summary`, `merchant list` and the plan add a USD or EUR amount to
-  reais as if it were reais. `card spending` and `card show` keep such
-  purchases apart, unconverted, and `query run` has a `currency` column.
-  Pluggy supplies a converted amount; Saldo does not use it yet.
+- **No currency conversion.** Overview shows the most common account currency
+  and reports other currencies separately. Card detail uses the card's currency.
+  Monthly plans use BRL. Check the warnings and currency breakdowns before
+  comparing totals. See [Reading data](docs/cli.md#reading-data).
 - **Redaction hides who is who.** Every other party becomes the same
   `[COUNTERPARTY]`, so rankings by payee and counts of distinct recipients are
   not meaningful in redacted output.

@@ -61,8 +61,11 @@ const FIX_IN_SETTINGS: Partial<Record<NonNullable<NonNullable<SyncStatus["lastRu
 /** A notification only when sync moves into failure, so a run that keeps failing on retry does not repeat it. A run
  * that found another sync (the command line) already updating the ledger is not worth one. */
 export function failureNotice(previous: SyncStatus | null, next: SyncStatus): { title: string; body: string } | null {
-  if (next.running || !failed(next) || failed(previous) || next.lastRun?.kind === "busy") return null;
+  if (!next.configured || next.running || !failed(next) || failed(previous) || next.lastRun?.kind === "busy") return null;
   const fix = next.lastRun?.kind ? FIX_IN_SETTINGS[next.lastRun.kind] : undefined;
-  const body = next.lastRun?.error || "The last sync did not finish. Saldo will try again later.";
-  return { title: "Saldo could not update your accounts", body: fix ? `${body} ${fix}` : body };
+  const body = next.lastRun?.error || "The last sync did not finish.";
+  const retry = next.schedule.kind === "off" ? "Automatic sync is off. Choose Sync now to retry."
+    : next.nextRunAt ? `Next sync on ${new Date(next.nextRunAt).toLocaleString()}. You can also choose Sync now.`
+    : "No automatic retry is scheduled. Choose Sync now to retry.";
+  return { title: "Saldo could not update your accounts", body: `${body} ${fix ?? retry}` };
 }

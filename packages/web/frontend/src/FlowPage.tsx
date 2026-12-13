@@ -21,6 +21,7 @@ type Flows = {
   breakdown?: { by: "category" | "merchant"; rows: Array<Tally & { key: string; label: string; share: number }> };
   uncategorized: Tally;
   otherCurrencies: Array<Tally & { currency: string }>;
+  previousOtherCurrencies: Array<Tally & { currency: string }>;
 };
 type Listing = { total: number; rows: FlowTransaction[] };
 type Sort = { col: "date" | "amount"; dir: "asc" | "desc" };
@@ -99,6 +100,7 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
   const scope = query({ direction, from: period.from, to: period.to, source: drill.sources, category: drill.category, merchant: drill.merchant });
   const [flows, setFlows] = useState<{ scope: string; body: Flows } | null>(null);
   const [error, setError] = useState("");
+  const [summaryRetry, retrySummary] = useState(0);
   // Each response is tagged with the scope it answers and dropped once that scope is no longer current.
   useEffect(() => {
     let current = true;
@@ -106,7 +108,7 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
     api<Flows>(`/api/flows?${scope}`).then((body) => { if (current) setFlows({ scope, body }); })
       .catch((reason) => { if (current) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { current = false; };
-  }, [scope, dataVersion]);
+  }, [scope, dataVersion, summaryRetry]);
 
   const listing = Boolean(drill.merchant) || drill.list;
   const [sort, setSort] = useState<Sort>({ col: "date", dir: "desc" });
@@ -117,8 +119,11 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
   const page = paging.listScope === listScope ? paging.page : 0;
   const pageQuery = `${listScope}&${query({ limit: PAGE_SIZE, offset: page * PAGE_SIZE })}`;
   const [list, setList] = useState<{ pageQuery: string; body: Listing } | null>(null);
+  const [listError, setListError] = useState("");
+  const [listRetry, retryList] = useState(0);
   useEffect(() => {
-    if (!listing) return;
+    setListError("");
+    if (!listing) { setList(null); return; }
     let current = true;
     // A refresh can leave fewer rows than the page starts at (a sync removed or recategorized some): go to the last
     // page that still has rows instead of showing an empty one with no way back.
@@ -128,9 +133,9 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
       if (page > last) setPaging({ listScope, page: last });
       else setList({ pageQuery, body });
     })
-      .catch((reason) => { if (current) setError(reason instanceof Error ? reason.message : String(reason)); });
+      .catch((reason) => { if (current) setListError(reason instanceof Error ? reason.message : String(reason)); });
     return () => { current = false; };
-  }, [listing, pageQuery, dataVersion]);
+  }, [listing, pageQuery, dataVersion, listRetry]);
   const [selected, setSelected] = useState<FlowTransaction | null>(null);
 
   // The chips keep the last answer while the next one loads, so a click on them never makes them vanish.
@@ -189,7 +194,7 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
         ? <span aria-current="page">{crumb.label}</span>
         : <button type="button" onClick={() => go(crumb.to!)}>{crumb.label}</button>}</li>)}
     </ol></nav>
-    {error ? <ErrorState message={error} /> : !data ? <Loading /> : <>
+    {error ? <ErrorState message={error} onRetry={() => retrySummary((n) => n + 1)} /> : !data ? <Loading /> : <>
       {drill.category === UNCATEGORIZED && categorize && data.total.count > 0 && <div className="flow-callout">
         <p>{plural(data.total.count, "transaction")} without a category. Chat can suggest one for each and change them once you approve.</p>
         <button type="button" className="secondary flow-categorize" onClick={categorize}>Categorize in chat</button>
@@ -207,6 +212,9 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
       {data.otherCurrencies.length > 0 && <p className="flow-note">
         Left out of these totals, because amounts in another currency are not converted: {data.otherCurrencies.map((item) => `${moneyLabel(item.amount, item.currency)} in ${plural(item.count, "transaction")}`).join(", ")}.
       </p>}
+      {data.previousOtherCurrencies?.length > 0 && <p className="flow-note">
+        Previous period amounts excluded from the comparison: {data.previousOtherCurrencies.map((item) => `${moneyLabel(item.amount, item.currency)} in ${plural(item.count, "transaction")}`).join(", ")}.
+      </p>}
       {by && !empty && <Card title={by === "category" ? "By category" : "By merchant"} subtitle={by === "category" ? "Choose a category to see where the money went" : "Choose a merchant to see its transactions"} className="flow-ranked">
         <ul className="flow-list">
           {ranked.map((row) => <li key={row.key}>
@@ -223,12 +231,13 @@ export function FlowPage({ direction, period, dataVersion, onMonth, onCategorize
         </ul>
         <button type="button" className="flow-view-all" onClick={() => go({ ...drill, list: true })}>View all {plural(data.total.count, "transaction")}</button>
       </Card>}
-      {listing && !empty && <Card title={merchantLabel ?? "Transactions"} subtitle={rows ? plural(rows.total, "transaction") : "Loading transactions…"}>
+      {listing && !empty && listError && <ErrorState message={listError} onRetry={() => retryList((n) => n + 1)} />}
+      {listing && !empty && !listError && <Card title={merchantLabel ?? "Transactions"} subtitle={rows ? plural(rows.total, "transaction") : "Loading transactions…"}>
         {rows && <div className="table-wrap"><table className="flow-table"><thead><tr>
           <SortHeader label="Date" col="date" sort={sort} onSort={toggleSort} /><th>Description</th><th>Category</th><th>{words.via}</th>
           <SortHeader label="Amount" col="amount" sort={sort} onSort={toggleSort} className="amount" />
         </tr></thead><tbody>
-          {rows.rows.map((row) => <tr key={row.id} onClick={() => setSelected(row)}>
+          {rows.rows.map((row) => <tr key={row.id} onClick={(event) => { event.currentTarget.querySelector("button")?.focus(); setSelected(row); }}>
             <td>{day(row.date)}</td>
             <td><button type="button" className="flow-open" onClick={(event) => { event.stopPropagation(); setSelected(row); }}>{row.description}</button>{row.status === "PENDING" && <em>Pending</em>}</td>
             <td><span className="tag">{row.category?.trim() || UNCATEGORIZED}</span></td>

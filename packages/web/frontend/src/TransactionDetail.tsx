@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { TransactionDialog } from "./TransactionDialog";
 import { day, moneyLabel } from "./format";
 
 export type FlowTransaction = {
@@ -17,14 +17,12 @@ export function paidWith(row: Pick<FlowTransaction, "account" | "accountType" | 
 
 // A transaction's details, read-only: corrections are made in Chat or on the Activity page, not here.
 export function TransactionDetail({ transaction, via, onClose }: { transaction: FlowTransaction; via: string; onClose: () => void }) {
-  const close = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    close.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("keydown", onKey); opener?.focus?.(); };
-  }, []);
+  return <TransactionDialog label={transaction.description} className="flow-detail" onClose={onClose}>
+    <Detail transaction={transaction} via={via} />
+  </TransactionDialog>;
+}
+
+function Detail({ transaction, via }: { transaction: FlowTransaction; via: string }) {
   const facts: Array<[string, string | null]> = [
     ["Date", day(transaction.date)],
     ["Purchased", transaction.purchaseDate ? day(transaction.purchaseDate) : null],
@@ -36,14 +34,11 @@ export function TransactionDetail({ transaction, via, onClose }: { transaction: 
     ["Bank description", transaction.importedDescription !== transaction.description ? transaction.importedDescription : null],
     ["Note", transaction.note],
   ];
-  return <div className="drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-    <aside className="drawer flow-detail" role="dialog" aria-modal="true" aria-labelledby="flow-detail-title">
-      <button ref={close} className="drawer-close" onClick={onClose} aria-label="Close">×</button>
-      <p className="eyebrow">TRANSACTION</p>
-      <h2 id="flow-detail-title">{transaction.description}</h2>
-      <strong className="drawer-amount">{moneyLabel(transaction.amount, transaction.currency)}</strong>
-      <dl>{facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      {Boolean(transaction.hasOverride) && <p className="drawer-help">This transaction carries a correction of yours.</p>}
-    </aside>
-  </div>;
+  return <>
+    <p className="eyebrow">TRANSACTION</p>
+    <h2>{transaction.description}</h2>
+    <strong className="drawer-amount">{moneyLabel(transaction.amount, transaction.currency)}</strong>
+    <dl>{facts.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {Boolean(transaction.hasOverride) && <p className="drawer-help">This transaction carries a correction of yours.</p>}
+  </>;
 }

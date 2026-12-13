@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { query } from "./api";
-import { dayLoose, moneyLabel } from "./format";
+import { dayLoose, localToday, moneyLabel } from "./format";
 import { reviewRequest as api } from "./review-request";
 import { TransactionTemporalContext, type TransactionTemporal } from "./TransactionTemporalContext";
 import { CategoryPicker } from "./CategoryPicker";
@@ -196,7 +196,7 @@ export function ClassificationReviewPage({ period, planMonth, month = null, onMo
   const first = proposals.length ? (currentPage - 1) * (data?.pagination?.pageSize ?? 200) + 1 : 0;
   const last = proposals.length ? first + proposals.length - 1 : 0;
   const choosePage = (value: number) => setPageState({ scopeKey, page: value });
-  const planningMonth = planMonth ?? new Date().toISOString().slice(0, 7);
+  const planningMonth = planMonth ?? localToday().slice(0, 7);
 
   return <section className="classification-review" aria-label="Transaction review">
     <div className="review-toolbar card">

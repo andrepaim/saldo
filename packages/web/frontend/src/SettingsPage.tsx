@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "./api";
 import { loadAccount, postAccount } from "./assistant-account";
 import { Card } from "./components";
@@ -40,20 +40,34 @@ function PluggySection({ sync, syncBusy, onSyncNow, onSyncStatus }: { sync: Sync
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
+  // A slow response from a previous save must not re-enable sync after removal.
+  const refreshId = useRef(0);
+  const refresh = async () => {
+    const id = ++refreshId.current;
+    setRefreshError("");
+    try {
+      const status = await getSyncStatus();
+      if (id === refreshId.current) onSyncStatus(status);
+    } catch (error) {
+      if (id === refreshId.current) setRefreshError(`Saldo could not refresh the sync status. ${message(error)}`);
+    }
+  };
   const load = () => {
     setLoadError("");
     return api<PluggySettings>("/api/settings/pluggy").then(setStored).catch((error) => setLoadError(message(error)));
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); return () => { refreshId.current++; }; }, []);
   const save = async (access: PluggyAccessInput) => {
     setSaving(true); setProblem(null); setNotice("");
     try {
-      await api("/api/settings/pluggy", { method: "PUT", body: JSON.stringify(access) });
-      await load();
+      const next = await api<PluggySettings>("/api/settings/pluggy", { method: "PUT", body: JSON.stringify(access) });
+      setStored(next);
       setEditing(false);
       setNotice("Saved. The next sync uses these keys and Item IDs.");
       // Saving keys into an unconfigured Saldo turns sync back on; the top bar learns it now, not at the next poll.
-      getSyncStatus().then(onSyncStatus).catch(() => undefined);
+      onSyncStatus({ ...sync, configured: next.configured });
+      void refresh();
     } catch (error) {
       setProblem({ ...locateProblem(message(error)), message: `Saldo could not save the changes: ${message(error)}.` });
     } finally { setSaving(false); }
@@ -73,11 +87,12 @@ function PluggySection({ sync, syncBusy, onSyncNow, onSyncStatus }: { sync: Sync
   const remove = async () => {
     setRemoving(true); setRemoveError("");
     try {
-      await api("/api/settings/pluggy", { method: "DELETE" });
+      const next = await api<PluggySettings>("/api/settings/pluggy", { method: "DELETE" });
+      setStored(next);
       setConfirmRemove(false); setTest(null);
-      await load();
       setNotice("The keys were removed. Saldo has stopped syncing; what it already downloaded is still here.");
-      onSyncStatus(await getSyncStatus());
+      onSyncStatus({ ...sync, configured: false, nextRunAt: null });
+      void refresh();
     } catch (error) { setRemoveError(`The keys could not be removed: ${message(error)}. Try again.`); }
     finally { setRemoving(false); }
   };
@@ -92,6 +107,9 @@ function PluggySection({ sync, syncBusy, onSyncNow, onSyncStatus }: { sync: Sync
           <div><dt>Last update</dt><dd>{sync.lastSuccessAt ? <span title={exactTime(sync.lastSuccessAt)}>{friendlyTime(sync.lastSuccessAt)}</span> : "Not updated yet"}</dd></div>
         </dl>
         {notice && <p className="field-ok" role="status">{notice}</p>}
+        {refreshError && <div className="review-error" role="alert"><span>{refreshError}</span>
+          <button type="button" className="secondary" onClick={refresh}>Refresh status</button>
+        </div>}
         {test && <p className={test.ok ? "field-ok" : "field-problem"} role={test.ok ? "status" : "alert"}>{test.text}</p>}
         <div className="form-actions">
           <button type="button" className="secondary" onClick={() => { setEditing(true); setNotice(""); setTest(null); setConfirmRemove(false); }}>{stored.configured ? "Change keys or Item IDs" : "Add keys"}</button>
@@ -133,7 +151,7 @@ function ScheduleSection({ sync, onSyncStatus }: { sync: SyncStatus; onSyncStatu
     </fieldset>
     {error ? <p className="field-problem" role="alert">{error}</p>
       : <p className="settings-text" role="status">{saving ? "Saving…" : !sync.configured ? "Nothing is synced until you add your keys under Pluggy connection." : sync.schedule.kind === "off" ? "Automatic sync is off. Choose Sync now at the top of the screen whenever you want fresh data."
-        : sync.nextRunAt ? `Next sync ${friendlyTime(sync.nextRunAt)}.` : "Saldo syncs on this schedule while it is running."}</p>}
+        : sync.nextRunAt ? `Next sync ${friendlyTime(sync.nextRunAt)}.` : "No automatic sync is scheduled right now."}</p>}
   </Card>;
 }
 

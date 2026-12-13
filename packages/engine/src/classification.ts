@@ -1,3 +1,4 @@
+import { transactionCurrencySql } from "@saldo/core/currency";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SqliteDatabase } from "@saldo/core/database";
@@ -70,7 +71,7 @@ const safeText = (value: unknown) => featureText.text(String(value ?? ""));
 
 export function classificationFeatures(db: SqliteDatabase, id: string): ClassificationFeatures {
   const row = db.prepare(`SELECT id, effective_description AS description, ABS(amount) AS amount,
-    COALESCE(currency_code,'BRL') AS currency, transaction_date AS date, account_id AS accountId,
+    ${transactionCurrencySql("classified_transactions")} AS currency, transaction_date AS date, account_id AS accountId,
     account_type AS accountType, transaction_type AS transactionType, operation_type AS rail,
     effective_category AS category, classification, excluded_from_spending AS excludeFromSpending,
     has_override AS hasOverride, status, is_forecast AS isForecast,

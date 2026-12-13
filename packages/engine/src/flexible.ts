@@ -95,7 +95,7 @@ export function getFlexibleSpending(db: SqliteDatabase, month: string, options: 
   }
 
   return {
-    month, asOf: plan.asOf,
+    month, asOf: plan.asOf, currency: plan.currency, foreign: plan.foreign, warnings: plan.warnings,
     summary: {
       planned, actual, forecast, remaining: money(planned - actual), projectedRemaining: money(planned - forecast),
       variance: money(forecast - planned), transactionCount: transactions.length,

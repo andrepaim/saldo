@@ -579,7 +579,7 @@ describe("sync service", () => {
     await other.kill();
     status = await run.service.status();
     assert.equal(status.running, false, "a holder that died holds nothing");
-    assert.deepEqual([status.lastRun?.ok, status.lastRun?.kind, status.lastRun?.error], [false, "busy", "Another sync of this ledger was running. Saldo will try again later."]);
+    assert.deepEqual([status.lastRun?.ok, status.lastRun?.kind, status.lastRun?.error], [false, "busy", "Another sync of this ledger was running."]);
     await run.service.runNow();
     assert.equal((await run.service.status()).lastRun?.ok, true);
     // Its own run released the lock as it ended.

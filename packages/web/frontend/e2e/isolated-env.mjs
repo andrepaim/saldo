@@ -8,6 +8,8 @@ export function isolatedServerEnv(parent, scratchDir, port) {
   return {
     PATH: parent.PATH ?? "",
     HOME: scratchDir,
+    // The seeded ledger and the browser must agree on the local day, including on CI.
+    TZ: Intl.DateTimeFormat().resolvedOptions().timeZone,
     SALDO_HOME: path.join(scratchDir, ".saldo"),
     TMPDIR: scratchDir,
     SALDO_E2E_PORT: String(port),

@@ -1,3 +1,4 @@
+import { absoluteAmountSql, accountCurrencySql, transactionCurrencySql } from "./currency.js";
 import { createHash } from "node:crypto";
 import { isMainThread, parentPort, workerData, Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
@@ -60,6 +61,7 @@ const TABLES: TableSchema[] = [
       ["enriched_institution", "TEXT", "Institution from the active sanitized enrichment."],
       ["enrichment_confidence", "REAL", "Confidence assigned to the active enrichment."],
       ["suggested_category", "TEXT", "Unapplied category suggestion from an enrichment."],
+      ["posting_day", "TEXT", "Normalized posting date (YYYY-MM-DD) used by reports for filtering and grouping."],
     ),
   },
   {
@@ -141,7 +143,7 @@ export function getSafeQuerySchema() {
       "Submit exactly one SELECT statement or WITH query.",
       "Use transactions.spending_amount for expense totals and exclude is_forecast = 1 unless the question asks for forecasts.",
       "Group every monetary result by currency; do not add currencies without an explicit conversion.",
-      "Use purchase_date only when the question is about when a card purchase occurred; transaction_date is the default posting basis.",
+      "Use posting_day for filtering and grouping, transaction_date for the original timestamp and purchase_date for the date of a card purchase.",
       "Treat Uncategorized and ambiguous PIX/card descriptions as candidates requiring evidence review, not confirmed spending categories.",
     ],
   };
@@ -294,7 +296,7 @@ const SNAPSHOT_SQL = `
     excluded_from_spending INTEGER, status TEXT, is_forecast INTEGER, transaction_type TEXT, rail TEXT,
     counterparty TEXT, account_id TEXT, account_name TEXT, account_type TEXT, account_subtype TEXT, bill_id TEXT,
     has_override INTEGER, note TEXT, has_enrichment INTEGER, enrichment_source TEXT, enriched_institution TEXT,
-    enrichment_confidence REAL, suggested_category TEXT
+    enrichment_confidence REAL, suggested_category TEXT, posting_day TEXT
   );
   CREATE TABLE accounts (id TEXT PRIMARY KEY, name TEXT, type TEXT, subtype TEXT, balance REAL, currency TEXT);
   CREATE TABLE bills (id TEXT PRIMARY KEY, account_id TEXT, due_date TEXT, close_date TEXT, state TEXT, total_amount REAL, minimum_payment REAL, currency TEXT);
@@ -335,52 +337,52 @@ function buildSnapshot(databasePath: string, redact: boolean) {
         ${jsonTextSql("ct.raw_json", "$.creditCardMetadata.purchaseDate")} AS purchase_date,
         ct.effective_description AS description,
         COALESCE(ct.description, ct.description_raw, 'Transaction') AS imported_description,
-        ROUND(ct.amount, 2) AS amount, ROUND(ABS(ct.amount), 2) AS absolute_amount,
-        ROUND(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN ABS(ct.amount) ELSE 0 END, 2) AS spending_amount,
-        ROUND(CASE WHEN ct.classification='income' THEN ABS(ct.amount) ELSE 0 END, 2) AS income_amount,
-        COALESCE(ct.currency_code, 'BRL') AS currency, ct.effective_category AS category,
+        ROUND(ct.amount, 2) AS amount, ${absoluteAmountSql("ct.amount")} AS absolute_amount,
+        CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN ${absoluteAmountSql("ct.amount")} ELSE 0 END AS spending_amount,
+        CASE WHEN ct.classification='income' THEN ${absoluteAmountSql("ct.amount")} ELSE 0 END AS income_amount,
+        ${transactionCurrencySql()} AS currency, ct.effective_category AS category,
         ct.category_name AS imported_category, ct.classification, ct.inferred_classification,
         CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN 1 ELSE 0 END AS included_in_spending,
-        ct.excluded_from_spending, ct.status, ct.is_forecast, ct.transaction_type, ct.operation_type AS rail,
+        ct.excluded_from_spending, ct.status, ct.is_forecast, ct.transaction_type, upper(ct.operation_type) AS rail,
         COALESCE(ct.enriched_counterparty, CASE WHEN ct.transaction_type='DEBIT'
           THEN ${jsonTextSql("ct.payment_data_json", "$.receiver.name")} ELSE ${jsonTextSql("ct.payment_data_json", "$.payer.name")} END) AS counterparty,
         ct.account_id, ct.account_name, ct.account_type, ct.account_subtype, ct.bill_id, ct.has_override,
         (SELECT note FROM transaction_overrides WHERE transaction_id=ct.id) AS note,
         CASE WHEN ct.enrichment_source IS NULL THEN 0 ELSE 1 END AS has_enrichment,
-        ct.enrichment_source, ct.enriched_institution, ct.enrichment_confidence, ct.suggested_category
+        ct.enrichment_source, ct.enriched_institution, ct.enrichment_confidence, ct.suggested_category, date(ct.transaction_date) AS posting_day
       FROM classified_transactions ct
     `, TABLES[0].columns.map((column) => column.name), redactor);
     copyRows(source, snapshot, "accounts", `
       SELECT id, COALESCE(marketing_name, name, 'Account') AS name, type, subtype,
-        ROUND(COALESCE(balance, 0), 2) AS balance, COALESCE(currency_code, 'BRL') AS currency FROM accounts
+        ROUND(COALESCE(balance, 0), 2) AS balance, ${accountCurrencySql("currency_code")} AS currency FROM accounts
     `, TABLES[1].columns.map((column) => column.name), redactor);
     copyRows(source, snapshot, "bills", `
       SELECT id, account_id, due_date, close_date, state, ROUND(COALESCE(total_amount, 0), 2) AS total_amount,
-        ROUND(COALESCE(minimum_payment, 0), 2) AS minimum_payment, COALESCE(currency_code, 'BRL') AS currency FROM bills
+        ROUND(COALESCE(minimum_payment, 0), 2) AS minimum_payment, ${transactionCurrencySql("bills")} AS currency FROM bills
     `, TABLES[2].columns.map((column) => column.name), redactor);
     copyRows(source, snapshot, "investments", `
       SELECT id, type, subtype, name, issuer, ROUND(COALESCE(amount, balance, 0), 2) AS current_value,
         ROUND(COALESCE(amount_original, 0), 2) AS principal,
         ROUND(COALESCE(amount, balance, 0)-COALESCE(amount_original, 0), 2) AS gain,
-        COALESCE(currency_code, 'BRL') AS currency, due_date FROM investments
+        ${accountCurrencySql("currency_code")} AS currency, due_date FROM investments
     `, TABLES[3].columns.map((column) => column.name), redactor);
     copyRows(source, snapshot, "loans", `
       SELECT id, type, product_name AS name, ROUND(COALESCE(balance_due, 0), 2) AS balance_due,
-        ROUND(COALESCE(amount, 0), 2) AS original_amount, COALESCE(currency_code, 'BRL') AS currency, due_date FROM loans
+        ROUND(COALESCE(amount, 0), 2) AS original_amount, ${accountCurrencySql("currency_code")} AS currency, due_date FROM loans
     `, TABLES[4].columns.map((column) => column.name), redactor);
     copyRows(source, snapshot, "categories", `
       SELECT c.name, c.source, c.created_at,
-        CASE WHEN COUNT(ct.id)=0 THEN NULL ELSE COALESCE(ct.currency_code, 'BRL') END AS currency,
+        CASE WHEN COUNT(ct.id)=0 THEN NULL ELSE ${transactionCurrencySql()} END AS currency,
         COUNT(ct.id) AS transaction_count,
-        ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN ABS(ct.amount) END), 0), 2) AS spending_amount,
-        ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=1 THEN ABS(ct.amount) END), 0), 2) AS excluded_spending_amount
+        ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=0 THEN ${absoluteAmountSql("ct.amount")} END), 0), 2) AS spending_amount,
+        ROUND(COALESCE(SUM(CASE WHEN ct.classification='expense' AND ct.excluded_from_spending=1 THEN ${absoluteAmountSql("ct.amount")} END), 0), 2) AS excluded_spending_amount
       FROM categories c LEFT JOIN classified_transactions ct ON ct.effective_category=c.name COLLATE NOCASE
-      GROUP BY c.name, COALESCE(ct.currency_code, 'BRL')
+      GROUP BY c.name, ${transactionCurrencySql()}
     `, TABLES[5].columns.map((column) => column.name), redactor);
 
     const sync = source.prepare("SELECT status, started_at, completed_at FROM sync_runs ORDER BY id DESC LIMIT 1").get() as Record<string, unknown> | undefined;
     const status = source.prepare(`
-      SELECT MAX(CASE WHEN is_forecast=0 THEN substr(transaction_date,1,10) END) AS data_through,
+      SELECT MAX(CASE WHEN is_forecast=0 THEN date(transaction_date) END) AS data_through,
         (SELECT COUNT(*) FROM items) AS item_count, (SELECT COUNT(*) FROM accounts) AS account_count,
         (SELECT COUNT(*) FROM transactions) AS transaction_count FROM classified_transactions
     `).get() as Record<string, unknown>;
@@ -390,6 +392,7 @@ function buildSnapshot(databasePath: string, redact: boolean) {
       .run({ status: sync?.status ?? null, started_at: sync?.started_at ?? null, completed_at: sync?.completed_at ?? null, ...status });
     snapshot.exec(`
       CREATE INDEX transactions_date ON transactions(transaction_date);
+      CREATE INDEX transactions_day ON transactions(posting_day);
       CREATE INDEX transactions_category ON transactions(category);
       CREATE INDEX transactions_classification ON transactions(classification);
       CREATE INDEX transactions_account ON transactions(account_id);

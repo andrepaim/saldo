@@ -74,6 +74,17 @@ describe("saldo mcp over stdio", () => {
     assert.ok(!tools.some((tool) => /sync|doctor|rule_(?!list$)|alias|category_(create|delete)|enrichment|transaction_(edit|reset)/.test(tool.name)));
   });
 
+  it("uses the supplied end month and rejects a reversed default period across read tools", async () => {
+    const client = await connect();
+    for (const name of ["overview", "transaction_search", "card_spending", "spending_audit", "pix_summary", "merchant_list", "category_summary"]) {
+      const result = await call(client, name, { to: "2026-08-31" });
+      assert.equal(result.isError, false, name);
+      if (Array.isArray(result.value)) assert.equal(result.value.length, 1, name);
+      else assert.deepEqual(result.value.period, { from: "2026-08-01", to: "2026-08-31" }, name);
+      assert.equal((await call(client, name, { from: "9999-12-31" })).isError, true, name);
+    }
+  });
+
   it("calls a read tool, then drafts, applies and undoes a batch", async () => {
     const client = await connect();
     const status = await call(client, "status");

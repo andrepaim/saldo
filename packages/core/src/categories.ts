@@ -1,3 +1,4 @@
+import { absoluteAmountSql, primaryCurrency, transactionCurrencySql } from "./currency.js";
 import { randomUUID } from "node:crypto";
 import type { SqliteDatabase } from "./database.js";
 import { SaldoError, validationError } from "./errors.js";
@@ -79,28 +80,43 @@ export function deleteCategory(db: SqliteDatabase, value: string, owners: Migrat
 }
 
 export function listCategories(db: SqliteDatabase) {
-  return db.prepare(`
-    SELECT c.name, c.source, c.created_at AS createdAt,
+  const currency = primaryCurrency(db);
+  type Totals = { currency: string; transactionCount: number; spending: number; excludedSpending: number };
+  type Category = { name: string; source: string; createdAt: string };
+  const rows = db.prepare(`
+    SELECT c.name, c.source, c.created_at AS createdAt, ${transactionCurrencySql()} AS currency,
       COUNT(ct.id) AS transactionCount,
-      ROUND(COALESCE(SUM(CASE WHEN ct.classification = 'expense' AND ct.excluded_from_spending=0 THEN ABS(ct.amount) END), 0), 2) AS spending,
-      ROUND(COALESCE(SUM(CASE WHEN ct.classification = 'expense' AND ct.excluded_from_spending=1 THEN ABS(ct.amount) END), 0), 2) AS excludedSpending
+      ROUND(COALESCE(SUM(CASE WHEN ct.classification = 'expense' AND ct.excluded_from_spending=0 THEN ${absoluteAmountSql("ct.amount")} END), 0), 2) AS spending,
+      ROUND(COALESCE(SUM(CASE WHEN ct.classification = 'expense' AND ct.excluded_from_spending=1 THEN ${absoluteAmountSql("ct.amount")} END), 0), 2) AS excludedSpending
     FROM categories c
     LEFT JOIN classified_transactions ct ON ct.effective_category = c.name COLLATE NOCASE
-    GROUP BY c.name ORDER BY c.name COLLATE NOCASE
-  `).all();
+    GROUP BY c.name, currency ORDER BY c.name COLLATE NOCASE, currency
+  `).all() as Array<Category & Totals>;
+  // Category pickers need one entry per name. Keep amounts split even when
+  // the same category has both domestic and foreign transactions.
+  const categories = new Map<string, Category & Totals & { otherCurrencies: Totals[] }>();
+  for (const { name, source, createdAt, ...totals } of rows) {
+    const entry = categories.get(name) ?? {
+      name, source, createdAt, currency, transactionCount: 0, spending: 0, excludedSpending: 0, otherCurrencies: [] as Totals[],
+    };
+    if (totals.currency === currency) Object.assign(entry, totals);
+    else if (totals.transactionCount) entry.otherCurrencies.push(totals);
+    categories.set(name, entry);
+  }
+  return [...categories.values()];
 }
 
 export function getCategorySummary(db: SqliteDatabase, from: string, to: string) {
   return db.prepare(`
-    SELECT effective_category AS category, classification, COUNT(*) AS count,
-      ROUND(SUM(ABS(amount)), 2) AS amount,
+    SELECT effective_category AS category, classification, ${transactionCurrencySql()} AS currency, COUNT(*) AS count,
+      ROUND(SUM(${absoluteAmountSql()}), 2) AS amount,
       COUNT(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN 1 END) AS spendingCount,
-      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN ABS(amount) END), 0), 2) AS spendingAmount,
+      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN ${absoluteAmountSql()} END), 0), 2) AS spendingAmount,
       COUNT(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN 1 END) AS excludedCount,
-      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN ABS(amount) END), 0), 2) AS excludedAmount
-    FROM classified_transactions
+      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN ${absoluteAmountSql()} END), 0), 2) AS excludedAmount
+    FROM classified_transactions ct
     WHERE date(transaction_date) BETWEEN date(?) AND date(?) AND is_forecast = 0
-    GROUP BY effective_category, classification
+    GROUP BY effective_category, classification, currency
     ORDER BY amount DESC, category COLLATE NOCASE
   `).all(from, to);
 }
@@ -112,16 +128,16 @@ export function getMerchantSummary(db: SqliteDatabase, input: {
   const limit = Math.min(500, Math.max(1, input.limit ?? 100));
   return db.prepare(`
     SELECT lower(trim(effective_description)) AS merchant,
-      effective_category AS category, classification, COUNT(*) AS count,
-      ROUND(SUM(ABS(amount)), 2) AS amount, ROUND(AVG(ABS(amount)), 2) AS averageAmount,
+      effective_category AS category, classification, ${transactionCurrencySql()} AS currency, COUNT(*) AS count,
+      ROUND(SUM(${absoluteAmountSql()}), 2) AS amount, ROUND(AVG(${absoluteAmountSql()}), 2) AS averageAmount,
       COUNT(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN 1 END) AS spendingCount,
-      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN ABS(amount) END), 0), 2) AS spendingAmount,
+      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=0 THEN ${absoluteAmountSql()} END), 0), 2) AS spendingAmount,
       COUNT(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN 1 END) AS excludedCount,
-      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN ABS(amount) END), 0), 2) AS excludedAmount
-    FROM classified_transactions
+      ROUND(COALESCE(SUM(CASE WHEN classification='expense' AND excluded_from_spending=1 THEN ${absoluteAmountSql()} END), 0), 2) AS excludedAmount
+    FROM classified_transactions ct
     WHERE date(transaction_date) BETWEEN date(@from) AND date(@to) AND is_forecast = 0
       AND (@category IS NULL OR effective_category = @category COLLATE NOCASE)
-    GROUP BY merchant, effective_category, classification
+    GROUP BY merchant, effective_category, classification, currency
     HAVING COUNT(*) >= @minCount
     ORDER BY amount DESC, merchant LIMIT @limit
   `).all({ ...input, category: input.category ?? null, minCount, limit });

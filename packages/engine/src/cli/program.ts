@@ -1,12 +1,11 @@
 import { Command, Option } from "commander";
 import type { SqliteDatabase } from "@saldo/core/database";
 import { SaldoError, validationError } from "@saldo/core/errors";
-import { jsonTextSql } from "@saldo/core/provider-json";
 import { collect, currentMonth, decimal, findCommand, integer, moveCommand, type SaldoCli } from "@saldo/core/cli/program";
 import { confirm, print, readInput } from "@saldo/core/cli/output";
 import { engineMigrations } from "../database.js";
 import { engineDoctorChecks } from "../doctor.js";
-import { setPlanTransactionMonth, assignPlanProject, assignPlanTransaction, createPlanLine, deletePlanLine, getPlan, ignorePlanTransaction, removePlanAssignment, removePlanProjectAssignment, restorePlanTransaction, updatePlanLine, type MatchRule, type PlanLineInput } from "../plan.js";
+import { assertMonth, planningDateSql, setPlanTransactionMonth, assignPlanProject, assignPlanTransaction, createPlanLine, deletePlanLine, getPlan, ignorePlanTransaction, removePlanAssignment, removePlanProjectAssignment, restorePlanTransaction, updatePlanLine, type MatchRule, type PlanLineInput } from "../plan.js";
 import { getClassificationReadiness } from "../classification-readiness.js";
 import { exportReviewedTrainingDataset } from "../classification-dataset.js";
 import { engineCapabilities, planSummary } from "../mcp.js";
@@ -33,8 +32,9 @@ export function addEngineCommands(cli: SaldoCli): SaldoCli {
   // line IDs must persist for later edits and assignments: only then do they
   // open the ledger for writing.
   const planDb = (command: Command, month: string) => {
+    assertMonth(month);
     const local = db(command);
-    return !/^\d{4}-\d{2}$/.test(month) || local.prepare("SELECT 1 FROM plan_months WHERE month=?").get(month) ? local : cli.writableDb(command);
+    return local.prepare("SELECT 1 FROM plan_months WHERE month=?").get(month) ? local : cli.writableDb(command);
   };
   // `saldo-engine mcp` and the full `saldo mcp` serve the read-only plan tools too.
   for (const capability of engineCapabilities) if (!cli.mcpCapabilities.includes(capability)) cli.mcpCapabilities.push(capability);
@@ -240,10 +240,8 @@ function validateMatchRules(value: unknown): MatchRule[] {
 }
 
 function monthForTransaction(local: SqliteDatabase, transactionId: string) {
-  const row = local.prepare(`SELECT COALESCE((SELECT month FROM plan_transaction_months WHERE transaction_id=t.id), substr(CASE WHEN a.type='CREDIT' THEN COALESCE(
-      ${jsonTextSql("t.raw_json", "$.creditCardMetadata.purchaseDate")}, ${jsonTextSql("t.raw_json", "$.creditCardMetadata.purchase_date")}, t.transaction_date
-    ) ELSE t.transaction_date END,1,7)) AS month
-    FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE t.id=?`).get(transactionId) as { month: string | null } | undefined;
+  const row = local.prepare(`SELECT substr(${planningDateSql()}, 1, 7) AS month
+    FROM classified_transactions WHERE id=?`).get(transactionId) as { month: string | null } | undefined;
   if (!row?.month) throw new SaldoError("NOT_FOUND", `Transaction not found: ${transactionId}`);
   return row.month;
 }

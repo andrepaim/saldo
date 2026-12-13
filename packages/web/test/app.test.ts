@@ -17,6 +17,39 @@ function ledger() {
   return db;
 }
 
+describe("activity query", () => {
+  const db = ledger();
+  let app: FastifyInstance;
+  before(async () => {
+    db.prepare(`INSERT INTO transactions (id, account_id, transaction_date, amount, transaction_type, status, raw_json, synced_at)
+      VALUES ('forecast', 'bank', '2099-08-15', -10, 'DEBIT', 'PENDING', '{}', '2026-08-01')`).run();
+    app = await createApp({ db, frontend: false });
+  });
+  after(async () => { await app.close(); db.close(); });
+
+  it("includes forecasts only with true or 1", async () => {
+    const url = "/api/activity?from=2026-08-01&to=2099-08-31";
+    for (const value of [undefined, "false", "0", "true", "1"]) {
+      const response = await app.inject({ url: url + (value === undefined ? "" : `&includeForecast=${value}`) });
+      assert.equal(response.statusCode, 200);
+      const include = value === "true" || value === "1";
+      assert.equal(response.json().total, include ? 2 : 1);
+      assert.equal(response.json().rows.some((row: { isForecast: number }) => row.isForecast), include);
+    }
+    for (const value of ["", "yes", "FALSE", "2", "false&includeForecast=true"]) {
+      assert.equal((await app.inject({ url: `${url}&includeForecast=${value}` })).statusCode, 400);
+    }
+  });
+
+  it("resolves historical end dates and rejects invalid or unknown filters", async () => {
+    const url = "/api/activity?to=2026-08-31";
+    assert.equal((await app.inject({ url })).json().total, 1);
+    for (const suffix of ["rail=PIX&rail=bad", "rail=", "classification=bad", "rails=PIX", "from=", "offset=1e30"]) {
+      assert.equal((await app.inject({ url: `${url}&${suffix}` })).statusCode, 400, suffix);
+    }
+  });
+});
+
 describe("change API", () => {
   let db: Database.Database;
   let app: FastifyInstance;

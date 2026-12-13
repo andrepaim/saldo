@@ -63,6 +63,20 @@ async function squat(port: number) {
   return { seen, close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }) };
 }
 
+// After terminating the backend, fetch's pool may still have a connection
+// to the old process. The probe must open a fresh socket to the new listener.
+function probeListener(origin: string) {
+  return new Promise<string>((resolve, reject) => {
+    http.get(`${origin}/probe`, { agent: false, signal: AbortSignal.timeout(10_000) }, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { body += chunk; });
+      response.on("error", reject);
+      response.on("end", () => resolve(body));
+    }).on("error", reject);
+  });
+}
+
 /** A window in a session of its own, guarded as main guards its session, except that the first stage holds the one
  * request marked `?in-flight` after letting it through: it can be released once its backend is gone, as a request
  * the backend's death caught between two stages would be. */
@@ -145,7 +159,8 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
         // A page of the backend's origin with no script of its own, so it makes no request but the one held below.
         await flight.window.loadURL(`${origin}/api/health`);
         const inFlight = flight.window.webContents.executeJavaScript(`fetch("/api/settings/pluggy?in-flight", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientSecret: "smoke-in-flight-canary" }) })
-          .then((response) => "got " + response.status, () => "cancelled")`);
+          .then((response) => "got " + response.status, () => "cancelled")`)
+          .catch((error: unknown) => `renderer error: ${String(error)}`);
         expect(await flight.holding, "the request to hold was refused while the backend ran");
         const lostOrigin = origin;
         const pid = options.backend.pid();
@@ -155,8 +170,7 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
         process.kill(pid, "SIGKILL");
         await lost;
         squatter = await squat(Number(new URL(lostOrigin).port));
-        const probe = await fetch(`${lostOrigin}/probe`, { signal: AbortSignal.timeout(10_000) });
-        expect(await probe.text() === "listening", "the port's new listener does not answer");
+        expect(await probeListener(lostOrigin) === "listening", "the port's new listener does not answer");
         flight.release();
         const held = await inFlight;
         expect(held === "cancelled", `the request already on its way when the backend was lost was not cancelled: ${held}`);

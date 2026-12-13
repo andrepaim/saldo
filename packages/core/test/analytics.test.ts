@@ -39,6 +39,12 @@ describe("classification-aware financial analytics", () => {
     assert.equal(result.monthly[0].transfersOut, 1000);
   });
 
+  it("keeps four-digit years when the comparison window crosses year 0100", () => {
+    const result = getOverview(db, { to: "0100-01-01" });
+    assert.deepEqual(result.comparison.period, { from: "0099-12-31", to: "0099-12-31" });
+    assert.throws(() => getOverview(db, { to: "0000-01-01" }), { code: "VALIDATION_ERROR" });
+  });
+
   it("calculates net worth from assets minus card and loan balances", () => {
     const result = getPortfolio(db);
     assert.deepEqual(result.summary, {
@@ -346,6 +352,16 @@ describe("spending precision audit", () => {
 
   after(() => db.close());
 
+  it("audit regressions: the spending audit inherits a missing currency from the account", () => {
+    const savepoint = db.transaction(() => {
+      db.prepare("UPDATE transactions SET currency_code=NULL WHERE id='foreign'").run();
+      const audit = getSpendingAudit(db, { from: "2026-08-01", to: "2026-08-31" });
+      db.prepare("UPDATE transactions SET currency_code='USD' WHERE id='foreign'").run();
+      return audit.summary.totalsByCurrency;
+    });
+    assert.deepEqual(savepoint().map((row) => (row as { currency: string }).currency), ["BRL", "USD"]);
+  });
+
   it("separates spending-audit totals by currency", () => {
     const audit = getSpendingAudit(db, { from: "2026-08-01", to: "2026-08-31" });
     assert.deepEqual(audit.summary.totalsByCurrency.map((row) => [
@@ -535,6 +551,18 @@ describe("card spending across every card", () => {
     assert.ok(detail);
     assert.equal(detail.totals.spending, 400);
     assert.equal(detail.totals.txnCount, 4);
+  });
+
+  it("audit regressions: a single card reports the foreign purchases it excluded", () => {
+    const detail = getCardDetail(db, "master", period);
+    assert.ok(detail);
+    assert.ok("foreign" in detail);
+    assert.deepEqual(detail.foreign, getCardSpending(db, period).foreign);
+  });
+
+  it("audit regressions: monthly buckets in overview stay within the selected month", () => {
+    const august = getOverview(db, { from: "2026-08-01", to: "2026-08-31" });
+    assert.deepEqual(august.monthly.map((row) => row.month), ["2026-08"]);
   });
 
   it("buckets a purchase in the month the period filter puts it in", () => {

@@ -21,7 +21,7 @@ const legacyInline = fs.readFileSync(path.resolve("test/fixtures/manual-review-i
 const NEW = new Set(["schema_migrations", "sqlite_autoindex_schema_migrations_1", "change_batch_guards", "sqlite_autoindex_change_batch_guards_1",
   "reattachment_candidates", "sqlite_autoindex_reattachment_candidates_1", "idx_reattachment_candidates_status",
   "removed_transactions", "sqlite_autoindex_removed_transactions_1", "idx_removed_transactions_account",
-  "company_registry", "sqlite_autoindex_company_registry_1"]);
+  "company_registry", "sqlite_autoindex_company_registry_1", "plan_series_changes", "sqlite_autoindex_plan_series_changes_1"]);
 // Columns later migrations add to tables the old schema.sql had, as ALTER TABLE writes them into the table's SQL.
 const ADDED_COLUMNS: Record<string, Record<string, string>> = { change_batches: { rules_json: ", rules_json TEXT NOT NULL DEFAULT '[]'", created_category_uids_json: ", created_category_uids_json TEXT" },
   local_rules: { uid: ", uid TEXT" }, categories: { uid: ", uid TEXT" } };
@@ -94,6 +94,7 @@ describe("per-owner migrations", () => {
         { owner: "engine", version: 3, name: "manual_review" },
         { owner: "engine", version: 4, name: "change_batch_guards" },
         { owner: "engine", version: 5, name: "no_plan_model_v1" },
+        { owner: "engine", version: 6, name: "plan_series_changes" },
       ]);
     } finally { fresh.close(); legacy.close(); }
   });
@@ -174,7 +175,7 @@ describe("per-owner migrations", () => {
     const core = connectDatabase(file);
     assert.equal(core.prepare("SELECT 1 FROM sqlite_schema WHERE name LIKE 'plan_%' OR name LIKE 'classification_%'").get(), undefined);
     core.close();
-    assert.deepEqual(owners(migrate("packages/engine/dist/src/cli/index.js")), ["engine:1", "engine:2", "engine:3", "engine:4", "engine:5"]);
+    assert.deepEqual(owners(migrate("packages/engine/dist/src/cli/index.js")), ["engine:1", "engine:2", "engine:3", "engine:4", "engine:5", "engine:6"]);
     assert.deepEqual(migrate("dist/src/cli/index.js"), { applied: [], views: "unchanged" });
 
     // A ledger the old code created upgrades through the full CLI too.
@@ -182,11 +183,11 @@ describe("per-owner migrations", () => {
     const legacy = legacyDatabase(existing); seedLegacy(legacy); legacy.close();
     const result = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", existing, "migrate"], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).applied.length, 15);
+    assert.equal(JSON.parse(result.stdout).applied.length, 16);
     const doctor = spawnSync(process.execPath, ["dist/src/cli/index.js", "--database", existing, "--json", "doctor", "--local", "--config", path.join(scratch(), "missing")], { encoding: "utf8" });
     const schema = (JSON.parse(doctor.stdout) as { checks: Array<{ id: string; status: string; summary: string }> }).checks.find((entry) => entry.id === "database.schema");
     assert.equal(schema?.status, "pass");
-    assert.match(schema!.summary, /All 15 known migrations/);
+    assert.match(schema!.summary, /All 16 known migrations/);
   });
 
   it("let a ledger the core-only CLI created (as its sync does) need only engine migrations", () => {
@@ -197,7 +198,7 @@ describe("per-owner migrations", () => {
     const db = connectDatabase(file);
     try {
       const first = migrateEngineDatabase(db);
-      assert.deepEqual(first.applied.map((row) => `${row.owner}:${row.version}`), ["engine:1", "engine:2", "engine:3", "engine:4", "engine:5"]);
+      assert.deepEqual(first.applied.map((row) => `${row.owner}:${row.version}`), ["engine:1", "engine:2", "engine:3", "engine:4", "engine:5", "engine:6"]);
       assert.equal(first.views, "unchanged");
       assert.deepEqual(migrateEngineDatabase(db), { applied: [], views: "unchanged" });
     } finally { db.close(); }

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { transactionCurrencySql } from "@saldo/core/currency";
 import type { SqliteDatabase } from "@saldo/core/database";
+import { localDay } from "@saldo/core/dates";
 import { SaldoError } from "@saldo/core/errors";
 import { jsonTextSql } from "@saldo/core/provider-json";
 
@@ -32,7 +34,7 @@ type StoredLine = {
 
 type PlanTransaction = {
   id: string; date: string; postedDate: string; purchaseDate: string | null; description: string; amount: number; category: string; classification: string;
-  accountId: string; account: string; accountType: string; rail: string | null; status: string;
+  accountId: string; account: string; accountType: string; rail: string | null; status: string | null; currency: string;
   excludedFromSpending: number; isForecast: number;
 };
 type MatchedTransaction = PlanTransaction & { planMatch: "manual" | "rule" };
@@ -41,7 +43,7 @@ const money = (value: number) => Number(value.toFixed(2));
 const nowIso = () => new Date().toISOString();
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-function assertMonth(month: string) {
+export function assertMonth(month: string) {
   if (!monthPattern.test(month)) throw new SaldoError("VALIDATION_ERROR", "Month must use YYYY-MM format.");
 }
 
@@ -75,29 +77,63 @@ function rowToLine(row: Record<string, unknown>): StoredLine {
   };
 }
 
+type StoredSeries = Omit<StoredLine, "month" | "baselineAmount" | "seriesId"> & { activeTo: string | null };
+type LineValues = ReturnType<typeof normalizedInput>;
+type SeriesChange = { month: string; future: Partial<LineValues>; overrides: Partial<LineValues>; skipped: boolean };
+
+function lineValues(line: StoredLine | StoredSeries): LineValues {
+  return normalizedInput({
+    ...line, amount: line.currentAmount, cadenceMonths: parseJson(line.cadenceMonthsJson, []),
+    matchRules: parseJson(line.matchRulesJson, []),
+  });
+}
+
+const seriesSelect = `SELECT id, name, direction, scope, mode, amount AS currentAmount, due_day AS dueDay, cadence,
+  cadence_months_json AS cadenceMonthsJson, match_rules_json AS matchRulesJson, budget_category AS budgetCategory,
+  sort_order AS sortOrder, active_to AS activeTo FROM plan_series`;
+
+function seriesChanges(db: SqliteDatabase, id: string): SeriesChange[] {
+  const rows = db.prepare(`SELECT month, future_json, overrides_json, skipped FROM plan_series_changes
+    WHERE series_id=? ORDER BY month`).all(id) as Array<{ month: string; future_json: string; overrides_json: string; skipped: number }>;
+  return rows.map((row) => ({ month: row.month, future: JSON.parse(row.future_json), overrides: JSON.parse(row.overrides_json), skipped: !!row.skipped }));
+}
+
+function valuesAt(template: LineValues, changes: SeriesChange[], month: string): LineValues {
+  const values = { ...template };
+  for (const change of changes) {
+    if (change.month > month) break;
+    Object.assign(values, change.future);
+  }
+  return normalizedInput(values);
+}
+
+function occurs(values: LineValues, month: string) {
+  return values.mode === "reserve" || appliesInMonth(values.cadence, values.cadenceMonths, month);
+}
+
+function insertOccurrence(db: SqliteDatabase, month: string, seriesId: string | null, values: LineValues, stamp: string) {
+  const id = randomUUID();
+  db.prepare(`INSERT INTO plan_month_lines
+    (id, month, series_id, name, direction, scope, mode, baseline_amount, current_amount, due_day, cadence,
+     cadence_months_json, match_rules_json, budget_category, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, month, seriesId, values.name, values.direction, values.scope, values.mode, values.amount, values.amount,
+      values.dueDay, values.cadence, JSON.stringify(values.cadenceMonths), JSON.stringify(values.matchRules), values.budgetCategory, values.sortOrder, stamp, stamp);
+  return id;
+}
+
 export function ensurePlanMonth(db: SqliteDatabase, month: string) {
   assertMonth(month);
-  const existing = db.prepare("SELECT month FROM plan_months WHERE month=?").get(month);
-  if (existing) return;
+  if (db.prepare("SELECT month FROM plan_months WHERE month=?").get(month)) return;
   const createdAt = nowIso();
   db.transaction(() => {
-    // Every month is plan model v2 (engine migration 0005 refuses v1 ledgers).
     db.prepare("INSERT INTO plan_months (month, model_version, created_at) VALUES (?, 2, ?)").run(month, createdAt);
-    const series = db.prepare(`
-      SELECT id, name, direction, scope, mode, amount, due_day AS dueDay, cadence,
-        cadence_months_json AS cadenceMonthsJson, match_rules_json AS matchRulesJson, budget_category AS budgetCategory, sort_order AS sortOrder
-      FROM plan_series WHERE active_from <= ? AND (active_to IS NULL OR active_to >= ?) ORDER BY sort_order, name
-    `).all(month, month) as Array<Record<string, unknown>>;
-    const insert = db.prepare(`INSERT INTO plan_month_lines
-      (id, month, series_id, name, direction, scope, mode, baseline_amount, current_amount, due_day, cadence,
-       cadence_months_json, match_rules_json, budget_category, sort_order, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const series = db.prepare(`${seriesSelect} WHERE active_from <= ? AND (active_to IS NULL OR active_to >= ?) ORDER BY sort_order, name`)
+      .all(month, month) as StoredSeries[];
     for (const item of series) {
-      const cadence = item.cadence as PlanCadence;
-      const cadenceMonths = parseJson<number[]>(String(item.cadenceMonthsJson), []);
-      if (!appliesInMonth(cadence, cadenceMonths, month) && item.mode !== "reserve") continue;
-      insert.run(randomUUID(), month, item.id, item.name, item.direction, item.scope, item.mode, item.amount, item.amount,
-        item.dueDay, cadence, item.cadenceMonthsJson, item.matchRulesJson, item.budgetCategory, item.sortOrder, createdAt, createdAt);
+      const changes = seriesChanges(db, item.id);
+      const values = valuesAt(lineValues(item), changes, month);
+      if (occurs(values, month)) insertOccurrence(db, month, item.id, values, createdAt);
     }
   })();
 }
@@ -116,23 +152,22 @@ function normalizedInput(input: PlanLineInput) {
 }
 
 export function createPlanLine(db: SqliteDatabase, month: string, raw: PlanLineInput) {
-  assertMonth(month); ensurePlanMonth(db, month);
+  assertMonth(month);
   const input = normalizedInput(raw);
-  const id = randomUUID(), seriesId = input.recurring ? randomUUID() : null, createdAt = nowIso();
-  db.transaction(() => {
-    if (seriesId) db.prepare(`INSERT INTO plan_series
-      (id, name, direction, scope, mode, amount, due_day, cadence, cadence_months_json, match_rules_json, budget_category, active_from, sort_order, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(seriesId, input.name, input.direction, input.scope, input.mode, input.amount, input.dueDay, input.cadence,
-        JSON.stringify(input.cadenceMonths), JSON.stringify(input.matchRules), input.budgetCategory, month, input.sortOrder, createdAt, createdAt);
-    db.prepare(`INSERT INTO plan_month_lines
-      (id, month, series_id, name, direction, scope, mode, baseline_amount, current_amount, due_day, cadence,
-       cadence_months_json, match_rules_json, budget_category, sort_order, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, month, seriesId, input.name, input.direction, input.scope, input.mode, input.amount, input.amount,
-        input.dueDay, input.cadence, JSON.stringify(input.cadenceMonths), JSON.stringify(input.matchRules), input.budgetCategory, input.sortOrder, createdAt, createdAt);
+  const seriesId = input.recurring ? randomUUID() : null, createdAt = nowIso();
+  return db.transaction(() => {
+    ensurePlanMonth(db, month);
+    if (seriesId) {
+      db.prepare(`INSERT INTO plan_series
+        (id, name, direction, scope, mode, amount, due_day, cadence, cadence_months_json, match_rules_json, budget_category, active_from, sort_order, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(seriesId, input.name, input.direction, input.scope, input.mode, input.amount, input.dueDay, input.cadence,
+          JSON.stringify(input.cadenceMonths), JSON.stringify(input.matchRules), input.budgetCategory, month, input.sortOrder, createdAt, createdAt);
+      const laterMonths = db.prepare("SELECT month FROM plan_months WHERE month>?").pluck().all(month) as string[];
+      for (const later of laterMonths) if (occurs(input, later)) insertOccurrence(db, later, seriesId, input, createdAt);
+    }
+    return { id: insertOccurrence(db, month, seriesId, input, createdAt), seriesId };
   })();
-  return { id, seriesId };
 }
 
 export function initializePlan(db: SqliteDatabase, month: string, lines: PlanLineInput[]) {
@@ -149,34 +184,92 @@ const lineSelect = `SELECT id, month, series_id AS seriesId, name, direction, sc
   cadence_months_json AS cadenceMonthsJson, match_rules_json AS matchRulesJson, budget_category AS budgetCategory, sort_order AS sortOrder
   FROM plan_month_lines`;
 
-export function updatePlanLine(db: SqliteDatabase, id: string, patch: Partial<PlanLineInput>, propagation: "month" | "future") {
-  const found = db.prepare(`${lineSelect} WHERE id=?`).get(id) as Record<string, unknown> | undefined;
-  if (!found) throw new SaldoError("NOT_FOUND", "Plan item not found.");
-  const before = rowToLine(found);
-  const merged = normalizedInput({
-    name: patch.name ?? before.name, direction: patch.direction ?? before.direction, scope: patch.scope ?? before.scope,
-    mode: patch.mode ?? before.mode, amount: patch.amount ?? before.currentAmount, dueDay: patch.dueDay === undefined ? before.dueDay : patch.dueDay,
-    cadence: patch.cadence ?? before.cadence, cadenceMonths: patch.cadenceMonths ?? parseJson(before.cadenceMonthsJson, []),
-    matchRules: patch.matchRules ?? parseJson(before.matchRulesJson, []), budgetCategory: patch.budgetCategory === undefined ? before.budgetCategory : patch.budgetCategory,
-    sortOrder: patch.sortOrder ?? before.sortOrder,
-  });
-  const updatedAt = nowIso();
-  db.transaction(() => {
-    db.prepare(`UPDATE plan_month_lines SET name=?, direction=?, scope=?, mode=?, current_amount=?, due_day=?, cadence=?,
-      cadence_months_json=?, match_rules_json=?, budget_category=?, sort_order=?, updated_at=? WHERE id=?`)
-      .run(merged.name, merged.direction, merged.scope, merged.mode, merged.amount, merged.dueDay, merged.cadence,
-        JSON.stringify(merged.cadenceMonths), JSON.stringify(merged.matchRules), merged.budgetCategory, merged.sortOrder, updatedAt, id);
-    if (propagation === "future" && before.seriesId) {
-      db.prepare(`UPDATE plan_series SET name=?, direction=?, scope=?, mode=?, amount=?, due_day=?, cadence=?, cadence_months_json=?,
-        match_rules_json=?, budget_category=?, sort_order=?, updated_at=? WHERE id=?`)
-        .run(merged.name, merged.direction, merged.scope, merged.mode, merged.amount, merged.dueDay, merged.cadence,
-          JSON.stringify(merged.cadenceMonths), JSON.stringify(merged.matchRules), merged.budgetCategory, merged.sortOrder, updatedAt, before.seriesId);
-      db.prepare(`UPDATE plan_month_lines SET name=?, direction=?, scope=?, mode=?, baseline_amount=?, current_amount=?, due_day=?, cadence=?,
-        cadence_months_json=?, match_rules_json=?, budget_category=?, sort_order=?, updated_at=?
-        WHERE series_id=? AND month>? AND current_amount=baseline_amount`)
-        .run(merged.name, merged.direction, merged.scope, merged.mode, merged.amount, merged.amount, merged.dueDay, merged.cadence,
-          JSON.stringify(merged.cadenceMonths), JSON.stringify(merged.matchRules), merged.budgetCategory, merged.sortOrder, updatedAt, before.seriesId, before.month);
+function writeOccurrence(db: SqliteDatabase, id: string, values: LineValues, baseline: number, stamp: string) {
+  db.prepare(`UPDATE plan_month_lines SET name=?, direction=?, scope=?, mode=?, baseline_amount=?, current_amount=?, due_day=?, cadence=?,
+    cadence_months_json=?, match_rules_json=?, budget_category=?, sort_order=?, updated_at=? WHERE id=?`)
+    .run(values.name, values.direction, values.scope, values.mode, baseline, values.amount, values.dueDay, values.cadence,
+      JSON.stringify(values.cadenceMonths), JSON.stringify(values.matchRules), values.budgetCategory, values.sortOrder, stamp, id);
+}
+
+function saveChange(db: SqliteDatabase, seriesId: string, change: SeriesChange) {
+  db.prepare(`INSERT INTO plan_series_changes (series_id,month,future_json,overrides_json,skipped) VALUES (?,?,?,?,?)
+    ON CONFLICT(series_id,month) DO UPDATE SET future_json=excluded.future_json, overrides_json=excluded.overrides_json, skipped=excluded.skipped`)
+    .run(seriesId, change.month, JSON.stringify(change.future), JSON.stringify(change.overrides), Number(change.skipped));
+}
+
+function applySeriesEdit(db: SqliteDatabase, id: string, month: string, edits: Partial<LineValues>, propagation: "month" | "future", stamp: string) {
+  const oldChanges = seriesChanges(db, id);
+  const existing = oldChanges.find((change) => change.month === month);
+  const change: SeriesChange = { month, future: { ...existing?.future }, overrides: { ...existing?.overrides }, skipped: false };
+  if (propagation === "month") Object.assign(change.overrides, edits);
+  else {
+    Object.assign(change.future, edits);
+    for (const key of Object.keys(edits) as Array<keyof LineValues>) delete change.overrides[key];
+  }
+  saveChange(db, id, change);
+  if (propagation === "month") return;
+
+  const series = db.prepare(`${seriesSelect} WHERE id=?`).get(id) as StoredSeries;
+  const template = lineValues(series);
+  const changes = seriesChanges(db, id);
+  const later = db.prepare("SELECT month FROM plan_months WHERE month>? AND (? IS NULL OR month<=?) ORDER BY month")
+    .pluck().all(month, series.activeTo, series.activeTo) as string[];
+  const find = db.prepare(`${lineSelect} WHERE series_id=? AND month=?`);
+  for (const target of later) {
+    const local = changes.find((row) => row.month === target);
+    if (local?.skipped) continue;
+    const prior = valuesAt(template, oldChanges, target);
+    const next = valuesAt(template, changes, target);
+    const line = find.get(id, target) as StoredLine | undefined;
+    if (!line) {
+      // A missing eligible occurrence on an older ledger may have been explicitly deleted.
+      if (occurs(prior, target)) saveChange(db, id, { month: target, future: local?.future ?? {}, overrides: {}, skipped: true });
+      else if (occurs(next, target)) insertOccurrence(db, target, id, next, stamp);
+      continue;
     }
+    // Older ledgers have no field masks. Preserve divergent values as exceptions, even
+    // if this edit temporarily makes the series equal to the user's customization.
+    const current = lineValues(line);
+    const overrides = { ...local?.overrides };
+    for (const key of Object.keys(current) as Array<keyof LineValues>) {
+      if (JSON.stringify(current[key]) !== JSON.stringify(prior[key])) Object.assign(overrides, { [key]: current[key] });
+    }
+    if (JSON.stringify(overrides) !== JSON.stringify(local?.overrides ?? {})) {
+      saveChange(db, id, { month: target, future: local?.future ?? {}, overrides, skipped: false });
+    }
+    const result = normalizedInput({ ...next, ...overrides });
+    if (!occurs(result, target) && !local && !Object.keys(overrides).length) {
+      // Never cascade-delete a manual assignment or a past revision on a cadence change.
+      const referenced = db.prepare(`SELECT 1 FROM plan_transaction_assignments WHERE line_id=?
+        UNION ALL SELECT 1 FROM plan_project_assignments WHERE line_id=? UNION ALL SELECT 1 FROM plan_revisions WHERE line_id=?`).get(line.id, line.id, line.id);
+      if (!referenced) {
+        db.prepare("DELETE FROM plan_month_lines WHERE id=?").run(line.id);
+        continue;
+      }
+    }
+    const baseline = overrides.amount !== undefined || local?.future.amount !== undefined ? line.baselineAmount : next.amount;
+    if (baseline !== line.baselineAmount || JSON.stringify(result) !== JSON.stringify(current)) writeOccurrence(db, line.id, result, baseline, stamp);
+  }
+}
+
+export function updatePlanLine(db: SqliteDatabase, id: string, patch: Partial<PlanLineInput>, propagation: "month" | "future") {
+  db.transaction(() => {
+    const found = db.prepare(`${lineSelect} WHERE id=?`).get(id) as Record<string, unknown> | undefined;
+    if (!found) throw new SaldoError("NOT_FOUND", "Plan item not found.");
+    const before = rowToLine(found);
+    const current = lineValues(before);
+    const merged = normalizedInput({ ...current, ...patch });
+    const edits: Partial<LineValues> = {};
+    for (const key of Object.keys(current) as Array<keyof LineValues>) {
+      // A CLI caller may explicitly promote this month's existing override to the series.
+      if (key !== "recurring" && (patch[key] !== undefined || (key === "budgetCategory" && current[key] !== merged[key]))) {
+        Object.assign(edits, { [key]: merged[key] });
+      }
+    }
+    if (!Object.keys(edits).length) return;
+    const updatedAt = nowIso();
+    writeOccurrence(db, id, merged, before.baselineAmount, updatedAt);
+    if (before.seriesId) applySeriesEdit(db, before.seriesId, before.month, edits, propagation, updatedAt);
     const after = db.prepare(`${lineSelect} WHERE id=?`).get(id);
     db.prepare("INSERT INTO plan_revisions (line_id, before_json, after_json, propagation, created_at) VALUES (?, ?, ?, ?, ?)")
       .run(id, JSON.stringify(before), JSON.stringify(after), propagation, updatedAt);
@@ -192,26 +285,52 @@ export function deletePlanLine(db: SqliteDatabase, id: string, propagation: "mon
     if (propagation === "future" && line.seriesId) {
       db.prepare("UPDATE plan_series SET active_to=?, updated_at=? WHERE id=?").run(previousMonth(line.month, 1), nowIso(), line.seriesId);
       db.prepare("DELETE FROM plan_month_lines WHERE series_id=? AND month>=?").run(line.seriesId, line.month);
-    } else db.prepare("DELETE FROM plan_month_lines WHERE id=?").run(id);
+    } else {
+      if (line.seriesId) db.prepare(`INSERT INTO plan_series_changes (series_id,month,skipped) VALUES (?,?,1)
+        ON CONFLICT(series_id,month) DO UPDATE SET skipped=1`).run(line.seriesId, line.month);
+      db.prepare("DELETE FROM plan_month_lines WHERE id=?").run(id);
+    }
   })();
   return { ok: true };
 }
 
-export function assignPlanTransaction(db: SqliteDatabase, month: string, transactionId: string, lineId: string) {
-  assertMonth(month);
-  const line = db.prepare("SELECT id, scope, budget_category AS budgetCategory FROM plan_month_lines WHERE id=? AND month=?").get(lineId, month) as { id: string; scope: PlanScope; budgetCategory: string | null } | undefined;
-  const transaction = transactionPlanIdentity(db, transactionId);
-  if (!line || !transaction) throw new SaldoError("NOT_FOUND", "Plan item or transaction not found in this month.");
-  if (transaction.month !== month) throw new SaldoError("NOT_FOUND", "Plan item or transaction not found in this month.");
-  if (line.scope !== "household") throw new SaldoError("VALIDATION_ERROR", "Use a project assignment for project items.");
-  if (line.budgetCategory && line.budgetCategory.toLocaleLowerCase() !== transaction.category.toLocaleLowerCase()) {
-    throw new SaldoError("VALIDATION_ERROR", `Transaction category ${transaction.category} does not match budget category ${line.budgetCategory ?? "(missing)"}. Correct the transaction category instead.`);
+// A plan line is denominated in reais, regardless of which accounts are connected.
+const planCurrency = "BRL";
+
+function assignmentProblem(transaction: PlanTransaction, line: StoredLine | undefined, scope: PlanScope) {
+  if (!line || line.scope !== scope) return "The plan item no longer belongs to this section.";
+  if (transaction.currency !== planCurrency) return "Only BRL movements can be assigned to this plan.";
+  if (transaction.isForecast || !isPlanningCashFlow(transaction)) return "Only eligible observed income or expenses can be assigned.";
+  if (scope === "project" && transaction.classification !== "expense") return "Only expenses can be assigned to a project.";
+  if (transaction.classification !== line.direction) return "The transaction and plan item must have the same direction.";
+  if (line.budgetCategory && !sameCategory(line.budgetCategory, transaction.category)) {
+    return `Transaction category ${transaction.category} does not match budget category ${line.budgetCategory}. Correct the transaction category instead.`;
   }
-  db.prepare(`INSERT INTO plan_transaction_assignments (transaction_id, month, line_id, created_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(transaction_id) DO UPDATE SET month=excluded.month, line_id=excluded.line_id, created_at=excluded.created_at`)
-    .run(transactionId, month, lineId, nowIso());
-  db.prepare("DELETE FROM plan_ignored_transactions WHERE transaction_id=?").run(transactionId);
-  return { ok: true };
+  return null;
+}
+
+function assignMovement(db: SqliteDatabase, month: string, transactionId: string, lineId: string, scope: PlanScope) {
+  assertMonth(month);
+  return db.transaction(() => {
+    const line = db.prepare(`${lineSelect} WHERE id=? AND month=?`).get(lineId, month) as StoredLine | undefined;
+    const transaction = transactionsFor(db, month, month, transactionId)[0];
+    if (!line || !transaction || (scope === "project" && line.scope !== scope)) {
+      throw new SaldoError("NOT_FOUND", "Plan item or transaction not found in this month.");
+    }
+    const issue = assignmentProblem(transaction, line, scope);
+    if (issue) throw new SaldoError("VALIDATION_ERROR", issue);
+    const table = scope === "project" ? "plan_project_assignments" : "plan_transaction_assignments";
+    db.prepare(`INSERT INTO ${table} (transaction_id, month, line_id, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(transaction_id) DO UPDATE SET month=excluded.month, line_id=excluded.line_id, created_at=excluded.created_at`)
+      .run(transactionId, month, lineId, nowIso());
+    db.prepare("DELETE FROM plan_ignored_transactions WHERE transaction_id=?").run(transactionId);
+    if (scope === "project") db.prepare("DELETE FROM plan_project_exclusions WHERE transaction_id=?").run(transactionId);
+    return { ok: true };
+  })();
+}
+
+export function assignPlanTransaction(db: SqliteDatabase, month: string, transactionId: string, lineId: string) {
+  return assignMovement(db, month, transactionId, lineId, "household");
 }
 
 export function removePlanAssignment(db: SqliteDatabase, transactionId: string) {
@@ -220,16 +339,7 @@ export function removePlanAssignment(db: SqliteDatabase, transactionId: string) 
 }
 
 export function assignPlanProject(db: SqliteDatabase, month: string, transactionId: string, lineId: string) {
-  assertMonth(month);
-  const line = db.prepare("SELECT id FROM plan_month_lines WHERE id=? AND month=? AND scope='project'").get(lineId, month);
-  const transaction = transactionPlanIdentity(db, transactionId);
-  if (!line || !transaction || transaction.month !== month) throw new SaldoError("NOT_FOUND", "Project or transaction not found in this month.");
-  db.prepare(`INSERT INTO plan_project_assignments (transaction_id, month, line_id, created_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(transaction_id) DO UPDATE SET month=excluded.month, line_id=excluded.line_id, created_at=excluded.created_at`)
-    .run(transactionId, month, lineId, nowIso());
-  db.prepare("DELETE FROM plan_ignored_transactions WHERE transaction_id=?").run(transactionId);
-  db.prepare("DELETE FROM plan_project_exclusions WHERE transaction_id=?").run(transactionId);
-  return { ok: true };
+  return assignMovement(db, month, transactionId, lineId, "project");
 }
 
 export function removePlanProjectAssignment(db: SqliteDatabase, transactionId: string) {
@@ -259,10 +369,11 @@ export function restorePlanTransaction(db: SqliteDatabase, transactionId: string
 }
 
 function purchaseDateSql() {
-  return `substr(COALESCE(
+  const day = `substr(COALESCE(
     ${jsonTextSql("raw_json", "$.creditCardMetadata.purchaseDate")},
     ${jsonTextSql("raw_json", "$.creditCardMetadata.purchase_date")}
   ),1,10)`;
+  return `CASE WHEN date(${day})=${day} THEN ${day} END`;
 }
 
 export function setPlanTransactionMonth(db: SqliteDatabase, transactionId: string, month: string | null, note?: string) {
@@ -291,7 +402,7 @@ export function setPlanTransactionMonth(db: SqliteDatabase, transactionId: strin
  * `classified_transactions`: an explicit month move wins, then the purchase
  * date of a card transaction, then the posting date. */
 export function planningDateSql() {
-  const original = `CASE WHEN account_type='CREDIT' THEN COALESCE(${purchaseDateSql()}, substr(transaction_date,1,10)) ELSE substr(transaction_date,1,10) END`;
+  const original = `CASE WHEN account_type='CREDIT' THEN COALESCE(${purchaseDateSql()}, date(transaction_date)) ELSE date(transaction_date) END`;
   return `COALESCE((SELECT month || '-01' FROM plan_transaction_months WHERE transaction_id=classified_transactions.id), ${original})`;
 }
 
@@ -302,14 +413,14 @@ function transactionPlanIdentity(db: SqliteDatabase, id: string) {
 }
 
 function transactionsFor(db: SqliteDatabase, fromMonth: string, toMonth = fromMonth, transactionId?: string) {
-  return db.prepare(`SELECT * FROM (SELECT id, ${planningDateSql()} AS date, substr(transaction_date,1,10) AS postedDate,
+  return db.prepare(`SELECT * FROM (SELECT id, ${planningDateSql()} AS date, date(transaction_date) AS postedDate,
     ${purchaseDateSql()} AS purchaseDate,
     effective_description AS description, ROUND(ABS(amount),2) AS amount,
     effective_category AS category, classification, account_id AS accountId, account_name AS account,
     account_type AS accountType, operation_type AS rail, status, excluded_from_spending AS excludedFromSpending,
-    is_forecast AS isForecast
-    FROM classified_transactions) WHERE substr(date,1,7) BETWEEN ? AND ?${transactionId ? ' AND id=?' : ''} ORDER BY date, id`)
-    .all(fromMonth, toMonth, ...(transactionId ? [transactionId] : [])) as PlanTransaction[];
+    is_forecast AS isForecast, ${transactionCurrencySql("classified_transactions")} AS currency
+    FROM classified_transactions) WHERE substr(date,1,7) BETWEEN ? AND ?${transactionId !== undefined ? ' AND id=?' : ''} ORDER BY date, id`)
+    .all(fromMonth, toMonth, ...(transactionId !== undefined ? [transactionId] : [])) as PlanTransaction[];
 }
 
 /** Whether a plan's budget or match rule category names a transaction's category, as every plan matcher compares them:
@@ -448,6 +559,7 @@ function aggregateFlexibleExpenseGroups(categories: CategoryGroup[], month: stri
 }
 
 function projectRuleScore(transaction: PlanTransaction, line: StoredLine) {
+  if (line.direction !== "expense") return -1;
   const rules = parseJson<MatchRule[]>(line.matchRulesJson, []);
   return rules.reduce((best, rule) => {
     let score = 0;
@@ -469,14 +581,16 @@ export function getTransactionProjectContext(db: SqliteDatabase, id: string) {
   const identity = transactionPlanIdentity(db, id);
   if (!identity) throw new SaldoError("NOT_FOUND", "Transaction not found.");
   const month = identity.month;
-  const lines = (db.prepare(`${lineSelect} WHERE month=? AND scope='project' ORDER BY sort_order,name`).all(month) as Array<Record<string, unknown>>).map(rowToLine);
+  const lines = (db.prepare(`${lineSelect} WHERE month=? AND scope='project' AND direction='expense' ORDER BY sort_order,name`).all(month) as Array<Record<string, unknown>>).map(rowToLine);
   const projects = lines.map((line) => ({ id: line.id, name: line.name }));
   const exclusion = db.prepare("SELECT 1 FROM plan_project_exclusions WHERE transaction_id=?").get(id);
   const manual = db.prepare("SELECT line_id AS id FROM plan_project_assignments WHERE transaction_id=?").get(id) as { id: string } | undefined;
   const transaction = transactionsFor(db, month, month, id)[0];
-  if (exclusion) return { month, projects, projectId: null, ambiguous: false };
-  if (manual) return { month, projects, projectId: manual.id, ambiguous: false };
-  if (!transaction || transaction.classification !== 'expense' || transaction.excludedFromSpending) return { month, projects, projectId: null, ambiguous: false };
+  if (exclusion || !transaction || transaction.currency !== planCurrency || transaction.isForecast
+    || transaction.classification !== "expense" || !isPlanningCashFlow(transaction)) return { month, projects, projectId: null, ambiguous: false };
+  if (manual && !assignmentProblem(transaction, lines.find((line) => line.id === manual.id), "project")) {
+    return { month, projects, projectId: manual.id, ambiguous: false };
+  }
   const candidates = lines.map((line) => ({ id: line.id, score: projectRuleScore(transaction, line) })).filter((line) => line.score >= 0);
   const top = Math.max(-1, ...candidates.map((line) => line.score));
   const winners = candidates.filter((line) => line.score === top);
@@ -492,6 +606,19 @@ function paymentMethod(row: PlanTransaction) {
   return "Other";
 }
 
+function foreignAmounts(rows: PlanTransaction[]) {
+  const totals = new Map<string, { currency: string; classification: string; isForecast: number; count: number; amount: number }>();
+  for (const { currency, classification, isForecast, amount } of rows) {
+    if (currency === planCurrency) continue;
+    const key = `${currency}:${classification}:${isForecast}`;
+    const total = totals.get(key) ?? { currency, classification, isForecast, count: 0, amount: 0 };
+    total.amount = money(total.amount + amount);
+    total.count++;
+    totals.set(key, total);
+  }
+  return [...totals.values()];
+}
+
 function getCategoryPlan(db: SqliteDatabase, month: string, asOf?: string) {
   assertMonth(month); ensurePlanMonth(db, month);
   const lines = (db.prepare(`${lineSelect} WHERE month=? ORDER BY direction DESC, scope, sort_order, name`).all(month) as Array<Record<string, unknown>>).map(rowToLine);
@@ -501,14 +628,41 @@ function getCategoryPlan(db: SqliteDatabase, month: string, asOf?: string) {
   const namedLines = householdLines.filter((line) => !isCategoryBucket(line));
   const bucketLines = householdLines.filter(isCategoryBucket);
   const ignored = new Set((db.prepare("SELECT transaction_id id FROM plan_ignored_transactions WHERE month=?").all(month) as Array<{ id: string }>).map((row) => row.id));
-  const transactions = transactionsFor(db, month);
+  const allTransactions = transactionsFor(db, month);
+  const transactions = allTransactions.filter((row) => row.currency === planCurrency);
+  const foreign = foreignAmounts(allTransactions.filter((row) => !ignored.has(row.id) && isPlanningCashFlow(row)));
   const actualTransactions = transactions.filter((row) => row.isForecast === 0 && !ignored.has(row.id));
   const eligible = actualTransactions.filter(isPlanningCashFlow);
-  const manualItems = new Map((db.prepare("SELECT transaction_id transactionId, line_id lineId FROM plan_transaction_assignments WHERE month=?").all(month) as Array<{ transactionId: string; lineId: string }>).map((row) => [row.transactionId, row.lineId]));
-  const manualProjects = new Map((db.prepare("SELECT transaction_id transactionId, line_id lineId FROM plan_project_assignments WHERE month=?").all(month) as Array<{ transactionId: string; lineId: string }>).map((row) => [row.transactionId, row.lineId]));
+  const manualItems = new Map<string, string>();
+  const manualProjects = new Map<string, string>();
   const namedMatches = new Map(namedLines.map((line) => [line.id, [] as MatchedTransaction[]]));
   const projectMatches = new Map(projectLines.map((line) => [line.id, [] as MatchedTransaction[]]));
-  const conflicts: Array<PlanTransaction & { reason: string; candidateLineIds: string[] }> = [];
+  const conflicts: Array<PlanTransaction & { reason: string; candidateLineIds: string[]; assignmentScope?: PlanScope }> = [];
+  const targets = new Map(lines.map((line) => [line.id, line]));
+  // Manual links survive corrections. Recheck their meaning every time without
+  // modifying the stored evidence or preventing normal matching of the row.
+  const byId = new Map(allTransactions.map((row) => [row.id, row]));
+  const links = db.prepare(`SELECT * FROM (
+    SELECT transaction_id AS transactionId, month, line_id AS lineId, 'household' AS scope FROM plan_transaction_assignments
+    UNION ALL
+    SELECT transaction_id, month, line_id, 'project' FROM plan_project_assignments
+  ) WHERE month=@month OR transactionId IN (SELECT value FROM json_each(@ids))`)
+    .all({ month, ids: JSON.stringify([...byId.keys()]) }) as Array<{ transactionId: string; month: string; lineId: string; scope: PlanScope }>;
+  for (const link of links) {
+    // A corrected posting date can move a transaction. Show the stale link
+    // in both months but only count the movement in its actual month.
+    const row = byId.get(link.transactionId) ?? transactionsFor(db, "0000-01", "9999-12", link.transactionId)[0];
+    if (!row) continue;
+    const actualMonth = row.date.slice(0, 7);
+    const problem = actualMonth !== link.month
+      ? `Saved assignment belongs to ${link.month}, but this transaction now falls in ${actualMonth}.`
+      : assignmentProblem(row, targets.get(link.lineId), link.scope);
+    if (problem) {
+      conflicts.push({ ...row, reason: problem, candidateLineIds: [link.lineId], assignmentScope: link.scope });
+    } else {
+      (link.scope === "household" ? manualItems : manualProjects).set(row.id, link.lineId);
+    }
+  }
 
   // Projects are an overlay and take precedence over recurring household matching.
   const projectExclusions = new Set((db.prepare("SELECT transaction_id AS id FROM plan_project_exclusions").all() as Array<{ id: string }>).map((row) => row.id));
@@ -534,7 +688,7 @@ function getCategoryPlan(db: SqliteDatabase, month: string, asOf?: string) {
   // rules may also require an account type or payment rail (bestRuleScore).
   for (const transaction of householdEligible) {
     const manual = manualItems.get(transaction.id);
-    if (manual && namedMatches.has(manual)) namedMatches.get(manual)!.push({ ...transaction, planMatch: "manual" });
+    if (manual) namedMatches.get(manual)?.push({ ...transaction, planMatch: "manual" });
     else {
       const candidates = namedLines.filter((line) => eligibleFor(transaction, line)).map((line) => ({ line, score: bestRuleScore(transaction, line) })).filter((candidate) => candidate.score >= 0);
       if (candidates.length) {
@@ -548,15 +702,17 @@ function getCategoryPlan(db: SqliteDatabase, month: string, asOf?: string) {
 
   const namedTransactionIds = new Set([...namedMatches.values()].flat().map((row) => row.id));
   const residualRows = householdEligible.filter((row) => !namedTransactionIds.has(row.id));
-  const today = asOf ?? new Date().toISOString().slice(0, 10);
+  const today = asOf ?? localDay();
   const totalDays = daysInMonth(month), currentMonth = today.slice(0, 7);
   const isClosed = month < currentMonth;
   const elapsedDays = month < currentMonth ? totalDays : month > currentMonth ? 0 : Math.min(Number(today.slice(8, 10)), totalDays);
   const historyFrom = previousMonth(month, 3), historyTo = previousMonth(month, 1);
-  const allManualProjects = new Set((db.prepare("SELECT transaction_id AS id FROM plan_project_assignments").all() as Array<{ id: string }>).map((row) => row.id));
+  const allManualProjects = new Map((db.prepare("SELECT a.transaction_id AS id, a.month FROM plan_project_assignments a JOIN plan_month_lines l ON a.line_id=l.id WHERE l.scope='project' AND l.direction='expense' AND l.month=a.month").all() as Array<{ id: string; month: string }>).map((row) => [row.id, row.month]));
   const claimedByNamedOrProject = (row: PlanTransaction) => namedLines.some((line) => eligibleFor(row, line) && bestRuleScore(row, line) >= 0)
-    || (row.classification === "expense" && !projectExclusions.has(row.id) && (allManualProjects.has(row.id) || projectLines.some((line) => projectRuleScore(row, line) >= 0)));
-  const history = transactionsFor(db, historyFrom, historyTo).filter((row) => row.isForecast === 0 && isPlanningCashFlow(row) && !claimedByNamedOrProject(row));
+    || (row.classification === "expense" && !projectExclusions.has(row.id) && (allManualProjects.get(row.id) === row.date.slice(0, 7) || projectLines.some((line) => projectRuleScore(row, line) >= 0)));
+  const historyRows = transactionsFor(db, historyFrom, historyTo).filter((row) => row.isForecast === 0 && isPlanningCashFlow(row) && !claimedByNamedOrProject(row));
+  const history = historyRows.filter((row) => row.currency === planCurrency);
+  const foreignHistory = foreignAmounts(historyRows);
   const pending = transactions.filter((row) => row.isForecast === 1 && isPlanningCashFlow(row) && !claimedByNamedOrProject(row));
 
   const lineResult = (line: StoredLine, rows: MatchedTransaction[]) => {
@@ -663,8 +819,14 @@ function getCategoryPlan(db: SqliteDatabase, month: string, asOf?: string) {
   const unplanned = zeroBudgetFlexibleGroups.flatMap((group) => group.transactions.filter((row) => !row.projectId)).sort((left, right) => right.amount - left.amount || right.date.localeCompare(left.date));
   const lineById = new Map([...namedResults, ...bucketResults, ...projectResults].map((line) => [line.id, line]));
 
+  const warnings: string[] = [];
+  if (foreign.length) warnings.push(`BRL plan excludes ${foreign.map((row) => `${row.currency} ${row.amount.toFixed(2)} (${row.count} ${row.isForecast ? "forecast " : ""}${row.classification})`).join(", ")}.`);
+  if (!isClosed && foreignHistory.length) warnings.push("The BRL forecast excludes prior movements in other currencies.");
+  if (difference || flexibleGroupDifference) warnings.push("The spending totals do not reconcile. Review the plan before relying on its balance.");
+  if (conflicts.some((row) => row.assignmentScope)) warnings.push("Incompatible manual assignments were skipped. Review the matching conflicts.");
+
   return {
-    month, modelVersion: 2 as const, asOf: today, status,
+    month, modelVersion: 2 as const, asOf: today, status, currency: planCurrency, foreign, foreignHistory, warnings,
     summary: {
       plannedIncome, plannedExpenses, plannedNet: money(plannedIncome - plannedExpenses), actualIncome,
       actualExpenses: totalActualExpenses, recurringActualExpenses,
@@ -677,7 +839,7 @@ function getCategoryPlan(db: SqliteDatabase, month: string, asOf?: string) {
     reconciliation: { eligibleAmount: totalEligible, namedAmount: namedActualExpenses, categoryAmount, flexibleGroupAmount, flexibleGroupDifference, paymentAmount: paymentTotal, recurringAmount: recurringActualExpenses, projectAmount: projectActual, ignoredAmount, difference },
     lines: lines.map((line) => lineById.get(line.id)!), namedItems: namedResults, projects: projectResults, incomeCategories, expenseCategories, flexibleExpenseGroups, zeroBudgetCategories, zeroBudgetFlexibleGroups,
     unplanned, conflicts: conflicts.sort((left, right) => right.amount - left.amount || right.date.localeCompare(left.date)),
-    ignoredTransactions: transactions.filter((row) => ignored.has(row.id)), chart, revisions,
+    ignoredTransactions: allTransactions.filter((row) => ignored.has(row.id)), chart, revisions,
   };
 }
 
