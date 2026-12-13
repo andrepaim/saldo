@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { seeded } from "./fixture.mjs";
 
 const rows = ".table-wrap table tbody tr";

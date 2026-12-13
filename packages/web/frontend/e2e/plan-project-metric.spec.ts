@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 
 for (const closed of [false, true]) {
   test(`keeps project costs separate in ${closed ? "closed" : "open"} month metrics`, async ({ page }) => {

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { seeded } from "./fixture.mjs";
 
 // The dashboard no longer surfaces the audit trail — corrections are reviewed and

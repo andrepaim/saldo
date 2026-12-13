@@ -130,9 +130,10 @@ export async function streamingTurns(page: Page) {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
-  await page.route("**/api/assistant/turns", (route) => route.continue({ url: `http://127.0.0.1:${port}/turns` }));
+  const url = `http://127.0.0.1:${port}/turns`;
+  await page.route("**/api/assistant/turns", (route) => route.continue({ url }));
   return {
-    state,
+    url, state,
     /** Waits for the page to open the next turn. */
     opened: async () => { await openedPromise; openedPromise = new Promise<void>((resolve) => { opened = resolve; }); },
     send: (event: unknown) => { response?.write(`data: ${JSON.stringify(event)}\n\n`); },

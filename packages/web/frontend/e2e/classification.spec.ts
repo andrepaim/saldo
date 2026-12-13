@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { daysAgo } from "./fixture.mjs";
 
 // UI-only learned-model fixtures. These routes never call a model, context
@@ -111,7 +111,9 @@ test.describe("classification review", () => {
     await expect(page.getByLabel("Classification provider")).toContainText("Jev category suggestions");
     const card = page.locator(".review-card");
     await expect(card.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
-    await expect(card.getByRole("button", { name: "Review suggestion", exact: true })).toBeEnabled();
+    await card.getByRole("button", { name: "Review suggestion", exact: true }).click();
+    await card.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(submissions).toHaveLength(0);
     const choices = page.getByRole("region", { name: "Jev category choices" });
     await expect(choices).toContainText("flags ambiguous evidence");
     await expect(choices.getByRole("button")).toHaveCount(3);
@@ -126,6 +128,11 @@ test.describe("classification review", () => {
 
   test("keeps local evidence review usable when Jev is unavailable", async ({ page }) => {
     const base = learnedReviewFixture(false);
+    const submissions: unknown[] = [];
+    await page.route("**/api/classification/proposals/*/review", async (route) => {
+      submissions.push(route.request().postDataJSON());
+      await route.fulfill({ json: { id: "mock-reviewed", status: "applied", action: "correct" } });
+    });
     await page.route("**/api/classification/review?**", (route) => route.fulfill({ json: { ...base,
       proposals: [{ ...base.proposals[0], decision: { ...base.proposals[0].decision,
         jev: { model: "jev-1.13.0", status: "unavailable", alternatives: [], needsReview: true, nativeConfidence: null, economicTypeDisagrees: false, examplesUsed: 0 } } }] } }));
@@ -135,6 +142,10 @@ test.describe("classification review", () => {
     await card.getByRole("button", { name: "Review local evidence", exact: true }).click();
     await expect(card.getByRole("button", { name: "Save correction", exact: true })).toBeEnabled();
     await expect(card.locator(".category-picker-selection strong")).toHaveText("Groceries");
+    expect(submissions).toHaveLength(0);
+    await card.getByRole("button", { name: "Save correction", exact: true }).click();
+    await expect.poll(() => submissions.length).toBe(1);
+    expect(submissions[0]).toMatchObject({ action: "correct", decision: { category: "Groceries" } });
   });
 
   test("pages beyond 200 prepared reviews and shows the total pending count", async ({ page }) => {

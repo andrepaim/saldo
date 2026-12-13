@@ -1,6 +1,6 @@
 {
   "name": "@saldo/web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "description": "Saldo web: the local HTTP API over core and engine, and the React dashboard",
@@ -31,9 +31,9 @@
   },
   "dependencies": {
     "@fastify/static": "^10.1.12",
-    "@saldo/assistant": "0.1.0",
-    "@saldo/core": "0.1.0",
-    "@saldo/engine": "0.1.0",
+    "@saldo/assistant": "0.2.0",
+    "@saldo/core": "0.2.0",
+    "@saldo/engine": "0.2.0",
     "fastify": "^5.12.8",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

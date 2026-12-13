@@ -25,7 +25,7 @@ win:
     - target: nsis
       arch: [x64]
   icon: build/icon.ico
-  # Unsigned: nothing here signs, and no certificate is looked for.
+  # Local and PR builds. dist.mjs overrides this and enforces signing for tags.
   signExecutable: false
   requestedExecutionLevel: asInvoker
 nsis:

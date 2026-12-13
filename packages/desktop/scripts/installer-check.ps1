@@ -7,6 +7,10 @@
 #
 #   pwsh -NoProfile -ExecutionPolicy Bypass -File packages/desktop/scripts/installer-check.ps1 [-Installer <Saldo-Setup-*.exe>] [-DisposableMachine]
 #
+# On a disposable Windows runner, add -PreviousInstaller <verified-release.exe> to install a previous release first.
+# The caller must verify the release digest before invoking this script. The upgrade runs in place and the installed
+# app archive must match this build's out\win-unpacked\resources\app.asar.
+#
 # Without -Installer it takes the one scripts/dist.mjs left in packages/desktop/out. A data folder it created is
 # removed at the end, pass or fail; with -DisposableMachine, files that were already there are kept, never replaced,
 # and checked like the stand-ins.
@@ -16,7 +20,7 @@
 # program folder %LOCALAPPDATA%\Programs\Saldo), build/installer.nsh (the Run and StartupApproved\Run values it
 # removes) and main.ts (userData %APPDATA%\Saldo with secrets.bin and preferences.json, ledger
 # %USERPROFILE%\.saldo\finance.db).
-param([string] $Installer = '', [switch] $DisposableMachine)
+param([string] $Installer = '', [switch] $DisposableMachine, [string] $PreviousInstaller = '')
 
 $ErrorActionPreference = 'Stop'
 $TimeoutSeconds = 300
@@ -95,7 +99,18 @@ $wroteLogin = $false
 $uninstaller = ''
 try {
   if (-not $Installer) { $Installer = (Get-ChildItem -Path (Join-Path $PSScriptRoot '..\out') -Filter 'Saldo-Setup-*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
-  if (-not $Installer -or -not (Test-Path -LiteralPath $Installer)) { Fail "no installer at '$Installer'" }
+  if (-not $Installer -or -not (Test-Path -LiteralPath $Installer -PathType Leaf)) { Fail "no installer at '$Installer'" }
+  $setups = @($Installer)
+  if ($PreviousInstaller) {
+    if (-not $DisposableMachine) { Fail '-PreviousInstaller requires -DisposableMachine' }
+    if (-not (Test-Path -LiteralPath $PreviousInstaller -PathType Leaf)) { Fail "no previous installer at '$PreviousInstaller'" }
+    if ((Get-FileHash -LiteralPath $PreviousInstaller -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash) {
+      Fail 'the previous installer must be a different build'
+    }
+    $archive = Join-Path $PSScriptRoot '..\out\win-unpacked\resources\app.asar'
+    $candidateHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    $setups = @($PreviousInstaller, $Installer)
+  }
   if (Get-Process -Name 'Saldo' -ErrorAction SilentlyContinue) { Fail 'Saldo is running; quit it first' }
   $found = @()
   if (Test-Path -LiteralPath $InstallDir) { $found += "the program folder $InstallDir" }
@@ -128,29 +143,55 @@ try {
   }
   $before = (Get-DataSnapshot) -join "`n"
 
-  Step "installing $(Split-Path -Leaf $Installer) with /S"
-  $code = Invoke-Quietly $Installer @('/S')
-  $installed = $true
-  if ($code -ne 0) { Fail "the installer exited with $code" }
-  $entries = @(Get-UninstallEntries)
-  if ($entries.Count -ne 1) { Fail "expected one uninstall entry named Saldo under $UninstallKeys, found $($entries.Count)" }
-  $entry = $entries[0]
-  Step "uninstall entry: UninstallString=$($entry.UninstallString) QuietUninstallString=$($entry.QuietUninstallString)"
-  $uninstaller = [regex]::Match([string] $entry.UninstallString, '^"([^"]+)"').Groups[1].Value
-  if (-not $uninstaller) { Fail "cannot read the uninstaller's path from '$($entry.UninstallString)'" }
-  $programDir = Split-Path -Parent $uninstaller
-  $exe = Join-Path $programDir 'Saldo.exe'
-  Step "installed in $programDir"
-  if (-not $programDir.Equals($InstallDir, [StringComparison]::OrdinalIgnoreCase)) { Fail "installed in $programDir, not in $InstallDir" }
-  # Paths compare without case on Windows, so the folder's own name, as listed, is what shows whether a user sees "Saldo".
-  $listed = @(Get-ChildItem -LiteralPath $Programs -Directory | Where-Object { $_.Name -ieq $ProgramFolder } | ForEach-Object { $_.Name })
-  if ($listed.Count -ne 1 -or $listed[0] -cne $ProgramFolder) { Fail "the program folder is listed as '$($listed -join "', '")', not '$ProgramFolder'" }
-  foreach ($file in @($exe, $uninstaller, $Shortcut)) { if (-not (Test-Path -LiteralPath $file)) { Fail "the install left no $file" } }
-  # A silent one-click install does not start the app (it would run on this machine's real profile).
-  $running = Get-Process -Name 'Saldo' -ErrorAction SilentlyContinue
-  if ($running) { $running | Stop-Process -Force; Fail 'the silent install started Saldo' }
-  $afterInstall = (Get-DataSnapshot) -join "`n"
-  if ($afterInstall -ne $before) { Fail "the install changed the data folders. Before:`n$before`nAfter:`n$afterInstall" }
+  foreach ($setup in $setups) {
+    $isUpgrade = $PreviousInstaller -and $setup -eq $Installer
+    $phase = if ($isUpgrade) { 'upgrade' } else { 'install' }
+    Step "$phase $(Split-Path -Leaf $setup) with /S"
+    $code = Invoke-Quietly $setup @('/S')
+    $installed = $true
+    if ($code -ne 0) { Fail "the installer exited with $code" }
+    $entries = @(Get-UninstallEntries)
+    if ($entries.Count -ne 1) { Fail "expected one uninstall entry named Saldo under $UninstallKeys, found $($entries.Count)" }
+    $entry = $entries[0]
+    Step "uninstall entry: UninstallString=$($entry.UninstallString) QuietUninstallString=$($entry.QuietUninstallString)"
+    $entryUninstaller = [regex]::Match([string] $entry.UninstallString, '^"([^"]+)"').Groups[1].Value
+    if (-not $entryUninstaller) { Fail "cannot read the uninstaller's path from '$($entry.UninstallString)'" }
+    $programDir = Split-Path -Parent $entryUninstaller
+    $exe = Join-Path $programDir 'Saldo.exe'
+    Step "installed in $programDir"
+    if (-not $programDir.Equals($InstallDir, [StringComparison]::OrdinalIgnoreCase)) { Fail "installed in $programDir, not in $InstallDir" }
+    $uninstaller = $entryUninstaller
+    # Paths compare without case on Windows, so the folder's own name, as listed, is what shows whether a user sees "Saldo".
+    $listed = @(Get-ChildItem -LiteralPath $Programs -Directory | Where-Object { $_.Name -ieq $ProgramFolder } | ForEach-Object { $_.Name })
+    if ($listed.Count -ne 1 -or $listed[0] -cne $ProgramFolder) { Fail "the program folder is listed as '$($listed -join "', '")', not '$ProgramFolder'" }
+    foreach ($file in @($exe, $uninstaller, $Shortcut)) { if (-not (Test-Path -LiteralPath $file)) { Fail "the install left no $file" } }
+    # A silent one-click install does not start the app (it would run on this machine's real profile).
+    $running = Get-Process -Name 'Saldo' -ErrorAction SilentlyContinue
+    if ($running) { $running | Stop-Process -Force; Fail 'the silent install started Saldo' }
+    $afterInstall = (Get-DataSnapshot) -join "`n"
+    if ($afterInstall -ne $before) { Fail "the $phase changed the data folders. Before:`n$before`nAfter:`n$afterInstall" }
+    Assert-DataKept $expected "the $phase"
+
+    if ($PreviousInstaller) {
+      $installedArchive = Join-Path $programDir 'resources\app.asar'
+      $actualHash = (Get-FileHash -LiteralPath $installedArchive -Algorithm SHA256).Hash
+      if ($isUpgrade -and $actualHash -ne $candidateHash) { Fail 'the upgrade did not install this build of Saldo' }
+      if (-not $isUpgrade -and $actualHash -eq $candidateHash) { Fail 'the previous release already contains this build of Saldo' }
+    }
+
+    if ($isUpgrade) {
+      if ((Get-ItemPropertyValue -Path $RunKey -Name $AppId) -cne $loginValue) { Fail 'the upgrade changed the start-at-login value' }
+      Step 'upgrade preserved start-at-login and all data files and installed the new app archive'
+    } else {
+      # Simulate ticking start-at-login before any upgrade. An update must keep this value, a real uninstall must remove it.
+      if (-not (Test-Path -Path $RunKey)) { New-Item -Path $RunKey | Out-Null }
+      if (-not (Test-LoginValue $RunKey)) {
+        New-ItemProperty -Path $RunKey -Name $AppId -Value "`"$exe`" --hidden" -PropertyType String | Out-Null
+        $wroteLogin = $true
+      }
+      $loginValue = Get-ItemPropertyValue -Path $RunKey -Name $AppId
+    }
+  }
 
   Step "running the installed app's self-test"
   node (Join-Path $PSScriptRoot 'smoke.mjs') --app $exe
@@ -158,12 +199,6 @@ try {
   $after = (Get-DataSnapshot) -join "`n"
   if ($after -ne $before) { Fail "the self-test changed the real data folders, which it must never touch. Before:`n$before`nAfter:`n$after" }
   Assert-DataKept $expected 'the self-test'
-
-  # What Electron writes when "Start Saldo when I sign in to Windows" is ticked: a value under the Run key named after
-  # the AppUserModelId. The self-test never registers it, so it is written here for the uninstaller to remove; one
-  # that was already there (only with -DisposableMachine) is not replaced.
-  if (-not (Test-Path -Path $RunKey)) { New-Item -Path $RunKey | Out-Null }
-  if (-not (Test-LoginValue $RunKey)) { New-ItemProperty -Path $RunKey -Name $AppId -Value "`"$exe`" --hidden" -PropertyType String | Out-Null; $wroteLogin = $true }
 
   Step "uninstalling with `"$uninstaller`" /currentuser /S"
   $code = Invoke-Quietly $uninstaller @('/currentuser', '/S')

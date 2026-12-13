@@ -1,6 +1,6 @@
 {
   "name": "@saldo/engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "description": "Saldo engine: monthly planning, flexible spending, classification and review, and the research scripts",
@@ -31,7 +31,7 @@
     "classification:fit-reviewed": "tsx --conditions=@saldo/source research/fit-reviewed-classification.ts"
   },
   "dependencies": {
-    "@saldo/core": "0.1.0",
+    "@saldo/core": "0.2.0",
     "commander": "^14.0.3",
     "zod": "^4.0.0"
   },

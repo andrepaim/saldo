@@ -26,6 +26,7 @@ export default defineConfig({
   forbidOnly: CI,
   timeout: 30_000,
   use: {
+    screenshot: "only-on-failure",
     trace: CI ? "retain-on-failure" : "off",
     baseURL: `http://127.0.0.1:${PORT}`,
     headless: true,

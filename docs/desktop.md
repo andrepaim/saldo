@@ -27,14 +27,28 @@ When a version is released, its installer is published on the repository's
 Releases page, with a `SHA256SUMS.txt` to check the download against and
 notes on what is new ([releasing.md](releasing.md)). The project's CI also
 builds the installer for every pull request and for manual runs, and offers it
-as a build artifact named `saldo-windows-installer`, kept for seven days. The
-installer is not code-signed, so Windows does not know who made it.
+as a build artifact named `saldo-windows-installer`, kept for seven days. These CI
+builds are unsigned. Use a signed release for your personal ledger. Check
+the installer's Windows digital signature and the published SHA-256.
 
-Windows is likely to show a warning the first time you run it, such as a blue
-window saying that Windows protected your PC. The wording differs between
-Windows versions. To continue, click **More info**, then **Run anyway**. Run
-only an installer you got from the Releases page, or from a person or a CI run
-you trust.
+## App updates
+
+Install the first signed version manually if you use 0.1.0. Quit Saldo
+first and back up your ledger. Use the same Windows account for the update.
+
+Stable signed Windows builds offer **Check for app updates** and
+**Automatically download app updates** in the tray menu. These controls
+require [GitHub CLI](https://cli.github.com/) installed in its standard
+Program Files location and signed in to GitHub.com with read access to
+`andrepaim/saldo`. The repository is private. You can still install a
+release from the Releases page directly.
+
+Automatic downloads start disabled. Turning them on checks immediately,
+on subsequent launches and every 24 hours while Saldo is running. This
+preference is separate from your bank sync schedule. Saldo asks before
+closing and installing. Save any open changes first. Choosing **Later**
+discards the download and leaves the current app running. If a sync is
+active, try again once it finishes.
 
 After installing, Saldo opens its window. It also puts an icon in the system
 tray, the row of small icons by the clock.
@@ -1540,8 +1554,7 @@ menu shortcut. electron-builder names that folder after the `name` in the
 staged `package.json`, not after the product name, so
 `packages/desktop/scripts/stage.mjs` writes `"name": "Saldo"` there; the app ID
 (`app.saldo.desktop`) and the settings folder (`main.ts` sets `%APPDATA%\Saldo`
-itself) do not depend on it. It is not code-signed, which is why Windows shows
-its warning. The uninstaller removes the program, the shortcut and the
+itself) do not depend on it. Tagged builds require a timestamped Windows signature. The uninstaller removes the program, the shortcut and the
 start-at-login entry (`packages/desktop/build/installer.nsh` deletes the value
 under the user's `Run` key, except during an update, so an update keeps it). It
 leaves the ledger in `.saldo` and the settings and secrets in `AppData\Roaming\Saldo`
@@ -1555,7 +1568,12 @@ seven days). A release run publishes that same file on the Releases page
 a step of its own, and a failing suite fails the job; the job's summary has the
 counts per suite and the failing tests.
 
-The same job then runs `packages/desktop/scripts/installer-check.ps1
+After the clean install check, CI repeats the process with
+`-PreviousInstaller` using the verified baseline in `scripts/dev/upgrade-baseline.json`.
+It compares the installed archive with the candidate and checks that the
+profile and start-at-login selection survived the in-place upgrade.
+
+The clean install check runs `packages/desktop/scripts/installer-check.ps1
 -DisposableMachine`, which uses the installer as a user would, on the runner's
 real profile:
 
@@ -1638,8 +1656,6 @@ may mean a field of the request needs to change in `webLookupRequest`.
 
 ## What is not there yet
 
-- Updates: no auto-update. A new version means installing again.
-- Code signing, so the installer triggers a Windows warning.
 - Installers for macOS and Linux. The shell runs on Linux for development and
   the smoke test only.
 - Connecting banks inside the app. Item IDs are copied by hand from Pluggy.

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { mockDesktopHost, syncStatus } from "./desktop-host";
 
 // No keys, and a ledger that has never held data.
@@ -116,7 +116,7 @@ test.describe("desktop first-run setup", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Welcome to Saldo" })).toBeVisible();
   });
 
-  test("the setup screen and the dashboard each carry the hook the desktop self-test waits for", async ({ page }) => {
+  test("the setup screen and the dashboard each carry the hook the desktop self-test waits for", async ({ page, allowFailure }) => {
     const mock = await mockDesktopHost(page, unconfigured());
     await page.goto("/");
     const setup = page.getByTestId("saldo-setup");
@@ -129,13 +129,15 @@ test.describe("desktop first-run setup", () => {
     await expect(dashboard.getByRole("heading", { level: 1 })).toHaveText("Spending");
     await expect(page.getByTestId("saldo-setup")).toHaveCount(0);
     // A host that cannot be asked shows neither, and says so through its own hook.
+    allowFailure("GET /api/host", 500);
     mock.on["GET /api/host"] = () => ({ status: 500, json: { error: "Invented failure" } });
     await page.reload();
     await expect(page.getByTestId("saldo-start-failed")).toContainText("Saldo could not start");
     await expect(page.getByTestId("saldo-dashboard")).toHaveCount(0);
   });
 
-  test("keys that cannot be saved are reported and nothing syncs", async ({ page }) => {
+  test("keys that cannot be saved are reported and nothing syncs", async ({ page, allowFailure }) => {
+    allowFailure("PUT /api/settings/pluggy", 500);
     const mock = await mockDesktopHost(page, { ...unconfigured(), on: {
       "PUT /api/settings/pluggy": () => ({ status: 500, json: { error: "Invented storage failure" } }),
     } });

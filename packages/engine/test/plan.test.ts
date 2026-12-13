@@ -397,6 +397,16 @@ describe("audit regressions for planning", () => {
     assert.deepEqual(read([]), expected);
   });
 
+  it("keeps an explicit future amount even when it matched the older default", () => {
+    const db = fixture(); opened.push(db);
+    const rent = (month: string) => getPlan(db, month).lines.find((line) => line.budgetCategory === "Rent")!;
+    updatePlanLine(db, rent("2026-10").id, { amount: 500 }, "future");
+    updatePlanLine(db, rent("2026-08").id, { amount: 650 }, "future");
+    assert.equal(rent("2026-09").currentAmount, 650);
+    assert.equal(rent("2026-10").currentAmount, 500);
+    assert.equal(rent("2026-11").currentAmount, 500);
+  });
+
   it("promotes a monthly override when that field is explicitly repeated with future scope", () => {
     const db = fixture(); opened.push(db);
     const rent = (month: string) => getPlan(db, month).lines.find((line) => line.budgetCategory === "Rent")!;

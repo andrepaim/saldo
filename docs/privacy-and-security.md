@@ -775,8 +775,12 @@ What this does not protect against:
   vault. The app has no lock of its own.
 - **A lost or unencrypted disk.** The ledger is a plain SQLite file; use
   Windows' disk encryption if that matters.
-- **An installer you cannot verify.** It is not code-signed, so Windows cannot
-  show who made it, and the app has no auto-update.
+- **Untrusted installers.** Local and pull request builds are unsigned.
+  Use a signed release from the repository. The optional updater calls
+  GitHub CLI for private release metadata and the matching Windows file.
+  This shares the repository and requested version with GitHub. Saldo
+  sends no ledger data in update requests. It checks the download digest,
+  signed product version and pinned signing certificate before installation.
 - **What the chat sends.** Every question can send names, descriptions and
   amounts from your records to OpenAI, unanonymized, along with anything you
   type into it. A web lookup also sends a card purchase's merchant name, or

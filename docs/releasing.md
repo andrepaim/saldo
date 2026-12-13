@@ -14,6 +14,36 @@ request to finish or merge a change is not a request to release it.
 The repository is private for now: only people with access to it can see the
 Releases page or download an installer.
 
+## Before a signed release
+
+Configure these GitHub Actions values for the private repository. Keep
+the certificate and password in Actions secrets and out of the checkout.
+
+| Setting | Storage | Value |
+| --- | --- | --- |
+| `WIN_CSC_LINK` | Secret | Base64 encoded Windows code-signing PFX |
+| `WIN_CSC_KEY_PASSWORD` | Secret | Password for that PFX |
+| `SALDO_SIGNING_CERT_SHA256` | Variable | 64 hex characters, SHA-256 of the leaf certificate's DER bytes |
+
+Use a trusted timestamped Authenticode certificate. Protect release tags
+and restrict who can change workflows and signing configuration.
+The [electron-builder signing configuration](https://www.electron.build/docs/features/code-signing/)
+is enabled only for the Windows packaging step on release tags. The
+workflow verifies both executables against the certificate fingerprint.
+Missing signing material fails the tagged build. Local and PR builds use
+the unsigned configuration and omit the updater pin.
+
+The desktop updater checks stable releases through the user's GitHub CLI
+sign-in. It verifies the exact signer pinned in the installed build. A
+certificate rotation requires users to install the first version signed
+with the new certificate manually. Announce that change in the notes.
+
+Keep `scripts/dev/upgrade-baseline.json` pinned to the last published
+stable version and the installer SHA-256 recorded by its release build.
+Update it in the next version PR. The Windows job downloads those files
+with read-only access and verifies the pin and checksum before running
+the previous installer. The check runs only on a disposable Windows VM.
+
 ## What the workflow does
 
 1. **source** (Linux): the tagged commit is on `main`, and
@@ -26,7 +56,8 @@ Releases page or download an installer.
    Windows job runs on the tag push too: the Linux suites, end-to-end tests and
    desktop self-test, then on Windows every unit suite, the installer, the
    packaged app's self-test and the install, run and uninstall check. The
-   installer that job uploads is the one published.
+   installer that job uploads is the one published. CI also upgrades
+   the pinned previous release and checks the new archive and existing profile.
 3. **publish** (Linux, the only job that can write to the repository):
    `node scripts/dev/release.mjs publish`. It requires the downloaded artifact
    to be exactly `Saldo-Setup-<version>-x64.exe`, writes `SHA256SUMS.txt`, and
@@ -37,11 +68,17 @@ Releases page or download an installer.
    tag with the same files, the job says so and stops; with other files, it
    fails. A draft left by an earlier failed attempt is deleted and made again,
    since nobody can download from a draft.
+4. A fresh read-only Windows job downloads the published files, checks
+   them against the publishing job's SHA-256 and configured certificate,
+   then installs, self-tests and uninstalls the downloaded installer.
+   A failure here means the release is already visible. Investigate the
+   published bytes and rerun verification for transient failures. For a
+   faulty release, follow the new-version procedure below.
 
 A pull request that changes the pipeline (the workflow, `ci.yml`,
 `scripts/dev/release.mjs`, its test, or `electron-builder.yml`) runs the same
-workflow as a **dry run**: everything except the tag check and the calls to
-GitHub Releases. Its summary lists the files a release would carry, their
+workflow as a **dry run** without signing, tag checks, publication or
+post-publication testing. It still reads the pinned upgrade baseline. Its summary lists the files a release would carry, their
 checksums and the notes. Run one by hand on any branch with
 `gh workflow run release.yml --ref <branch>`. CI's own `test (Node 22, full)`
 job runs `npm run release:check` on every change, so `main` always has one
@@ -91,10 +128,9 @@ person who installs the app, not for developers:
 - Say what they need, how to install or update, how to check the download
   against `SHA256SUMS.txt`, and the known limits. `docs/releases/0.1.0.md` has
   each of these.
-- Check every claim against the code or `docs/desktop.md`. Do not claim what
-  was not tested: CI installs on a clean machine and uninstalls, but does not
-  install over an earlier version, so say only what someone checked by hand
-  about updating.
+- Check every claim against the code or `docs/desktop.md`. State which
+  upgrade baseline CI exercised. The profile preservation check uses
+  stand-in files. Separate SQLite replay tests cover real schema changes.
 - Links in the notes are absolute, to the tag
   (`https://github.com/andrepaim/saldo/blob/v0.2.0/docs/desktop.md`), because
   the Releases page does not resolve relative ones.
@@ -187,15 +223,10 @@ whole procedure.
 
 ## What a release costs
 
-Measured on recent runs: the Windows job takes 17 to 19 minutes, which count
-double on this private repository, and the Linux jobs about 20 minutes in all.
-A release run is therefore about an hour of billed minutes, and so is the
-release's pull request. A dry run costs the same, which is why it runs only
-for pull requests that change the pipeline.
+Windows runner time includes clean install and upgrade checks. Tagged
+releases also use a second Windows runner to verify the published files.
 
-## Not part of a release yet
+## Supported distribution
 
-- The installer is not code-signed, and the app has no update check: users
-  download each version from the Releases page.
-- Only the Windows x64 installer is published; the command-line tool is used
-  from a checkout ([README](../README.md#set-it-up-with-your-bank)).
+Only the Windows x64 installer is published. The command-line tool runs
+from a checkout ([README](../README.md#set-it-up-with-your-bank)).

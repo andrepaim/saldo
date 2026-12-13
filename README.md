@@ -52,11 +52,15 @@ anything by itself: it can propose category corrections, which change nothing
 until you apply them. The app is in the same repository
 and uses the same ledger. Its per-user installer, which installs into
 `%LOCALAPPDATA%\Programs\Saldo`, is built by CI on pull requests, manual runs
-and releases, installed, self-tested and uninstalled there, and is not
-code-signed. When a version is released, its installer is published on the
+and releases. CI tests clean installs, upgrades and uninstalls.
+Tagged releases require code signing. Stable signed builds offer optional
+automatic downloads through GitHub CLI. The installer is published on the
 repository's Releases page; each pull request's CI run also offers its build
 as an artifact. [docs/desktop.md](docs/desktop.md) covers installing and
 using it, and building it.
+
+[Extended checks](docs/testing.md) covers generated ledgers, upgrade replay,
+browser errors, targeted mutation tests and performance measurements.
 
 ## What your agent can do
 

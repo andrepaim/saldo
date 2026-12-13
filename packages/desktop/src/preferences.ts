@@ -7,6 +7,7 @@ export interface WindowBounds { x: number; y: number; width: number; height: num
 
 /** Desktop-only settings, kept in userData. The ledger and everything the command line shares live elsewhere. */
 export interface Preferences {
+  automaticUpdates: boolean;
   /** Null until the user picks one: the sync service then applies its default. */
   syncSchedule: SyncSchedule | null;
   /** The "Saldo keeps running in the tray" notice is shown once, the first time the window is closed. */
@@ -16,7 +17,7 @@ export interface Preferences {
   port: number | null;
 }
 
-export const DEFAULT_PREFERENCES: Preferences = { syncSchedule: null, trayNoticeShown: false, windowBounds: null, port: null };
+export const DEFAULT_PREFERENCES: Preferences = { automaticUpdates: false, syncSchedule: null, trayNoticeShown: false, windowBounds: null, port: null };
 
 function schedule(value: unknown): SyncSchedule | null {
   const item = value as { kind?: unknown; hours?: unknown } | null;
@@ -36,7 +37,7 @@ function bounds(value: unknown): WindowBounds | null {
 /** Each field is checked on its own, so one bad value falls back to its default without losing the others. */
 export function parsePreferences(value: unknown): Preferences {
   const item = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  return { syncSchedule: schedule(item.syncSchedule), trayNoticeShown: item.trayNoticeShown === true, windowBounds: bounds(item.windowBounds), port: rememberablePort(item.port) };
+  return { automaticUpdates: item.automaticUpdates === true, syncSchedule: schedule(item.syncSchedule), trayNoticeShown: item.trayNoticeShown === true, windowBounds: bounds(item.windowBounds), port: rememberablePort(item.port) };
 }
 
 export interface PreferenceStore {

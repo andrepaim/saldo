@@ -1,6 +1,6 @@
 {
   "name": "saldo",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -23,6 +23,10 @@
     "pretest": "npm run build:server",
     "test": "npm run test:unit && npm run test:classification-benchmarks",
     "test:unit": "npm run test:unit --workspaces && tsx --conditions=@saldo/source --test test/*.test.ts",
+    "test:finance": "tsx --conditions=@saldo/source --test packages/engine/test/financial-properties.test.ts",
+    "test:replay": "tsx --conditions=@saldo/source --test test/migration-replay.test.ts",
+    "test:mutations": "npm run build:server && node scripts/dev/mutations.mjs",
+    "test:performance": "tsx --conditions=@saldo/source scripts/dev/performance.ts",
     "test:sync": "npm run test:sync --workspace @saldo/core",
     "test:classification-benchmarks": "npm run test:classification-benchmarks --workspace @saldo/engine",
     "test:e2e": "npm run build && npm run test:e2e --workspace @saldo/web",
@@ -54,9 +58,9 @@
     "skill:uninstall": "bash packages/core/scripts/install-skill.sh --uninstall"
   },
   "dependencies": {
-    "@saldo/core": "0.1.0",
-    "@saldo/engine": "0.1.0",
-    "@saldo/web": "0.1.0",
+    "@saldo/core": "0.2.0",
+    "@saldo/engine": "0.2.0",
+    "@saldo/web": "0.2.0",
     "better-sqlite3": "^13.2.0"
   },
   "overrides": {

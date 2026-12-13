@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, type BrowserWindow, Notification, net, powerMonitor, safeStorage, session, shell, utilityProcess } from "electron";
+import { app, type BrowserWindow, dialog, Notification, net, powerMonitor, safeStorage, session, shell, utilityProcess } from "electron";
 import type { SyncStatus } from "@saldo/core/sync-service";
 import { createBackend } from "./backend-host.js";
 import { removeAfterExit } from "./cleanup.js";
@@ -15,6 +15,7 @@ import { type Handlers, PublicError } from "./rpc.js";
 import { runSmoke, SMOKE_DEADLINE_MS } from "./smoke.js";
 import { portToRemember } from "./stable-port.js";
 import { type BackendState, trayModel } from "./sync-view.js";
+import { windowsUpdates } from "./updates.js";
 import { createTray } from "./tray.js";
 import { createVault, plaintextAllowed } from "./vault.js";
 import { createWindow, denyPermissions, guardRequests } from "./window.js";
@@ -282,8 +283,46 @@ function start() {
       app.exit(code);
       return;
     }
+    const update = app.isPackaged && process.platform === "win32" ? windowsUpdates({
+      current: app.getVersion(), assets: asset(""), userData,
+      canInstall: () => !quitting && state.kind === "ready" && lastStatus?.running === false,
+      confirm: async (version) => (await dialog.showMessageBox({
+        type: "question", title: "Saldo update", message: `Saldo ${version} is ready to install.`,
+        detail: "Save any changes first. Saldo will close and reopen after the update.",
+        buttons: ["Install and restart", "Later"], cancelId: 1, defaultId: 1,
+      })).response === 0,
+    }) : null;
+    const check = async (manual: boolean) => {
+      if (!update || quitting || (!manual && !prefs.value.automaticUpdates)) return;
+      try {
+        const result = await update();
+        if (result === "installing") await quit();
+        else if (manual && result !== "later" && !quitting) {
+          await dialog.showMessageBox({ message: result === "current" ? "Saldo is up to date." : "Saldo is busy. Try again after the current operation finishes." });
+        }
+      } catch {
+        // Never surface command output or private release metadata.
+        const message = "Could not check or verify the update. Check your connection and GitHub CLI sign-in for andrepaim/saldo.";
+        if (manual && !quitting) dialog.showErrorBox("Saldo update", message);
+        else if (!quitting) notify("Saldo app update", message);
+      }
+    };
+    const updates = update ? {
+      enabled: () => prefs.value.automaticUpdates,
+      check: () => { void check(true); },
+      toggle: () => {
+        try {
+          prefs.update({ automaticUpdates: !prefs.value.automaticUpdates });
+        } catch {
+          dialog.showErrorBox("Saldo update", "Could not save the setting. The previous automatic download preference is still active.");
+          return;
+        }
+        refreshTray();
+        if (prefs.value.automaticUpdates) void check(false);
+      },
+    } : undefined;
     try {
-      tray = createTray(trayIcons(), { open: showWindow, syncNow: () => { void backend.peer()?.call("sync.runNow", null).catch(() => {}); }, quit: () => { void quit(); } });
+      tray = createTray(trayIcons(), { updates, open: showWindow, syncNow: () => { void backend.peer()?.call("sync.runNow", null).catch(() => {}); }, quit: () => { void quit(); } });
     } catch (error) { console.error("saldo: no tray icon:", error); }
     refreshTray();
     setInterval(refreshTray, 60_000).unref();
@@ -300,6 +339,10 @@ function start() {
     // A login start (--hidden) stays in the tray; a crash or a failed start always shows the window.
     if (!hidden || !tray) target.once("ready-to-show", showWindow);
     await boot();
+    if (update && tray) {
+      void check(false);
+      setInterval(() => { void check(false); }, 24 * 60 * 60 * 1000).unref();
+    }
   }, (error) => { console.error("saldo: could not start:", error); app.exit(1); });
 }
 

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { connectedAccount, mockDesktopHost, signedOut } from "./desktop-host";
 
 test.describe("desktop settings", () => {
@@ -140,7 +140,8 @@ test.describe("desktop settings", () => {
     await expect(page.getByRole("heading", { name: "Connect ChatGPT to start chatting" })).toBeVisible();
   });
 
-  test("says so when the keys could not be removed", async ({ page }) => {
+  test("says so when the keys could not be removed", async ({ page, allowFailure }) => {
+    allowFailure("DELETE /api/settings/pluggy", 500);
     const mock = await mockDesktopHost(page, { on: { "DELETE /api/settings/pluggy": () => ({ status: 500, json: { error: "disk is full" } }) } });
     await page.goto("/#settings");
     await page.getByRole("button", { name: "Remove these keys" }).click();

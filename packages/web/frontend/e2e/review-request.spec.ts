@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from '@playwright/test';
+import { test } from './browser';
 
 test('bounds Review requests and preserves uncertain mutation outcomes without automatic retries', async () => {
 const { reviewRequest } = await import(new URL('../src/review-request.ts', import.meta.url).href);

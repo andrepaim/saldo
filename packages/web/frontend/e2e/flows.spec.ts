@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./browser";
 import { connectedAccount, mockDesktopHost, sse } from "./desktop-host";
 import { daysAgo, seeded } from "./fixture.mjs";
 

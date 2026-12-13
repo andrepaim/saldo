@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "./browser";
 import { connectedAccount, type HostMock, MODELS, mockDesktopHost, signedOut, sse, streamingTurns, type Account } from "./desktop-host";
 import { controlUrl } from "./control.mjs";
 import { daysAgo, seeded } from "./fixture.mjs";
@@ -107,10 +107,11 @@ test.describe("desktop chat", () => {
     } finally { await stream.close(); }
   });
 
-  test("Stop ends the request and keeps what was already written", async ({ page }) => {
+  test("Stop ends the request and keeps what was already written", async ({ page, allowFailure }) => {
     await acceptNotice(page);
     await mockDesktopHost(page, { account: connectedAccount() });
     const stream = await streamingTurns(page);
+    allowFailure(`POST ${stream.url}`, "net::ERR_ABORTED");
     try {
       await page.goto("/#chat");
       await ask(page, "What did I spend this week?");
@@ -127,7 +128,7 @@ test.describe("desktop chat", () => {
     } finally { await stream.close(); }
   });
 
-  test("an error without the server's words gets a plain sentence and the step that fits its kind", async ({ page }) => {
+  test("an error without the server's words gets a plain sentence and the step that fits its kind", async ({ page, allowFailure }) => {
     await acceptNotice(page);
     let reply: unknown[] = [];
     const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse(reply) }) } });
@@ -171,6 +172,7 @@ test.describe("desktop chat", () => {
 
     // A turn the server refuses before streaming for something other than the question is a plain failure to answer.
     await page.getByRole("button", { name: "New chat", exact: true }).click();
+    allowFailure("POST /api/assistant/turns", 404);
     mock.on["POST /api/assistant/turns"] = () => ({ status: 404, json: { error: "Not found" } });
     await ask(page, "Question with no assistant");
     await expect(answer.getByRole("alert")).toContainText("ChatGPT could not answer just now. Try again.");
@@ -197,7 +199,7 @@ test.describe("desktop chat", () => {
     await expect(page.getByText("usage limit for now")).toHaveCount(0);
   });
 
-  test("a conversation too long to continue offers a new chat, which asks again without the old messages", async ({ page }) => {
+  test("a conversation too long to continue offers a new chat, which asks again without the old messages", async ({ page, allowFailure }) => {
     await acceptNotice(page);
     let reply: unknown[] = [{ type: "text", delta: "Invented answer." }, { type: "done" }];
     const mock = await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: sse(reply) }) } });
@@ -222,6 +224,7 @@ test.describe("desktop chat", () => {
 
     // The server's own refusal of an overlong conversation, before the stream opens, offers the same.
     await page.getByRole("button", { name: "New chat", exact: true }).click();
+    allowFailure("POST /api/assistant/turns", 400);
     mock.on["POST /api/assistant/turns"] = () => ({ status: 400, json: { error: "This conversation is too long to continue. Start a new one.", code: "VALIDATION_ERROR" } });
     await ask(page, "Question refused");
     await expect(page.getByRole("article", { name: "Answer" }).getByRole("alert").locator("p")).toHaveText("This conversation is too long to continue. Start a new one.");
@@ -456,7 +459,7 @@ test.describe("desktop chat", () => {
     expect(mock.sent("POST", "/api/assistant/turns").at(-1)?.body).toEqual({ history: [], question: "Question asked as the second account", connectionId: "invented-connection-2", turn: expect.any(Number), openProposals: [] });
   });
 
-  test("an answer still arriving ends when the account is disconnected, and nothing is sent until the account is checked again", async ({ page }) => {
+  test("an answer still arriving ends when the account is disconnected, and nothing is sent until the account is checked again", async ({ page, allowFailure }) => {
     await acceptNotice(page);
     let polls = 0;
     const mock = await mockDesktopHost(page, { account: connectedAccount(), on: {
@@ -466,6 +469,7 @@ test.describe("desktop chat", () => {
       },
     } });
     const stream = await streamingTurns(page);
+    allowFailure(`POST ${stream.url}`, "net::ERR_ABORTED");
     try {
       await page.goto("/#chat");
       await ask(page, "Question asked as the first account");
@@ -522,10 +526,11 @@ test.describe("desktop chat", () => {
     } finally { await stream.close(); }
   });
 
-  test("a question handed over while an answer is still arriving stops that answer and is sent once, in a new conversation", async ({ page }) => {
+  test("a question handed over while an answer is still arriving stops that answer and is sent once, in a new conversation", async ({ page, allowFailure }) => {
     await acceptNotice(page);
     await mockDesktopHost(page, { account: connectedAccount() });
     const stream = await streamingTurns(page);
+    allowFailure(`POST ${stream.url}`, "net::ERR_ABORTED");
     try {
       await page.goto("/#chat");
       await ask(page, "What did I spend this week?");
@@ -620,17 +625,19 @@ test.describe("desktop chat", () => {
         await usable();
       });
 
-      test("the old check fails while the new one is out: no error, and Send waits for the new one", async ({ page }) => {
+      test("the old check fails while the new one is out: no error, and Send waits for the new one", async ({ page, allowFailure }) => {
         const { old, fresh, blocked, usable } = await setup(page);
+        allowFailure("GET /api/assistant", 500);
         old.fail();
         await blocked();
         fresh.send(second);
         await usable();
       });
 
-      test("the new check fails: the error shows and Send stays unusable, whenever the old one answers", async ({ page }) => {
+      test("the new check fails: the error shows and Send stays unusable, whenever the old one answers", async ({ page, allowFailure }) => {
         const { old, fresh, calls, settled } = await setup(page);
         old.send(first);
+        allowFailure("GET /api/assistant", 500);
         fresh.fail();
         await expect(failure(page)).toBeVisible();
         await expect(page.getByLabel("Your question")).toHaveCount(0);
@@ -644,8 +651,9 @@ test.describe("desktop chat", () => {
         await expect(page.getByText("Answering with Invented Model B on your ChatGPT plan.")).toBeVisible();
       });
 
-      test("the new check fails and then the old one answers: still no Send", async ({ page }) => {
+      test("the new check fails and then the old one answers: still no Send", async ({ page, allowFailure }) => {
         const { old, fresh } = await setup(page);
+        allowFailure("GET /api/assistant", 500);
         fresh.fail();
         await expect(failure(page)).toBeVisible();
         old.send(first);
@@ -906,13 +914,14 @@ test.describe("desktop chat", () => {
       await expect(card).toContainText("Nothing was remembered.");
     });
 
-    test("a draft whose rules cannot be read can still be discarded from its card", async ({ page }) => {
+    test("a draft whose rules cannot be read can still be discarded from its card", async ({ page, allowFailure }) => {
       await acceptNotice(page);
       const drafted = await page.request.post(controlUrl("/proposals"), { data: { title: "Invented: unreadable", rules: [{ description: "Cloud Backup", category: "Subscriptions" }] } });
       expect(drafted.ok()).toBe(true);
       const id = (await drafted.json()).batchId as string;
       // The server's refusal when the ledger's classification view is not the one Saldo ships.
       const refusal = "This ledger's classification view is not the one this version of Saldo ships, so a proposal's rules cannot be shown or applied. Nothing was changed. Discard the proposal.";
+      allowFailure(`GET /api/change-batches/${id}`, 400);
       await page.route(`**/api/change-batches/${id}`, (route) => route.fulfill({ status: 400, json: { error: refusal } }));
       await mockDesktopHost(page, { account: connectedAccount(), on: { "POST /api/assistant/turns": () => ({ sse: proposing(id, "One rule.") }) } });
       await page.goto("/#chat");
@@ -925,7 +934,7 @@ test.describe("desktop chat", () => {
       expect(await statusOf(page.request, id)).toBe("discarded");
     });
 
-    test("a rule's matches show each field Apply moves, and Apply refuses rules that would now reach more than the card showed", async ({ page }) => {
+    test("a rule's matches show each field Apply moves, and Apply refuses rules that would now reach more than the card showed", async ({ page, allowFailure }) => {
       await acceptNotice(page);
       const description = `PIX to ${seeded.payee}`, rulesTitle = "Invented: count the payee as my own";
       // The first payment already has the type of its own; the view still infers its category from the bank's, which the
@@ -949,6 +958,7 @@ test.describe("desktop chat", () => {
 
         // Synced after the card was shown: the rule would reach it too, so Apply changes nothing and the card shows it.
         expect((await page.request.post(controlUrl("/transactions"), { data: later })).ok()).toBe(true);
+        allowFailure(`POST /api/change-batches/${id}/apply`, 409);
         await card.getByRole("button", { name: "Apply" }).click();
         await expect(card.getByRole("alert")).toContainText("This changed since you last looked");
         await expect(card.getByRole("alert")).toContainText("Check it again, then apply.");
@@ -1106,7 +1116,7 @@ test.describe("desktop chat", () => {
       await expect(card).toContainText("Discarded. Nothing was changed.");
     });
 
-    test("Discard leaves the ledger as it was, and a refused decision shows the server's reason", async ({ page }) => {
+    test("Discard leaves the ledger as it was, and a refused decision shows the server's reason", async ({ page, allowFailure }) => {
       await acceptNotice(page);
       const first = await draft(page.request, { title: "Invented: first proposal", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
       const second = await draft(page.request, { title: "Invented: second proposal", changes: [{ transactionId: seeded.uncategorized.id, excludeFromSpending: true }] });
@@ -1128,6 +1138,7 @@ test.describe("desktop chat", () => {
       await expect(other).toContainText(/Counts as spending: Yes.*No/);
       // Decided elsewhere (the command line, say) after the card was shown: the server refuses, and says why.
       await page.request.post(`/api/change-batches/${second}/discard`, { headers: MARKER });
+      allowFailure(`POST /api/change-batches/${second}/apply`, 409);
       await other.getByRole("button", { name: "Apply" }).click();
       await expect(other.getByRole("alert")).toHaveText("Only draft batches can be applied; this batch is discarded.");
       // The card then shows what the ledger holds now.
@@ -1142,12 +1153,15 @@ test.describe("desktop chat", () => {
       ]);
     });
 
-    test("Stop discards the stopped answer's undecided proposal and keeps one already applied", async ({ page }) => {
+    test("Stop discards the stopped answer's undecided proposal and keeps one already applied", async ({ page, allowFailure }) => {
       await acceptNotice(page);
       const undecided = await draft(page.request, { title: "Invented: left undecided", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
       const applied = await draft(page.request, { title: "Invented: applied first", changes: [{ transactionId: "bakery", excludeFromSpending: true }] });
       const mock = await mockDesktopHost(page, { account: connectedAccount() });
       const stream = await streamingTurns(page);
+      allowFailure(`POST ${stream.url}`, "net::ERR_ABORTED");
+      // Closing a stopped answer attempts a best-effort discard. A decided batch refuses it.
+      allowFailure(`POST /api/change-batches/${applied}/discard`, 409);
       try {
         await page.goto("/#chat");
         await ask(page, "Categorize the corner market?");
@@ -1175,7 +1189,7 @@ test.describe("desktop chat", () => {
       } finally { await stream.close(); }
     });
 
-    test("each question, Stop and New chat tell the host which undecided proposals the page still shows", async ({ page }) => {
+    test("each question, Stop and New chat tell the host which undecided proposals the page still shows", async ({ page, allowFailure }) => {
       await acceptNotice(page);
       const id = await draft(page.request, { title: "Invented: still shown", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
       let reply = proposing(id, "Here it is.");
@@ -1194,6 +1208,7 @@ test.describe("desktop chat", () => {
       expect(Number.isSafeInteger(turnBody(0).turn) && turnBody(1).turn > turnBody(0).turn).toBe(true);
       // Stopping an answer has no question to send: the page sweeps, naming the card it still shows.
       const stream = await streamingTurns(page);
+      allowFailure(`POST ${stream.url}`, "net::ERR_ABORTED");
       try {
         await ask(page, "And the bakery?");
         await stream.opened();
@@ -1211,7 +1226,7 @@ test.describe("desktop chat", () => {
       } finally { await stream.close(); }
     });
 
-    test("a sweep that arrives late discards the stopped answer's unseen draft, never a later question's, which can still be applied", async ({ page }) => {
+    test("a sweep that arrives late discards the stopped answer's unseen draft, never a later question's, which can still be applied", async ({ page, allowFailure }) => {
       await acceptNotice(page);
       const unseen = await draft(page.request, { title: "Invented: never reached the page", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
       const later = await draft(page.request, { title: "Invented: asked after the stop", changes: [{ transactionId: seeded.uncategorized.id, classification: "other" }] });
@@ -1230,6 +1245,7 @@ test.describe("desktop chat", () => {
         },
       } });
       const stream = await streamingTurns(page);
+      allowFailure(`POST ${stream.url}`, "net::ERR_ABORTED");
       let stopped = 0;
       try {
         await page.goto("/#chat");

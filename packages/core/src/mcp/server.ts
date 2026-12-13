@@ -13,6 +13,7 @@
  * - Results never carry raw provider payloads or file-system paths, and
  *   errors return Saldo's structured codes, never a stack trace.
  */
+import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { openDatabase, openLedgerForReading, type SqliteDatabase } from "../database.js";
@@ -178,7 +179,7 @@ function errorBody(error: unknown) {
 /** One MCP server instance with every capability registered as a tool, or
  * only the read capabilities in read-only mode. */
 export function createSaldoMcpServer(options: SaldoMcpOptions): McpServer {
-  const server = new McpServer({ name: options.name ?? "saldo", version: options.version ?? "0.1.0" }, {
+  const server = new McpServer({ name: options.name ?? "saldo", version: options.version ?? createRequire(import.meta.url)("@saldo/core/package.json").version }, {
     capabilities: { tools: {} },
     instructions: [
       "Saldo is the owner's local personal-finance ledger. Read tools never change it.",

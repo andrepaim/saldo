@@ -8,6 +8,11 @@ on:
   # release.yml runs this whole workflow as its validation, on the tagged
   # commit, and publishes the installer the Windows job uploads.
   workflow_call:
+    secrets:
+      WIN_CSC_LINK:
+        required: false
+      WIN_CSC_KEY_PASSWORD:
+        required: false
     inputs:
       release:
         description: Build the Windows installer whatever the event, for a release
@@ -194,7 +199,7 @@ jobs:
     name: windows (Node 22, installer)
     if: github.event_name != 'push' || inputs.release
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -340,6 +345,13 @@ jobs:
       - name: Build the installer
         id: installer
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Only the validated release tag receives signing material. Build
+        # output is checked against the expected signing certificate.
+        env:
+          SALDO_SIGN_RELEASE: ${{ inputs.release && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+          WIN_CSC_LINK: ${{ inputs.release && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ inputs.release && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          SALDO_SIGNING_CERT_SHA256: ${{ vars.SALDO_SIGNING_CERT_SHA256 }}
         run: npm run dist --workspace @saldo/desktop
 
       # The same self-test as the Linux leg, on the packaged app, from a copy
@@ -373,6 +385,21 @@ jobs:
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         timeout-minutes: 15
         run: pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packages/desktop/scripts/installer-check.ps1 -DisposableMachine
+
+      - name: Download the pinned previous installer
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/dev/download-release.mjs previous "$RUNNER_TEMP/previous-release"
+
+      - name: Upgrade an existing install and check profile preservation
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          PREVIOUS_INSTALLER: ${{ steps.previous.outputs.installer }}
+        run: |
+          if (!$env:PREVIOUS_INSTALLER) { throw 'Missing verified upgrade baseline' }
+          ./packages/desktop/scripts/installer-check.ps1 -DisposableMachine -PreviousInstaller $env:PREVIOUS_INSTALLER
 
       # The built CLI and server with plain Node, as on the Linux smoke leg.
       - name: Smoke test of the built artifacts

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { daysAgo } from "./fixture.mjs";
 
 test.describe("flexible spending explorer", () => {

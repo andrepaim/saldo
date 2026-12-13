@@ -1,6 +1,6 @@
 {
   "name": "@saldo/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "description": "Saldo desktop: the Electron shell around the local server, with the secret vault, tray and scheduled sync",
@@ -26,10 +26,10 @@
     "smoke:packaged": "node scripts/smoke.mjs --packaged"
   },
   "dependencies": {
-    "@saldo/assistant": "0.1.0",
-    "@saldo/core": "0.1.0",
-    "@saldo/engine": "0.1.0",
-    "@saldo/web": "0.1.0"
+    "@saldo/assistant": "0.2.0",
+    "@saldo/core": "0.2.0",
+    "@saldo/engine": "0.2.0",
+    "@saldo/web": "0.2.0"
   },
   "devDependencies": {
     "electron": "45.5.0",

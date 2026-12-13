@@ -1,0 +1,5 @@
+# The app and NSIS installer must both be signed on the publication path.
+extends: ./electron-builder.yml
+forceCodeSigning: true
+win:
+  signExecutable: true

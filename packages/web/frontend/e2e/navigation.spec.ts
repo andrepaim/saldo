@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 
 const VISIBLE = [
   { nav: "Spending", title: "Spending", hash: "spending" },

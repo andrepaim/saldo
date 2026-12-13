@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page, type Route } from "./browser";
 
 // Every API endpoint is intercepted. These cases exercise client state only and
 // never submit approvals, corrections, or requests to a real Saldo database.
@@ -84,7 +84,8 @@ test.describe("review approval availability and saving state", () => {
     await expect(page.getByRole("heading", { name: "More transactions need preparation." })).toBeVisible();
   });
 
-  test("shows progress only during an actual approval and retries a failed request with its existing key", async ({ page }) => {
+  test("shows progress only during an actual approval and retries a failed request with its existing key", async ({ page, allowFailure }) => {
+    allowFailure("POST /api/classification/proposals/first/review", 503);
     const first = proposal("first", "Synthetic first purchase"), next = proposal("next", "Synthetic next purchase");
     const firstResponse = deferred(), retryResponse = deferred();
     const submissions: Submission[] = [];
@@ -135,7 +136,8 @@ test.describe("review approval availability and saving state", () => {
     } finally { firstResponse.resolve(); retryResponse.resolve(); }
   });
 
-  test("a timed-out correction stops saving, keeps its draft and key, and retries without a second mocked commit", async ({ page }) => {
+  test("a timed-out correction stops saving, keeps its draft and key, and retries without a second mocked commit", async ({ page, allowFailure }) => {
+    allowFailure("POST /api/classification/proposals/first/review", "net::ERR_ABORTED");
     await page.clock.install();
     const first = proposal("first", "Synthetic first purchase", { requiresCorrection: true }), next = proposal("next", "Synthetic next purchase");
     const releaseHung = deferred();
@@ -228,8 +230,9 @@ test.describe("review approval availability and saving state", () => {
     await expect(page.locator(".review-actions [aria-busy='true']")).toHaveCount(0);
   });
 
-  test("an acknowledged approval survives failed refreshes without repeating its POST", async ({ page }) => {
+  test("an acknowledged approval survives failed refreshes without repeating its POST", async ({ page, allowFailure }) => {
     const first = proposal("first", "Synthetic first purchase"), next = proposal("next", "Synthetic next purchase");
+    allowFailure("GET /api/classification/review", 503, 2);
     const manualRefreshResponse = deferred();
     let reads = 0, writes = 0;
     await intercept(page, {

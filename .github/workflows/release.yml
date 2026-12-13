@@ -15,8 +15,13 @@ on:
       - '.github/workflows/release.yml'
       - '.github/workflows/ci.yml'
       - 'scripts/dev/release.mjs'
+      - 'scripts/dev/download-release.mjs'
+      - 'scripts/dev/upgrade-baseline.json'
+      - 'packages/desktop/scripts/**'
+      - 'packages/desktop/assets/verify-signature.ps1'
+      - 'packages/desktop/src/updates.ts'
       - 'test/release.test.ts'
-      - 'packages/desktop/electron-builder.yml'
+      - 'packages/desktop/electron-builder*.yml'
   workflow_dispatch:
 
 permissions:
@@ -75,6 +80,9 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release: true
+    secrets:
+      WIN_CSC_LINK: ${{ github.event_name == 'push' && secrets.WIN_CSC_LINK || '' }}
+      WIN_CSC_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
 
   # The only job that can write: it creates the release.
   publish:
@@ -83,6 +91,8 @@ jobs:
     needs: [source, validation]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     permissions:
       contents: write
     steps:
@@ -103,9 +113,40 @@ jobs:
       # until GitHub reports the same SHA-256 for both; a published release is
       # never replaced (scripts/dev/release.mjs).
       - name: Create, check and publish the release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/dev/release.mjs publish "$RUNNER_TEMP/release-files" --tag "$GITHUB_REF_NAME" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          node scripts/dev/release.mjs publish "$RUNNER_TEMP/release-files" --tag "$GITHUB_REF_NAME" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "digest=$(cut -d ' ' -f1 "$RUNNER_TEMP/release-files/SHA256SUMS.txt")" >> "$GITHUB_OUTPUT"
+
+  verify-published:
+    name: Verify the published installer on clean Windows
+    needs: [source, publish]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Download both release files and compare with the build
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: ${{ needs.publish.outputs.digest }}
+        run: node scripts/dev/download-release.mjs published "$RUNNER_TEMP/published"
+      - name: Verify signature, install, self-test and uninstall
+        shell: pwsh
+        env:
+          SALDO_SIGNING_CERT_SHA256: ${{ vars.SALDO_SIGNING_CERT_SHA256 }}
+          SALDO_VERIFY_FILE: ${{ steps.download.outputs.installer }}
+          SALDO_VERIFY_VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          ./packages/desktop/assets/verify-signature.ps1
+          ./packages/desktop/scripts/installer-check.ps1 -DisposableMachine -Installer $env:SALDO_VERIFY_FILE
 
   # What publish would upload, checked the same way, without writing anything.
   dry-run:

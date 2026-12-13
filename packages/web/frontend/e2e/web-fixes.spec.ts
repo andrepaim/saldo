@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./browser";
 import { daysAgo, seeded } from "./fixture.mjs";
 
 const MARK = { "X-Saldo-Request": "1" };
@@ -127,7 +127,8 @@ test.describe("loading and error states (B19)", () => {
     await expect(page.getByPlaceholder("Search merchant, description, or category")).toHaveValue("");
   });
 
-  test("Activity shows a failed load and can retry", async ({ page }) => {
+  test("Activity shows a failed load and can retry", async ({ page, allowFailure }) => {
+    allowFailure("GET /api/activity", 500);
     let fail = true;
     await page.route("**/api/activity?*", async (route) => {
       if (fail) await route.fulfill({ status: 500, json: { error: "Invented outage" } });
@@ -159,7 +160,7 @@ test.describe("loading and error states (B19)", () => {
     expect(Number(total!.replace(/\D/g, ""))).toBeGreaterThan(10);
   });
 
-  test("Plan tells the user when excluding a transaction fails", async ({ page }) => {
+  test("Plan tells the user when excluding a transaction fails", async ({ page, allowFailure }) => {
     const month = currentMonth();
     const transaction = { id: "invented-1", date: `${month}-02`, description: "Invented Supplier", amount: 80, category: "Utilities", classification: "expense", account: "Checking", planMatch: "rule" };
     const line = {
@@ -172,6 +173,7 @@ test.describe("loading and error states (B19)", () => {
       summary: { plannedIncome: 0, plannedExpenses: 80, plannedNet: -80, actualIncome: 0, actualExpenses: 80, actualNet: -80, forecastIncome: 0, forecastExpenses: 80, projectedNet: -80, cashProjectedNet: -80, unplannedAmount: 0, projectActual: 0, coverage: 100, conflictCount: 0 },
       lines: [line], namedItems: [line], projects: [], unplanned: [], conflicts: [], ignoredTransactions: [], chart: [], revisions: [],
     } }));
+    allowFailure("POST /api/plan/ignored", 500);
     await page.route("**/api/plan/ignored", (route) => route.fulfill({ status: 500, json: { error: "Invented plan failure" } }));
     await page.goto("/#plan");
     await page.getByRole("button", { name: /Invented utilities/ }).click();

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { minutesAgo, mockDesktopHost, syncStatus } from "./desktop-host";
 
 test.describe("desktop sync status", () => {
@@ -65,7 +65,8 @@ test.describe("desktop sync status", () => {
     await expect(banner.getByRole("button")).toHaveCount(0);
   });
 
-  test("a sync that cannot start says why", async ({ page }) => {
+  test("a sync that cannot start says why", async ({ page, allowFailure }) => {
+    allowFailure("POST /api/sync/run", 500);
     await mockDesktopHost(page, { on: { "POST /api/sync/run": () => ({ status: 500, json: { error: "Invented sync refusal" } }) } });
     await page.goto("/");
     await page.getByRole("button", { name: "Sync now" }).click();

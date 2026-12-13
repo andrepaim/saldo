@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { seeded } from "./fixture.mjs";
 
 test.describe("plan vs actual", () => {

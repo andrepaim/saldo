@@ -1,6 +1,6 @@
 {
   "name": "@saldo/assistant",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "description": "Saldo assistant: the chat engine that answers questions about the ledger with Saldo's read tools, over the user's own ChatGPT plan",
@@ -20,8 +20,8 @@
     "test:unit": "tsx --conditions=@saldo/source --test test/*.test.ts"
   },
   "dependencies": {
-    "@saldo/core": "0.1.0",
-    "@saldo/engine": "0.1.0",
+    "@saldo/core": "0.2.0",
+    "@saldo/engine": "0.2.0",
     "jose": "^6.2.18",
     "zod": "^4.2.0"
   },

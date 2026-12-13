@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./browser";
 
 // All API requests are intercepted. Names, transactions, usage and review
 // receipts below are invented; no real database or model is called.

@@ -27,16 +27,16 @@ describe("preferences", () => {
     const prefs = createPreferences(file);
     prefs.update({ syncSchedule: { kind: "interval", hours: 12 }, trayNoticeShown: true });
     prefs.update({ windowBounds: { x: 10, y: 20, width: 900, height: 700, maximized: true } });
-    prefs.update({ port: 41_000 });
-    assert.deepEqual(createPreferences(file).value, { syncSchedule: { kind: "interval", hours: 12 }, trayNoticeShown: true, windowBounds: { x: 10, y: 20, width: 900, height: 700, maximized: true }, port: 41_000 });
+    prefs.update({ port: 41_000, automaticUpdates: true });
+    assert.deepEqual(createPreferences(file).value, { automaticUpdates: true, syncSchedule: { kind: "interval", hours: 12 }, trayNoticeShown: true, windowBounds: { x: 10, y: 20, width: 900, height: 700, maximized: true }, port: 41_000 });
     assert.deepEqual(fs.readdirSync(path.dirname(file)), ["preferences.json"]);
   });
 
   it("drops each invalid field on its own and keeps the rest", () => {
     assert.deepEqual(parsePreferences({ syncSchedule: { kind: "interval", hours: 3 }, trayNoticeShown: "yes", windowBounds: { x: 1, y: 2, width: 300, height: 200 } }),
-      { syncSchedule: null, trayNoticeShown: false, windowBounds: { x: 1, y: 2, width: 300, height: 200, maximized: false }, port: null });
+      { automaticUpdates: false, syncSchedule: null, trayNoticeShown: false, windowBounds: { x: 1, y: 2, width: 300, height: 200, maximized: false }, port: null });
     assert.deepEqual(parsePreferences({ syncSchedule: { kind: "off", extra: 1 }, windowBounds: { x: 1, y: Number.NaN, width: 300, height: 200 }, port: 80 }),
-      { syncSchedule: { kind: "off" }, trayNoticeShown: false, windowBounds: null, port: null });
+      { automaticUpdates: false, syncSchedule: { kind: "off" }, trayNoticeShown: false, windowBounds: null, port: null });
   });
 
   it("puts saved bounds back on a display that still exists and falls back to a default size otherwise", () => {

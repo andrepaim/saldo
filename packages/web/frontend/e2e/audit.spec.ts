@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser";
 import { mockDesktopHost, syncStatus, minutesAgo } from "./desktop-host";
 
 // Only fixed-clock cases override the host zone. Ledger-backed cases share the server's local day.
@@ -48,10 +48,11 @@ test("a failed manual update with automatic sync off promises no retry", async (
   await expect(page.locator(".sync-banner")).toContainText("Automatic sync is off. Choose Sync now to retry.");
 });
 
-test("a status refresh failure does not reverse a successful removal message", async ({ page }) => {
+test("a status refresh failure does not reverse a successful removal message", async ({ page, allowFailure }) => {
   const host = await mockDesktopHost(page);
   await page.goto("/#settings");
   await page.getByRole("button", { name: "Remove these keys" }).click();
+  allowFailure("GET /api/sync", 503);
   host.on["GET /api/sync"] = () => ({ status: 503, json: { error: "Status unavailable" } });
   const finished = page.waitForResponse((res) => res.url().endsWith("/api/sync") && res.status() === 503);
   await page.getByRole("button", { name: "Remove keys", exact: true }).click();
@@ -94,10 +95,11 @@ test("a late sync response from a save cannot re-enable removed keys", async ({ 
   await expect(page.locator(".sync-indicator button")).toBeDisabled();
 });
 
-test("returning to a healthy summary clears a failed list", async ({ page }) => {
+test("returning to a healthy summary clears a failed list", async ({ page, allowFailure }) => {
   await mockDesktopHost(page);
   await page.goto("/#spending");
   await expect(page.locator(".flow-view-all")).toBeVisible();
+  allowFailure("GET /api/flows/transactions", 503);
   await page.route("**/api/flows/transactions?*", (route) => route.fulfill({ status: 503, json: { error: "List unavailable" } }));
   await page.locator(".flow-view-all").click();
   await expect(page.getByText("List unavailable")).toBeVisible();
@@ -177,7 +179,8 @@ test("empty and reversed date edits keep the last valid range until complete", a
   }
 });
 
-test("the Spending list can retry while its summary stays visible", async ({ page }) => {
+test("the Spending list can retry while its summary stays visible", async ({ page, allowFailure }) => {
+  allowFailure("GET /api/flows/transactions", 503);
   await page.route("**/api/flows/transactions?*", (route) => route.fulfill({ status: 503, json: { error: "List unavailable" } }), { times: 1 });
   await page.goto("/#spending");
   await page.locator(".flow-view-all").click();
