@@ -3,14 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { defineConfig } from "@playwright/test";
 
-// Locally the browser is the system snap; on a machine without it (CI, above
-// all) fall back to the Chromium Playwright installs for itself.
+// Use Playwright's pinned Chromium in CI, including local CI reproductions.
+// The system snap stays available for local runs without a browser download.
+const CI = Boolean(process.env.CI);
 const SNAP_CHROMIUM = "/snap/bin/chromium";
 const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH
-  ?? (fs.existsSync(SNAP_CHROMIUM) ? SNAP_CHROMIUM : undefined);
+  ?? (!CI && fs.existsSync(SNAP_CHROMIUM) ? SNAP_CHROMIUM : undefined);
 
 const PORT = Number(process.env.SALDO_E2E_PORT ?? 4312);
-const CI = Boolean(process.env.CI);
 
 export default defineConfig({
   testDir: "./e2e",
