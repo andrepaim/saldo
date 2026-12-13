@@ -1169,7 +1169,7 @@ describe("company_web_lookup", () => {
     it("never returns a CPF: every long number in an answer is left out, one that still may hold a CPF is a lookup error, and a source whose title, URL or encoded URL may hold one is dropped", async () => {
       // Invented CPF-shaped values, built here: one with check digits, formatted and bare.
       const listed = cpf("102938475"), formatted = dottedCpf(listed);
-      const encoded = formatted.replace(/\./g, "%2E").replace("-", "%2D");
+      const encoded = formatted.replaceAll(".", "%2E").replaceAll("-", "%2D");
       const reply = (summary: string, sources: Array<{ title: string; url: string }> = []) => async (transactionId: string) => {
         const call = await createToolBridge(capabilities, read, { webLookup: async () => ({ ok: true, summary, sources }) })
           .run({ callId: "c", name: COMPANY_WEB_LOOKUP_TOOL, namespace: "saldo", arguments: JSON.stringify({ transactionId }) });
@@ -1225,7 +1225,7 @@ describe("company_web_lookup", () => {
       }
       // Person round 2: percent-escaped once or more, in the summary, a citation's title or its URL: what is left, once
       // decoded, still holds the CPF, so the answer is a lookup error and the source is dropped.
-      const twice = encoded.replace(/%/g, "%25"), thrice = twice.replace(/%/g, "%25");
+      const twice = encodeURIComponent(encoded), thrice = encodeURIComponent(twice);
       for (const summary of [`Listed at https://listing.example/p/${encoded}.`, `Listed as ${encoded}.`, `Listed as ${twice}.`, `Listed as ${thrice}.`, `Bad escape %E0%A4%A then ${encoded}.`]) {
         for (const [id, kind, searchedFor] of [["t-trader", "individual", "Thessaly Brumwick"], ["t-card", "company", "LOJA CANARIO"]] as const) {
           const { output, sources, ok } = await reply(summary)(id);
