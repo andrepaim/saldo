@@ -1,7 +1,8 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import Fastify, { type FastifyReply, type FastifyRequest, LogController } from "fastify";
+import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import { z } from "zod";
 import { config } from "@saldo/core/config";
@@ -98,8 +99,6 @@ function isApiRequest(request: { url: string; routeOptions: { url?: string } }) 
   return /^[/\\]+api(?:[/\\;]|$)/i.test(target);
 }
 
-const tokenDigest = (value: string) => createHash("sha256").update(value).digest();
-
 function allowedHostnames(extra: Array<string | undefined>) {
   const names = new Set(LOOPBACK_HOSTNAMES);
   for (const host of extra) {
@@ -131,8 +130,8 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
   const hostnames = allowedHostnames(options.allowedHosts ?? [webConfig.host]);
   const apiToken = options.host?.apiToken;
   if (apiToken !== undefined && apiToken.length < 16) throw new Error("The API token must be at least 16 characters long");
-  // Digests of equal length let the comparison run in constant time whatever the length of what a caller sent.
-  const expectedToken = apiToken === undefined ? undefined : tokenDigest(apiToken);
+  // The per-launch token is random and already in memory. Compare its bytes directly.
+  const expectedToken = apiToken === undefined ? undefined : Buffer.from(apiToken);
   const classificationWorker = createClassificationWorker(db, provider);
   app.addHook("onReady", async () => classificationWorker.start());
   app.addHook("onClose", async () => {
@@ -163,7 +162,8 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     // window it launched knows the token. A missing and a wrong token get the same answer.
     if (expectedToken && isApiRequest(request)) {
       const sent = request.headers[API_TOKEN_HEADER];
-      if (typeof sent !== "string" || !timingSafeEqual(tokenDigest(sent), expectedToken)) {
+      const provided = typeof sent === "string" ? Buffer.from(sent) : undefined;
+      if (!provided || provided.length !== expectedToken.length || !timingSafeEqual(provided, expectedToken)) {
         request.log.warn({ method: request.method, code: "UNAUTHORIZED", reason: "the API token is missing or wrong" }, "Rejected request");
         return reply.code(401).send({ error: "Unauthorized" });
       }
@@ -339,8 +339,6 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     return result ?? reply.code(404).send({ error: "Card not found" });
   });
 
-  if (options.host) registerHostRoutes(app, options.host);
-
   app.setErrorHandler((error, request, reply) => {
     // Log the route pattern, never the URL: URLs carry search terms and IDs.
     // Client errors keep only a code, because their messages can echo request
@@ -364,6 +362,11 @@ export async function createApp(options: { db?: SqliteDatabase; databasePath?: s
     if (refused && status === 416 && typeof contentRange === "string" && /^bytes \*\/\d+$/.test(contentRange)) reply.header("Content-Range", contentRange);
     return reply.code(status).send({ error: status < 500 ? "Invalid request" : error instanceof Error ? error.message : "Unexpected error" });
   });
+
+  if (options.host) {
+    await app.register(rateLimit, { global: false });
+    registerHostRoutes(app, options.host);
+  }
 
   if (options.frontend !== false && fs.existsSync(webConfig.frontendPath)) {
     await app.register(fastifyStatic, { root: webConfig.frontendPath, wildcard: false });

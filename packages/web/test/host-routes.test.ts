@@ -82,6 +82,23 @@ describe("host routes", () => {
     assert.deepEqual([bare.version, bare.features, bare.startAtLogin], ["unknown", { assistant: false }, null]);
   });
 
+  it("limits host discovery and credential tests separately after authentication", async () => {
+    await build();
+    for (let i = 0; i < 30; i++) {
+      assert.equal((await request(app, "GET", "/api/host")).statusCode, 200);
+    }
+    const blocked = await request(app, "GET", "/api/host");
+    assert.equal(blocked.statusCode, 429);
+    assert.ok(Number(blocked.headers["retry-after"]) > 0);
+    assert.equal(blocked.headers["cache-control"], "no-store");
+    assert.equal((await app.inject({ method: "GET", url: "/api/host" })).statusCode, 401);
+    const testKeys = () => request(app, "POST", "/api/settings/pluggy/test", { clientId: INVENTED_CLIENT_ID, clientSecret: INVENTED_SECRET });
+    for (let i = 0; i < 10; i++) assert.equal((await testKeys()).statusCode, 200);
+    assert.equal((await testKeys()).statusCode, 429);
+    assert.equal(fakes.sync.calls.tests.length, 10);
+    assert.equal((await request(app, "GET", "/api/sync")).statusCode, 200);
+  });
+
   it("stores Pluggy access and shows only a hint of the client ID", async () => {
     await build();
     assert.deepEqual((await request(app, "GET", "/api/settings/pluggy")).json(), { configured: false, clientIdHint: null, itemIds: [] });
