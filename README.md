@@ -38,25 +38,45 @@ the imported bank records.
 
 ## Not a terminal person? The Windows app
 
-Saldo also comes as a Windows desktop app, for someone who does not use a
-terminal. You paste your Pluggy keys into a settings screen (and can remove them
-there), the app keeps the ledger current in the background from a tray icon,
-and a chat answers questions about your money on your own ChatGPT plan. To
-answer, it sends the relevant transactions to OpenAI as they are stored, names
-of people and companies and descriptions included. To find out what a company
-you paid is, it may look up that company's CNPJ, and nothing else, in a public
-company registry (Minha Receita), or ask ChatGPT to search the web for the
-merchant's name alone, in a separate request that carries nothing else from
-the ledger. The chat cannot change
-anything by itself: it can propose category corrections, which change nothing
-until you apply them. The app is in the same repository
-and uses the same ledger. Its per-user installer, which installs into
-`%LOCALAPPDATA%\Programs\Saldo`, is built by CI on pull requests, manual runs
-and releases, installed, self-tested and uninstalled there, and is not
-code-signed. When a version is released, its installer is published on the
-repository's Releases page; each pull request's CI run also offers its build
-as an artifact. [docs/desktop.md](docs/desktop.md) covers installing and
-using it, and building it.
+Saldo for Windows uses the same ledger as the command-line tool. In **Settings**,
+you can add or remove your Pluggy keys and choose how often Saldo syncs in
+the background from the system tray.
+
+These screenshots show the development build from this repository with
+invented data from the [demo ledger](scripts/demo/README.md).
+
+<details>
+<summary>See the Settings screen</summary>
+
+![Settings with controls for Pluggy keys, automatic sync, starting with Windows and signing in to ChatGPT](docs/demos/desktop-settings.png)
+
+</details>
+
+**Spending** shows where your money went. The yellow block highlights the
+13 transactions in October that still need a category.
+
+![October spending by category, with R$1,174 of R$14,367 marked Uncategorized](docs/demos/desktop-spending.png)
+
+**Chat** answers questions about your money on your own ChatGPT plan. In this
+scripted example, it suggests a category for three Uber rides. The proposal
+changes nothing in your ledger until you click **Apply**.
+
+![Chat proposes moving three Uber rides totaling R$74.05 to Taxi and ride-hailing, with Apply and Discard buttons](docs/demos/desktop-chat.png)
+
+**What leaves your computer.** Saldo sends your question, recent messages and
+the relevant transactions to OpenAI. It sends transactions as stored, including
+amounts, descriptions and the names of people and companies.
+To identify a business, it may send just its CNPJ to the public company registry
+Minha Receita. It may also ask ChatGPT to [search the web](docs/desktop.md#before-your-first-question)
+for a merchant's name or the name of someone you paid by PIX or transfer. That
+separate request includes no other ledger data.
+
+**Installing Saldo.** The [Releases page](https://github.com/andrepaim/saldo/releases)
+has the installer for each release. It installs for your Windows account in
+`%LOCALAPPDATA%\Programs\Saldo` and is not code-signed. CI builds, installs,
+self-tests and uninstalls it on pull requests, manual runs and releases. Each
+pull request's CI run also offers its build as an artifact.
+[docs/desktop.md](docs/desktop.md) covers installing, using and building the app.
 
 ## What your agent can do
 
